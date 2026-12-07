@@ -1,5 +1,5 @@
 //! SnugRack designs 3D-printable rack mounts from devices' 3D models. The output is a CSG tree
-//! per part (see [`csg`]); a mesh kernel turns it into triangles. JavaScript uses it through
+//! per part (see [`csg`]), which a CAD kernel builds. JavaScript uses it through
 //! [`Models`], with TypeScript types tsify writes into wasm-pack's output.
 
 pub mod csg;
@@ -9,7 +9,6 @@ pub mod poly;
 pub mod project;
 pub mod rack;
 pub mod silhouette;
-pub mod terrain;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -53,7 +52,8 @@ impl Device {
     /// None for a device with nothing to fit, as a model scaled to nothing has. Behind a blank faceplate, with `room`
     /// for its cables (see [`project::Blank`]).
     fn fit(&self, p: &Project, room: Option<f64>) -> Option<Rc<DeviceFit>> {
-        let settings = (p.fit, p.build, room);
+        // Whether edges are rounded and plates split is nothing to a fit.
+        let settings = (p.fit, Build { round: true, split: true, ..p.build }, room);
         let mut last = self.fitted.borrow_mut();
         match &*last {
             Some((made, fit)) if *made == settings => fit.clone(),
@@ -97,6 +97,12 @@ impl Models {
     pub fn generate(&self, project: Ts<Project>) -> Result<Ts<Assembly>, JsError> {
         Ok(Ts::from_rust(&rack::generate(&project.to_rust()?, &self.0))?)
     }
+}
+
+/// A faceplate and a cage to try the latch with, made with the project's settings (see [`rack::latch_test`]).
+#[wasm_bindgen(js_name = latchTest)]
+pub fn latch_test(project: Ts<Project>) -> Result<Ts<Assembly>, JsError> {
+    Ok(Ts::from_rust(&rack::latch_test(&project.to_rust()?))?)
 }
 
 #[wasm_bindgen(js_name = defaultProject)]

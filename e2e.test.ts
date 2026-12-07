@@ -43,9 +43,10 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   const panel = page.getByRole('complementary', { name: 'Properties' });
   // Next to the logo, the version: when the commit it was built from was made.
   assert.match((await page.locator('header').getByTitle(/^Version/).textContent())!, /^\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
-  // The walls and air this test is measured for, whatever the defaults are.
+  // The walls, air and cage clearance this test is measured for, whatever the defaults are.
   await designed(page, () => panel.getByLabel(/^Walls/).fill('1.6'));
   await designed(page, () => panel.getByLabel('Air under device').fill('2'));
+  await designed(page, () => panel.getByLabel(/^Cage\s+mm/).fill('0.25'));
 
   // A file that isn't a model says so until dismissed, with nothing to try again: the design is fine.
   await page.getByRole('button', { name: 'Add device' }).click();
@@ -131,7 +132,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
 
   const files = await exportParts(page);
   // Per device a faceplate piece and a cage, per panel two ears.
-  assert.equal(Object.keys(files).length, 10, Object.keys(files).join(', '));
+  assert.equal(Object.keys(files).filter((name) => name.endsWith('.stl')).length, 10, Object.keys(files).join(', '));
 
   // Views a human should look at: the latch from behind, the parts slid off their devices and then
   // the joints between the pieces of a panel apart, and sections through the nest and cage.
@@ -318,7 +319,8 @@ test('a power supply behind a blank faceplate', { timeout: 120_000 }, async () =
   assert.equal(await page.getByLabel('Cable room').inputValue(), '30');
   assert.ok(await page.getByText(/^Held by/).isHidden());
   await exportParts(page);
-  // Seen from the side, cut through the middle: the pillars from the plate to the device, and the openings in front of it.
+  // Seen from the side, cut through the middle: the pillars from the plate to the device, and the openings in front of
+  // it.
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Side cut' });
   await page.getByLabel('Section position').fill('0.3');
   await page.getByRole('button', { name: 'Side', exact: true }).click();
@@ -329,7 +331,7 @@ test('a power supply behind a blank faceplate', { timeout: 120_000 }, async () =
   await page.close();
 });
 
-test('cuts round the corners they leave, and can leave them sharp', { timeout: 120_000 }, async () => {
+test('finished parts have their edges rounded, or sharp as built', { timeout: 120_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
   const cage = async () => inspect(await download(page, /· Cage/));
@@ -337,10 +339,38 @@ test('cuts round the corners they leave, and can leave them sharp', { timeout: 1
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   await designed(page, () => page.getByLabel('Round edges').uncheck());
   const sharp = await cage();
-  // Rounding takes material off the corners the cuts leave, and most of what's sharp.
+  // Rounding takes material off the corners that stand out, and most of what's sharp.
   assert.ok(round.leaks === 0 && sharp.leaks === 0);
   assert.ok(round.grams < sharp.grams, `${round.grams} g rounded, ${sharp.grams} g sharp`);
   assert.ok(round.sharp < sharp.sharp / 2, `${round.sharp.toFixed(0)} mm sharp rounded, ${sharp.sharp.toFixed(0)} mm without`);
+  await page.close();
+});
+
+test('an export is of the rack as it was, finished, whatever changes while it waits', { timeout: 120_000 }, async () => {
+  const page = await open();
+  await addBox(page, 0);
+  await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
+  // Asked for while its parts are being rounded, then rounding off: the design that follows wants none of that work.
+  await page.getByRole('button', { name: 'Export STLs' }).click();
+  const file = page.waitForEvent('download');
+  await page.getByRole('button', { name: /^All parts/ }).click();
+  assert.ok(await page.getByText(/Finishing \d/).isVisible(), 'the parts were finished before the rack changed: nothing raced');
+  await designed(page, () => page.getByLabel('Round edges').uncheck());
+  const { 'settings.txt': settings, ...files } = unzipSync(await readFile((await (await file).path())!));
+  assert.match(Buffer.from(settings).toString(), /"round": true/);
+  for (const name of Object.keys(files)) assert.ok(name.replace(/stl$/, 'step') in files, `${name} has no STEP file`);
+  assert.equal(await page.getByText(/couldn’t be finished/).count(), 0);
+  await page.close();
+});
+
+test('the latch’s test pieces print, made as the settings say', { timeout: 120_000 }, async () => {
+  const page = await open();
+  await addBox(page, 0);
+  await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
+  await designed(page, () => page.getByLabel(/^Max overhang/).fill('60'));
+  const files = await exportParts(page, /^Latch test/, /"overhang": 60,/);
+  assert.deepEqual(Object.keys(files).sort(), ['latch-test-cage.step', 'latch-test-cage.stl', 'latch-test-faceplate.step', 'latch-test-faceplate.stl']);
+  await page.getByText('Making the latch test…').waitFor({ state: 'hidden', timeout: 5_000 });
   await page.close();
 });
 
@@ -414,13 +444,25 @@ async function headers(page: Page, name: string) {
   await page.getByLabel('Rack name').blur();
 }
 
-/** Export every part into test-results/parts and check it prints: watertight, little overhang. */
-async function exportParts(page: Page) {
-  const files = unzipSync(await download(page, /^All parts/));
+/** Export every part into test-results/parts and check it prints: watertight, little overhang. Each comes as STEP
+ * too, for CAD, and says what it was made with, as the file of settings beside them does in full. */
+async function exportParts(page: Page, item = /^All parts/, says = /"cage": [\d.]+/) {
+  const { 'settings.txt': settings, ...files } = unzipSync(await download(page, item));
+  // A part the kernel could only close stretched, or couldn't finish, is a bug of ours, whatever the rack.
+  const problems = await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents();
+  assert.deepEqual(problems.filter((problem) => /stretched|couldn’t be finished/.test(problem)), []);
+  assert.match(Buffer.from(settings).toString(), /made with SnugRack \d{4}\./);
+  assert.match(Buffer.from(settings).toString(), says);
   await mkdir('test-results/parts', { recursive: true });
   for (const [name, bytes] of Object.entries(files)) {
     const stl = Buffer.from(bytes);
     await writeFile(`test-results/parts/${name}`, stl);
+    if (name.endsWith('.step')) {
+      assert.ok(stl.subarray(0, 12).toString() === 'ISO-10303-21' && name.replace(/step$/, 'stl') in files, `${name} is no STEP file of a part`);
+      continue;
+    }
+    assert.ok(name.replace(/stl$/, 'step') in files, `${name} has no STEP file`);
+    assert.match(stl.subarray(0, 80).toString(), /^SnugRack \d{4}\.\S+ nest [\d.]+ cage [\d.]+ collar [\d.]+ wall [\d.]+ air [\d.]+\0*$/, `${name} doesn't say what it was made with`);
     const { grams, overhang, leaks, sharp } = inspect(stl);
     console.log(`${name}: ${grams.toFixed(1)} g, ${overhang.toFixed(0)} mm² overhang, ${sharp.toFixed(0)} mm sharp${slice(`test-results/parts/${name}`)}`);
     assert.equal(leaks, 0, `${name} is not watertight`);
@@ -441,6 +483,9 @@ async function download(page: Page, name: RegExp) {
 /** Measure between whatever two things are at either side of the view's middle, and leave a
  * screenshot with a third under the pointer, lit up. */
 async function measure(page: Page, name: string) {
+  // Once the parts are finished: each takes the place in the view of what it was built as, as it comes, and what's
+  // picked with it.
+  await page.getByText(/Finishing \d/).waitFor({ state: 'hidden', timeout: 120_000 });
   const button = page.getByRole('button', { name: 'Measure' });
   await button.click();
   const view = page.getByRole('img', { name: '3D view of the rack' });
@@ -513,8 +558,8 @@ function slice(stl: string): string {
  * than 46 degrees from upright, a degree past the 45-degree slopes we print without support; and the
  * edges where the surface doesn't close: walked one way more often than the other, once identical
  * float32 vertices merge. A pinch, where a window's corner just touches the cavity and four faces
- * share an edge, still closes and slices. And how long the edges that stand out sharp in a layer add up to, the
- * corners src/round.rs rounds where it can: what's left marks where the design leaves no room for a round.
+ * share an edge, still closes and slices. And how long the upright edges that stand out sharp add up to, the
+ * corners the finisher rounds (see ui/engine/brep.ts): what's left is where it couldn't.
  */
 function inspect(stl: Buffer) {
   let [volume, overhang, sharp] = [0, 0, 0];
@@ -548,7 +593,8 @@ function inspect(stl: Buffer) {
     const along = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
     const length = Math.hypot(...along);
     const sharpish = dot(n1, n2) < 0.5 && dot(n1, [w[0] - p[0], w[1] - p[1], w[2] - p[2]]) <= 1e-6;
-    if (sharpish && Math.abs(along[2]) > 0.2 * length && Math.hypot(n1[0], n1[1]) > 0.3 && Math.hypot(n2[0], n2[1]) > 0.3) sharp += length;
+    // The edges we round run straight up, as the finisher counts them (see UPRIGHT in ui/engine/brep.ts).
+    if (sharpish && Math.abs(along[2]) > 0.99 * length) sharp += length;
   }
   return { grams: (volume / 1000) * 1.25, overhang, leaks, sharp };
 }

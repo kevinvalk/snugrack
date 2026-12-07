@@ -1,6 +1,12 @@
+<script module lang="ts">
+  import { Viewer, type Layer, type Section, type Tool, type ViewName } from './viewer.ts';
+
+  /** What the view shows of the rack. Out in the open, so a feedback note can keep it, in development, and put it back. */
+  export const view = $state({ hidden: [] as Layer[], explode: 0, cut: '' as '' | Section['axis'], at: 0.5 });
+</script>
+
 <script lang="ts">
   import { Circle, LocateFixed, Ruler, TriangleAlert, X } from '@lucide/svelte';
-  import { Viewer, type Layer, type Section, type Tool, type ViewName } from './viewer.ts';
   import type { Measurement } from './measure.ts';
   import { describe, rowNumber, studio } from '../studio.svelte.ts';
 
@@ -14,10 +20,6 @@
 
   /** For the view buttons; the viewer itself follows the app from inside `attach`. */
   let viewer: Viewer | undefined;
-  let hidden = $state.raw<Layer[]>([]);
-  let explode = $state(0);
-  let cut = $state<'' | Section['axis']>('');
-  let at = $state(0.5);
   let tool = $state<Tool>(null);
   let measured = $state.raw<Measurement>({ picked: 0, mm: null, degrees: null, device: null });
   // Warnings the user has put away, by what they say; one that comes back changed shows again.
@@ -89,7 +91,7 @@
         framed = count;
       }
     });
-    $effect(() => v.set({ hidden: new Set(hidden), explode, tool, holes, section: cut ? { axis: cut, at } : null, selected: studio.selection, warned: studio.design?.warnings ?? [] }));
+    $effect(() => v.set({ hidden: new Set(view.hidden), explode: view.explode, tool, holes, section: view.cut ? { axis: view.cut, at: view.at } : null, selected: studio.selection, warned: studio.design?.warnings ?? [] }));
     return () => v.dispose();
   }
 
@@ -97,7 +99,7 @@
   const empty = $derived(studio.doc?.project.rows.every((r) => !r.devices.length) ?? false);
   // Floating bars over the 3D view.
   const overlay = 'flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface/90 p-1 backdrop-blur';
-  const toggle = (layer: Layer) => (hidden = hidden.includes(layer) ? hidden.filter((l) => l !== layer) : [...hidden, layer]);
+  const toggle = (layer: Layer) => (view.hidden = view.hidden.includes(layer) ? view.hidden.filter((l) => l !== layer) : [...view.hidden, layer]);
 </script>
 
 <!-- Escape puts the tool away. -->
@@ -123,7 +125,7 @@
     <div class="flex flex-col items-end gap-2">
       <div class={overlay}>
         {#each Object.entries(LAYERS) as [layer, label] (layer)}
-          <button class="btn btn-quiet" aria-pressed={!hidden.includes(layer as Layer)} onclick={() => toggle(layer as Layer)}>{label}</button>
+          <button class="btn btn-quiet" aria-pressed={!view.hidden.includes(layer as Layer)} onclick={() => toggle(layer as Layer)}>{label}</button>
         {/each}
         <span class="mx-1 h-5 w-px bg-line"></span>
         {#each TOOLS as { tool: t, Icon, label, hint } (t)}
@@ -132,7 +134,7 @@
       </div>
       {#if tool === 'hole'}
         <div class={[overlay, 'px-3 py-2 text-muted']} role="status">
-          {hidden.includes('faceplate') ? 'Show the faceplates to put a hole through one.' : 'Click a faceplate where the hole goes: it’s for the nearest device. Drag a hole to move it.'}
+          {view.hidden.includes('faceplate') ? 'Show the faceplates to put a hole through one.' : 'Click a faceplate where the hole goes: it’s for the nearest device. Drag a hole to move it.'}
         </div>
       {:else if tool === 'measure'}
         <div class={[overlay, 'px-3 py-2 text-muted']} role="status">
@@ -160,6 +162,7 @@
               <TriangleAlert size={16} class="mt-0.5 shrink-0 text-warn" />
               <span>{[!studio.doc?.project.rows[w.row]?.racked && `Panel ${rowNumber(w.row)}`, w.device !== null && (studio.doc?.models[studio.designed(w.row, w.device) ?? '']?.name ?? 'device')].filter(Boolean).join(', ')}: {describe(w.issue)}</span>
             </p>
+            {#if w.issue.kind === 'unfinished'}<button class="btn btn-quiet shrink-0" onclick={() => studio.generate()}>Try again</button>{/if}
             <button class="btn btn-quiet shrink-0" aria-label="Select it" title="Select it" onclick={() => (studio.selection = { row: w.row, device: w.device })}><LocateFixed size={16} /></button>
             <button class="btn btn-quiet shrink-0" aria-label="Dismiss" title="Dismiss" onclick={() => (dismissed = [...dismissed, w.key])}><X size={16} /></button>
           </li>
@@ -167,12 +170,12 @@
       </ul>
     {/if}
     <div class={[overlay, 'flex-wrap justify-center gap-3 self-center pr-3']}>
-      <select class="input" bind:value={cut} aria-label="Section">
+      <select class="input" bind:value={view.cut} aria-label="Section">
         <option value="">No section</option>
         {#each Object.entries(CUTS) as [axis, label] (axis)}<option value={axis}>{label}</option>{/each}
       </select>
-      <input class="accent-accent" type="range" min="0" max="1" step="0.001" bind:value={at} disabled={!cut} aria-label="Section position" />
-      <label class="flex items-center gap-2 text-muted" title="Pull the parts apart: first faceplates forward and cages back, then each panel's pieces apart at their joints">Explode <input class="accent-accent" type="range" min="0" max="1" step="0.01" bind:value={explode} /></label>
+      <input class="accent-accent" type="range" min="0" max="1" step="0.001" bind:value={view.at} disabled={!view.cut} aria-label="Section position" />
+      <label class="flex items-center gap-2 text-muted" title="Pull the parts apart: first faceplates forward and cages back, then each panel's pieces apart at their joints">Explode <input class="accent-accent" type="range" min="0" max="1" step="0.01" bind:value={view.explode} /></label>
     </div>
   </div>
 </main>

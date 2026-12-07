@@ -4,8 +4,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { PartMesh, Source } from '../engine/worker.ts';
-import { clear, featureAt, pixel, REACH, Ruler, SHARP, type Feature, type Measurement } from './measure.ts';
+import type { PartMesh } from '../engine/engine.ts';
+import { clear, dot, featureAt, pixel, REACH, Ruler, SHARP, type Feature, type Measurement } from './measure.ts';
 import type { Place, Selection } from '../studio.svelte.ts';
 import type { PartKind } from '../wasm/snugrack.js';
 
@@ -43,10 +43,19 @@ const OUT = 2 / 3;
 const CLEAR = 10;
 const SPREAD = 25;
 
-type Camera = { position: number[]; target: number[] };
+export type Camera = { position: number[]; target: number[] };
 type Part = { row: number; kind: PartKind; device: number | null };
-/** What's under the pointer: for pinning feedback to a spot on a part, in development. */
-export type Probe = { point: number[]; normal: number[]; part: Part; source?: Source; camera: Camera };
+/**
+ * What's under the pointer on a part, for pinning feedback to it, in development: the spot and where its surface
+ * faces, and what the measure tool sees there: a corner or a spot, an edge by its ends, or the face. All as in the
+ * assembled rack, so they follow the part when the view explodes.
+ */
+export type Probe = {
+  point: number[];
+  normal: number[];
+  part: Part;
+  feature: { kind: 'point'; at: number[] } | { kind: 'edge'; a: number[]; b: number[] } | { kind: 'face' };
+};
 
 /** The viewer on screen, for the feedback overlay in development. */
 export let current: Viewer | undefined;
@@ -77,6 +86,8 @@ export class Viewer {
   };
   private accent = theme('--color-accent');
   private warn = theme('--color-warn');
+  /** The devices shown, and where. */
+  private placed = '';
   private ruler = new Ruler(this.clip, this.devices, this.accent, (m) => this.on.measure(m));
   /** Round the selected hole, on the front of the faceplate it goes through, wherever the explode has moved that. */
   private ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(new THREE.EllipseCurve(0, 0, 1, 1).getPoints(64)), new THREE.LineBasicMaterial({ color: this.accent, depthTest: false }));
@@ -213,33 +224,18 @@ export class Viewer {
   }
 
   setParts(meshes: PartMesh[]) {
-    clear(this.parts);
-    this.ruler.pick(null);
+    // A part that stays, as when a finished one takes the place of another, keeps what shows of it, and what's
+    // measured on it.
+    const old = new Map(this.parts.children.map((part) => [part.userData.mesh as PartMesh, part]));
+    const gone = this.parts.children.filter((part) => !meshes.includes(part.userData.mesh));
+    this.ruler.forget(gone);
+    for (const part of gone) clear(part as THREE.Group);
+    this.parts.clear();
     const rows = new Map<number, THREE.Box3[]>();
     for (const p of meshes) {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(p.positions, 3));
-      geometry.setIndex(new THREE.BufferAttribute(p.indices, 1));
-      geometry.computeBoundingBox();
-      const shaded = toCreasedNormals(geometry, CREASE);
-      const surface = new THREE.Mesh(shaded, new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0, clippingPlanes: [this.clip] }));
-      // Where a section cuts a part open, its back faces show: we color them as the cut face. Only
-      // then, or they'd flicker through wherever two faces lie close.
-      const inside = new THREE.Mesh(shaded, new THREE.MeshBasicMaterial({ color: this.warn, side: THREE.BackSide, clippingPlanes: [this.clip] }));
-      surface.name = 'surface';
-      inside.name = 'inside';
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(geometry, SHARP),
-        new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.25, clippingPlanes: [this.clip] }),
-      );
-      const base = new THREE.Matrix4().fromArray(p.placement);
-      const box = geometry.boundingBox!.clone().applyMatrix4(base);
-      geometry.dispose();
-      const part = new THREE.Group().add(surface, inside, edges);
-      part.matrixAutoUpdate = false;
-      part.userData = { kind: p.kind, layer: LAYER[p.kind], row: p.row, device: p.device, sources: p.sources, base, box, offset: new THREE.Vector3() };
+      const part = old.get(p) ?? this.part(p);
       this.parts.add(part);
-      if (part.userData.layer === 'faceplate') rows.set(p.row, [...(rows.get(p.row) ?? []), box]);
+      if (part.userData.layer === 'faceplate') rows.set(p.row, [...(rows.get(p.row) ?? []), part.userData.box]);
     }
     // A seam halfway between neighbors: a tongue reaches past it, the groove it goes into starts before it. Each part
     // moves apart with the seams to its left, less half of them, so a row spreads out from its middle.
@@ -259,8 +255,39 @@ export class Viewer {
     this.fitGrid();
   }
 
+  /** What shows of a part. */
+  private part(p: PartMesh): THREE.Group {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(p.positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(p.indices, 1));
+    geometry.computeBoundingBox();
+    const shaded = toCreasedNormals(geometry, CREASE);
+    const surface = new THREE.Mesh(shaded, new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0, clippingPlanes: [this.clip] }));
+    // Where a section cuts a part open, its back faces show: we color them as the cut face. Only
+    // then, or they'd flicker through wherever two faces lie close.
+    const inside = new THREE.Mesh(shaded, new THREE.MeshBasicMaterial({ color: this.warn, side: THREE.BackSide, clippingPlanes: [this.clip] }));
+    surface.name = 'surface';
+    inside.name = 'inside';
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(geometry, SHARP),
+      new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.25, clippingPlanes: [this.clip] }),
+    );
+    const base = new THREE.Matrix4().fromArray(p.placement);
+    const box = geometry.boundingBox!.clone().applyMatrix4(base);
+    geometry.dispose();
+    const part = new THREE.Group().add(surface, inside, edges);
+    part.matrixAutoUpdate = false;
+    part.userData = { kind: p.kind, layer: LAYER[p.kind], row: p.row, device: p.device, mesh: p, base, box, offset: new THREE.Vector3() };
+    return part;
+  }
+
   /** Device models to show, each placed by its rack matrix. */
   setDevices(instances: { model: THREE.Object3D; matrix: number[]; place: Place }[]) {
+    // The same ones where they were, as when a finished part takes the place of another, stay, and what's measured
+    // on them.
+    const placed = JSON.stringify(instances.map(({ model, matrix, place }) => [model.uuid, matrix, place]));
+    if (placed === this.placed) return;
+    this.placed = placed;
     // The copies share their geometry and materials with the loaded models, which a section cuts like the parts.
     this.devices.clear();
     this.ruler.pick(null);
@@ -410,16 +437,19 @@ export class Viewer {
     this.apply();
   }
 
-  /** The spot on a part under the pointer, and the camera, both as in the assembled rack; and the code its triangle came from. */
-  probe(e: MouseEvent): Probe | null {
-    const hit = this.hit(this.ray(e), false);
+  /** What's under the pointer on a part, which lights up as it does when measuring; without a pointer, the light goes out. */
+  probe(e?: MouseEvent): Probe | null {
+    const ray = e && this.ray(e);
+    const hit = ray && this.hit(ray, false);
     const data = hit?.object.parent?.userData;
-    if (!hit || !data || hit.faceIndex == null || !hit.face) return null;
+    const found = hit?.face && data ? featureAt(hit, ray!.ray, REACH * pixel(this.camera, hit.distance, this.host.clientHeight), false) : null;
+    this.ruler.hover(found);
+    this.dirty = true;
+    if (!hit?.face || !data || !found) return null;
+    const placed = (v: THREE.Vector3) => v.clone().applyMatrix4(hit.object.matrixWorld).sub(data.offset).toArray();
+    const feature = found.kind === 'edge' ? { kind: found.kind, a: placed(found.a), b: placed(found.b) } : found.kind === 'point' ? { kind: found.kind, at: placed(found.at) } : { kind: found.kind };
     const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-    const source = (data.sources as Source[]).find((s) => hit.faceIndex! >= s.from && hit.faceIndex! < s.to);
-    const back = data.offset.clone().negate();
-    const camera = { position: this.camera.position.clone().add(back).toArray(), target: this.controls.target.clone().add(back).toArray() };
-    return { point: hit.point.clone().add(back).toArray(), normal: normal.toArray(), part: { row: data.row, kind: data.kind, device: data.device }, source, camera };
+    return { point: hit.point.clone().sub(data.offset).toArray(), normal: normal.toArray(), part: { row: data.row, kind: data.kind, device: data.device }, feature };
   }
 
   /** Where the camera is and what it looks at. */
@@ -433,21 +463,13 @@ export class Viewer {
     this.dirty = true;
   }
 
-  /** Look as from a camera `probe` gave on a part, moved as far as the explode moved that part. */
-  look({ position, target }: Camera, part: Part) {
-    const by = this.offset(part);
-    this.pose = { position: new THREE.Vector3(...position).add(by).toArray(), target: new THREE.Vector3(...target).add(by).toArray() };
-  }
-
   /** Pins at spots on parts, as `probe` gives them, drawn over everything. They move with their part. */
   setMarkers(pins: { point: number[]; part: Part; color: number }[]) {
     clear(this.markers);
-    const size = this.bounds.getSize(new THREE.Vector3()).length() / 250 || 1.5;
     for (const { point, part, color } of pins) {
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(size), new THREE.MeshBasicMaterial({ color, depthTest: false }));
-      dot.userData = { point, part };
-      dot.renderOrder = 2;
-      this.markers.add(dot);
+      const pin = dot(new THREE.Vector3(), new THREE.Color(color), 1, 6);
+      pin.userData = { point, part };
+      this.markers.add(pin);
     }
     this.apply();
   }

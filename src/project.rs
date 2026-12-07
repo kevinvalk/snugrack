@@ -152,6 +152,9 @@ pub struct Fit {
     pub hook: f64,
     /// Axial play between the nub and its hole once latched.
     pub play: f64,
+    /// How much a tongue's root may stretch, in percent, bending over its nub: more makes shorter, stiffer
+    /// tongues, which click harder and are strained more.
+    pub strain: f64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Tsify)]
@@ -167,12 +170,12 @@ pub struct Build {
     /// Air under the device, for vents in its bottom: it rests on ledges along the cage's sides.
     pub air: f64,
     /// How far from vertical, in degrees, an opening's top may lean where it follows a wall round a
-    /// bend, as the cage prints.
+    /// bend, as the cage prints, and the two halves of the point the latch's nubs catch with, as the faceplate does.
     pub overhang: f64,
     /// Print each device's share of a row as its own piece, bolted to its neighbors.
     pub split: bool,
-    /// Round the corners the openings, slits and latch holes leave where they cut through a wall; without, they stay
-    /// sharp, easier to see what made what.
+    /// Round the edges that run straight up as a part prints, the corners its layers have; without, those stay as
+    /// built, sharp: easier to see what made what. Corners the core rounds in its outlines stay round either way.
     pub round: bool,
 }
 
@@ -225,7 +228,10 @@ impl Default for Row {
 
 impl Default for Fit {
     fn default() -> Self {
-        Fit { nest: 0.25, cage: 0.25, collar: 0.2, hook: 1.2, play: 0.1 }
+        // A cavity prints smaller than drawn, and a device slides in the cage's whole depth: at 0.25, one printed
+        // in PETG held its device far too tight. With tongues bent 1.5% and a catch facing the pull at 60 degrees,
+        // its latch neither clicked nor held: PETG takes 2.5% bent often.
+        Fit { nest: 0.5, cage: 0.8, collar: 0.2, hook: 1.2, play: 0.1, strain: 2.5 }
     }
 }
 

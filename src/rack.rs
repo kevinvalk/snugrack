@@ -13,7 +13,7 @@ use crate::Device;
 use crate::csg::Solid;
 use crate::mount::{DeviceFit, EPS, Module, ROUND};
 use crate::poly;
-use crate::project::{Align, Panel, Project, RackWidth, Side, U};
+use crate::project::{Align, Panel, Project, RackWidth, Row, Side, U};
 
 /// Between neighboring rows' panels, half at each edge, so stacked rows don't bind.
 const PANEL_GAP: f64 = 0.8;
@@ -94,7 +94,28 @@ pub struct Part {
     pub device: Option<usize>,
     /// Which face goes on the printer's bed.
     pub bed: Face,
+    /// Where in the rack its own frame starts, across and up. It's built in that frame, so a part is the same
+    /// wherever it sits, and what's built of it once does for all.
+    pub origin: [f64; 2],
+    #[serde(serialize_with = "text")]
+    #[tsify(type = "string")]
     pub solid: Solid,
+    /// Cable holes, cut from it last: moving one leaves the rest of the piece as it was, built already.
+    #[serde(serialize_with = "texts")]
+    #[tsify(type = "string | null")]
+    pub holes: Option<Solid>,
+}
+
+/// A tree goes to what builds it as text: written once, here, which is also how one part is told from another.
+fn text<S: serde::Serializer>(tree: &Solid, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_str(&serde_json::to_string(tree).map_err(serde::ser::Error::custom)?)
+}
+
+fn texts<S: serde::Serializer>(tree: &Option<Solid>, to: S) -> Result<S::Ok, S::Error> {
+    match tree {
+        Some(tree) => text(tree, to),
+        None => to.serialize_none(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, Tsify)]
@@ -201,6 +222,41 @@ fn inset(side: Side) -> f64 {
     }
 }
 
+/// A faceplate and a cage to try the latch with, made with the project's settings: for the smallest box that
+/// latches, 20 mm tall, on a plain panel of its own, which ends just past its collar. A rack takes hours to print;
+/// these, a fraction of that.
+pub fn latch_test(p: &Project) -> Assembly {
+    let one = Row { left: Side::Plain, right: Side::Plain, devices: vec!["latch test".into()], ..Row::default() };
+    let p = Project {
+        rack: RackWidth::Fit,
+        rows: vec![one],
+        holes: vec![],
+        blanks: vec![],
+        overrides: vec![],
+        ..p.clone()
+    };
+    let mut p = Project { build: crate::project::Build { split: false, ..p.build }, ..p };
+    // What it lacks across, up and deep it says, which we add and try again: across and deep a whole millimeter at a
+    // time, so a setting changed a hair changes the box by none, or by a millimeter; up, a unit of panel.
+    let mut size = [40.0, 20.0, 30.0];
+    loop {
+        let models = HashMap::from([("latch test".to_string(), Device::boxed(size))]);
+        let mut a = generate(&p, &models);
+        let short = a.warnings.iter().find_map(|w| match w.issue {
+            Issue::Unlatched { need, room } => Some([0, 1, 2].map(|i| (need[i] - room[i]).max(0.0).ceil())),
+            _ => None,
+        });
+        let Some([across, up, deep]) = short else {
+            a.parts.retain(|part| matches!(part.kind, PartKind::Faceplate | PartKind::Cage));
+            return a;
+        };
+        (size[0], size[2]) = (size[0] + across, size[2] + deep);
+        if up > 0.0 {
+            p.rows[0].units += 1;
+        }
+    }
+}
+
 pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
     let layout = |rack| layout(p, models, rack);
     if p.rack != RackWidth::Fit {
@@ -264,8 +320,12 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             rows.push(RowReport { devices, width: size.x, room: panel.width, gaps: Vec::new(), units });
             continue;
         }
+        // The row's parts are built in frames of their own, up from the middle of its panel, which is this tall
+        // wherever it is.
         let units = row.units.max(1);
-        let (y0, y1) = (top - units as f64 * U + PANEL_GAP / 2.0, top - PANEL_GAP / 2.0);
+        let height = units as f64 * U - PANEL_GAP;
+        let middle = top - units as f64 * U / 2.0;
+        let (y0, y1) = (-height / 2.0, height / 2.0);
         top -= units as f64 * U;
 
         // Lay the devices out side by side, each with its room either side of its collar.
@@ -285,8 +345,8 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
                     None
                 }
                 Some((d, Some(f))) => {
-                    if f.height() > y1 - y0 {
-                        warn(Some(i), Issue::TooTall { height: f.height(), row: y1 - y0 });
+                    if f.height() > height {
+                        warn(Some(i), Issue::TooTall { height: f.height(), row: height });
                         return None;
                     }
                     Some((i, d, f))
@@ -358,14 +418,15 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             Align::Center | Align::Spread => (-span / 2.0).clamp(lo, (hi - span).max(lo)),
         };
         let mut edges = vec![start];
-        let mut modules: Vec<(usize, Module)> = Vec::new();
+        // Each device's mount, with the device's index, and where its middle is across.
+        let mut modules: Vec<(usize, f64, Module)> = Vec::new();
         for (k, ((i, _, f), (l, r))) in fitted.iter().zip(rooms(n)).enumerate() {
             let x0 = *edges.last().unwrap() + if k > 0 { spread } else { 0.0 };
-            let m = f.module(x0 + l + f.half_width(), (y0, y1));
+            let m = f.module(height);
             if let Some(issue) = m.issue.clone() {
                 warn(Some(*i), issue);
             }
-            modules.push((*i, m));
+            modules.push((*i, x0 + l + f.half_width(), m));
             edges.push(x0 + l + 2.0 * f.half_width() + r);
         }
 
@@ -380,7 +441,7 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         } else {
             let to_edge = |side: Side, x: f64, edge: f64| if side == Side::Ear { edge } else { x };
             if p.build.split {
-                for (k, ((i, _), e)) in modules.iter().zip(edges.windows(2)).enumerate() {
+                for (k, ((i, ..), e)) in modules.iter().zip(edges.windows(2)).enumerate() {
                     let x0 = if k == 0 { to_edge(row.left, e[0], -half) } else { e[0] };
                     let x1 = if k + 1 == n { to_edge(row.right, e[1], half) } else { e[1] };
                     pieces.push((PartKind::Faceplate, Some(*i), x0, x1, rib_l(k), rib_r(k, n)));
@@ -398,91 +459,116 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         }
 
         let mut devices = vec![None; row.devices.len()];
-        for ((i, device, f), (_, m)) in fitted.iter().zip(&modules) {
-            devices[*i] = Some(report(device, f.size, f.retention, f.front, m.shift));
+        for ((i, device, f), (_, x, m)) in fitted.iter().zip(&modules) {
+            devices[*i] = Some(report(device, f.size, f.retention, f.front, m.shift + DVec3::new(*x, middle, 0.0)));
         }
         rows.push(RowReport { devices, width: total, room: hi - lo, gaps, units });
 
-        // Each device's cable holes, where it sits: their centers, across, and outlines. A full turn ends where it
-        // starts: once will do.
-        let cables: Vec<(f64, f64, poly::Contour)> = modules
+        // Each device's cable holes, where it sits: across in the rack, up in the row, and how big round.
+        let cables: Vec<(f64, f64, f64)> = modules
             .iter()
-            .flat_map(|(i, m)| {
-                p.holes.iter().filter(|h| h.model == row.devices[*i] && h.diameter > 0.0).map(|h| (m.shift, h))
-            })
-            .map(|(at, h)| {
-                let (x, y, r) = (at.x + h.x, at.y + h.y, h.diameter / 2.0);
-                (x - r, x + r, poly::arc([x, y], r, 0.0, 360.0)[1..].to_vec())
+            .flat_map(|(i, x, m)| {
+                let its = p.holes.iter().filter(|h| h.model == row.devices[*i] && h.diameter > 0.0);
+                its.map(move |h| (x + h.x, m.shift.y + h.y, h.diameter / 2.0))
             })
             .collect();
         let t = p.build.plate;
         for (kind, device, x0, x1, rib_l, rib_r) in pieces {
+            let mine: Vec<&(usize, f64, Module)> =
+                modules.iter().filter(|(i, x, _)| device.is_none_or(|d| d == *i) && *x > x0 && *x < x1).collect();
+            // The piece's own frame starts at its first device's middle, which that device's mount is built about,
+            // or without one at its joint. What's in it is placed to 1/1024 mm, a step a float holds exactly,
+            // so that the same piece elsewhere in the rack comes out the same to the last digit.
+            let origin = mine.first().map_or(if rib_r { x1 } else { x0 }, |(_, x, _)| *x);
+            let local = |x: f64| ((x - origin) * 1024.0).round() / 1024.0;
+            // Nuts sit in device pieces: on the right, and on the left next to a bolted-on ear, whose screws come from
+            // the ear's side. There the block runs on into the collar next to it, up to its inside.
+            let device_piece = kind == PartKind::Faceplate;
+            let nut_l = device_piece && row.left == Side::BoltedEar && x0 == first;
+            let slots = [(-hole_x, row.left), (hole_x, row.right)].map(|(x, side)| (ear(side) && x > x0 && x < x1, x));
+            let (reach0, reach1) = (x0 - TONGUE, x1 + TONGUE);
+            let (x0, x1) = (local(x0), local(x1));
             // Square where pieces meet, so the seam is a clean line; rounded at the row's ends.
             let corner = |rib: bool| if rib { 0.0 } else { CORNER };
             let plate = poly::sided_rect(x0, y0, x1, y1, corner(rib_l), corner(rib_r));
             let mut add = vec![Solid::prism_z(vec![plate], -t, 0.0).labeled("panel")];
             let mut cut = Vec::new();
-            let mine: Vec<&Module> = modules
-                .iter()
-                .filter(|(i, m)| device.is_none_or(|d| d == *i) && m.shift.x > x0 && m.shift.x < x1)
-                .map(|(_, m)| m)
-                .collect();
-            // Nuts sit in device pieces: on the right, and on the left next to a bolted-on ear, whose screws come from
-            // the ear's side. There the block runs on into the collar next to it, up to its inside.
-            let device_piece = kind == PartKind::Faceplate;
-            let nut_l = device_piece && row.left == Side::BoltedEar && x0 == first;
             let blocks = [
-                mine.first().filter(|_| nut_l).map(|m| (m.inside[0], &m.outside)),
-                mine.last().filter(|_| device_piece).map(|m| (m.inside[1], &m.outside)),
+                mine.first().filter(|_| nut_l).map(|(_, x, m)| m.inside[0] + local(*x)),
+                mine.last().filter(|_| device_piece).map(|(_, x, m)| m.inside[1] + local(*x)),
             ];
+            // Each collar's outline, with the blocks that run into it.
+            let across = |shapes: &poly::Shapes, by: f64| -> poly::Shapes {
+                shapes.iter().map(|shape| poly::translate(&vec![shape.clone()], by, 0.0)).collect()
+            };
+            let mut collars: Vec<poly::Shapes> = mine.iter().map(|(_, x, m)| across(&m.outside, local(*x))).collect();
             for ((on, edge, right), block) in [(rib_l, x0, false), (rib_r, x1, true)].into_iter().zip(blocks) {
                 if on {
-                    let (a, c) = joint(p, (y0, y1), edge, right, block);
+                    let (a, c, block) = joint(p, (y0, y1), edge, right, block);
                     add.extend(a);
                     cut.extend(c);
+                    let collar = if right { collars.last_mut() } else { collars.first_mut() };
+                    if let (Some(block), Some(collar)) = (block, collar) {
+                        *collar = shouldered(collar, &block, right);
+                    }
                 }
             }
-            for (x, side) in [(-hole_x, row.left), (hole_x, row.right)] {
-                if ear(side) && x > x0 && x < x1 {
-                    let unit_bottom = y0 - PANEL_GAP / 2.0;
-                    let ys = (0..units).flat_map(|u| EAR_HOLES.map(|h| unit_bottom + u as f64 * U + h));
-                    let slots = ys.map(|y| poly::stadium(x - EAR_SLOT / 2.0, x + EAR_SLOT / 2.0, y, EAR_HOLE / 2.0));
-                    cut.push(Solid::prism_z(slots.collect(), -t - 1.0, 1.0).labeled("ear slots"));
-                }
+            for (_, x) in slots.into_iter().filter(|(on, _)| *on) {
+                let (x, unit_bottom) = (local(x), y0 - PANEL_GAP / 2.0);
+                let ys = (0..units).flat_map(|u| EAR_HOLES.map(|h| unit_bottom + u as f64 * U + h));
+                let slots = ys.map(|y| poly::stadium(x - EAR_SLOT / 2.0, x + EAR_SLOT / 2.0, y, EAR_HOLE / 2.0));
+                cut.push(Solid::prism_z(slots.collect(), -t - 1.0, 1.0).labeled("ear slots"));
             }
-            for m in mine {
-                add.push(m.collar.clone());
-                cut.push(m.nest.clone());
+            let z_collar = -t - p.build.collar_depth;
+            for ((_, x, m), collar) in mine.into_iter().zip(collars) {
+                let ring = Solid::prism_z(collar.concat(), z_collar, -t).labeled("collar");
+                let by = local(*x);
+                add.extend([Solid::difference(ring, vec![m.hollow.clone().across(by)]), m.holds.clone().across(by)]);
+                cut.push(m.nest.clone().across(by));
             }
-            // Holes go straight through all of the piece, collar, ribs and a tongue reaching past its edge too, cut
-            // last: moving one leaves the rest of the piece as it was, which the mesh kernel then reuses.
-            let mut solid = Solid::difference(Solid::union(add), cut);
-            let (reach0, reach1) = (x0 - TONGUE, x1 + TONGUE);
+            // Holes go straight through all of the piece, collar, ribs and a tongue reaching past its edge too.
+            let reached = cables.iter().filter(|(x, _, r)| x + r > reach0 && x - r < reach1);
             let holes: Vec<_> =
-                cables.iter().filter(|(a, b, _)| *b > reach0 && *a < reach1).map(|(.., c)| c.clone()).collect();
-            if !holes.is_empty() {
-                let deep = -t - p.build.collar_depth.max(RIB_DEPTH) - 1.0;
-                solid = Solid::difference(solid, vec![Solid::prism_z(holes, deep, 1.0).labeled("cable holes")]);
-            }
-            parts.push(Part { row: r, kind, device, bed: Face::Front, solid });
+                reached.map(|&(x, y, r)| poly::arc([local(x), y], r, 0.0, 360.0)[1..].to_vec()).collect();
+            let deep = -t - p.build.collar_depth.max(RIB_DEPTH) - 1.0;
+            let holes = (!holes.is_empty()).then(|| Solid::prism_z(holes, deep, 1.0).labeled("cable holes"));
+            let solid = Solid::difference(Solid::union(add), cut);
+            parts.push(Part { row: r, kind, device, bed: Face::Front, origin: [origin, middle], solid, holes });
         }
-        for (i, m) in modules {
-            parts.push(Part { row: r, kind: PartKind::Cage, device: Some(i), bed: Face::Back, solid: m.cage });
+        for (i, x, m) in modules {
+            let (kind, device) = (PartKind::Cage, Some(i));
+            parts.push(Part { row: r, kind, device, bed: Face::Back, origin: [x, middle], solid: m.cage, holes: None });
         }
     }
     Assembly { parts, warnings, rows, panel }
 }
 
-/// What a joint at a piece's left or right edge adds and cuts, in a row from y0 to y1: with a `block`, the inside and
-/// outside of the collar it runs on into, the block the nuts sit in, otherwise the rib and gusset the screws go in
-/// through; and on the right the tongue, on the left the groove.
+/// A collar's outline with a shoulder where a joint's `block` runs into it, from the piece's `right` edge or its
+/// left: the block's end by the collar, SHOULDER taller either side, which the collar meets in fillets. They're one
+/// outline, so the kernel needn't join a fillet to what it rounds, along faces a hair apart; and no face of the
+/// shoulder lies on one of the block inside it.
+fn shouldered(collar: &poly::Shapes, block: &poly::Contour, right: bool) -> poly::Shapes {
+    const SHOULDER: f64 = 0.1;
+    let (Some((lo, hi)), Some((blo, bhi))) = (poly::bounds(collar), poly::bounds(&vec![vec![block.clone()]])) else {
+        return collar.clone();
+    };
+    // From three fillets short of the collar to the block's end inside it.
+    let (x0, x1) = if right { (blo[0], hi[0] + 3.0 * ROUND) } else { (lo[0] - 3.0 * ROUND, bhi[0]) };
+    let shoulder = poly::rounded_rect(x0, blo[1] - SHOULDER, x1, bhi[1] + SHOULDER, ROUND);
+    poly::tidy(&poly::closed(&poly::union(collar, &vec![vec![shoulder]]), ROUND))
+}
+
+/// What a joint at a piece's left or right edge adds and cuts, in a row from y0 to y1: with a `block`, the inside of
+/// the collar it runs on into, the block the nuts sit in, otherwise the rib and gusset the screws go in through; and
+/// on the right the tongue, on the left the groove. A block's outline comes third, for its collar to meet it (see
+/// [`shouldered`]).
 fn joint(
     p: &Project,
     (y0, y1): (f64, f64),
     edge: f64,
     right: bool,
-    block: Option<(f64, &poly::Shapes)>,
-) -> (Vec<Solid>, Vec<Solid>) {
+    block: Option<f64>,
+) -> (Vec<Solid>, Vec<Solid>, Option<poly::Contour>) {
     let t = p.build.plate;
     let (mut add, mut cut) = (Vec::new(), Vec::new());
     let back = -t - RIB_DEPTH + SCREW_FROM_BACK;
@@ -494,15 +580,9 @@ fn joint(
     // From the joint face into the piece.
     let into = if right { -1.0 } else { 1.0 };
     let at = |z: f64, c: poly::Contour| -> Vec<[f64; 3]> { c.into_iter().map(|[x, y]| [x, y, z]).collect() };
-    if let Some((inside, collar)) = block {
-        let outline = vec![poly::rounded_rect(edge.min(inside), ry0, edge.max(inside), ry1, ROUND)];
-        // It meets the collar in fillets, less the specks the closing leaves where its offsets land a hair off what
-        // they closed, reaching into both so they don't just touch.
-        let both = poly::union(&vec![outline.clone()], collar);
-        let fillets = poly::fill_holes(&poly::difference(&poly::closed(&both, ROUND), &both), 0.01);
-        let fillets = poly::union(&fillets, &poly::intersection(&poly::offset(&fillets, EPS / 2.0), &both)).concat();
-        add.push(Solid::prism_z(fillets, -t - p.build.collar_depth, -t + EPS).labeled("block fillets"));
-        add.push(Solid::prism_z(outline, -t - RIB_DEPTH, -t + EPS).labeled("joint block"));
+    let outline = block.map(|inside| poly::rounded_rect(edge.min(inside), ry0, edge.max(inside), ry1, ROUND));
+    if let Some(outline) = &outline {
+        add.push(Solid::prism_z(vec![outline.clone()], -t - RIB_DEPTH, -t + EPS).labeled("joint block"));
         let end = edge + into * (SCREW - RIB + HOLE_PAST);
         cut.push(Solid::prism_x(holes, edge - into, end).labeled("screw holes"));
         // A trap's floor is a shallow V: a hex nut lands on a corner, a square one on two, and both end up centered on
@@ -551,7 +631,7 @@ fn joint(
     } else {
         cut.push(Solid::loft(rings.collect()).labeled("groove"));
     }
-    (add, cut)
+    (add, cut, outline)
 }
 
 #[cfg(test)]
@@ -581,6 +661,27 @@ mod tests {
             .map(|ids| Row { devices: ids.iter().map(|s| s.to_string()).collect(), ..Row::default() })
             .collect();
         generate(&p, &models)
+    }
+
+    /// The latch's test pieces latch, are no bigger than that takes, and follow the settings.
+    #[test]
+    fn a_latch_test_is_the_smallest_box_that_latches() {
+        let p = Project::default();
+        let a = latch_test(&p);
+        assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+        assert_eq!(a.parts.iter().map(|part| part.kind).collect::<Vec<_>>(), [PartKind::Faceplate, PartKind::Cage]);
+        assert!(!a.parts[0].solid.find("latch nub").is_empty() && !a.parts[1].solid.find("tongue slits").is_empty());
+        let width = a.rows[0].devices[0].as_ref().unwrap().size[0];
+        let narrower = Device::boxed([width - 1.0, 20.0, 200.0]).fit(&p, None).unwrap().module(U);
+        assert!(narrower.issue.is_some(), "{width} mm wide, and a millimeter less latches too");
+        let mut stiff = p.clone();
+        stiff.fit.strain = 4.0;
+        let stiff = latch_test(&stiff).rows[0].devices[0].as_ref().unwrap().size[0];
+        assert!(stiff < width, "shorter tongues, and the box is {stiff} mm wide against {width}");
+        let mut deep = p.clone();
+        (deep.fit.hook, deep.build.wall) = (10.0, 4.0);
+        let a = latch_test(&deep);
+        assert!(a.warnings.is_empty() && a.rows[0].units > 1, "{:?} in {}U", a.warnings, a.rows[0].units);
     }
 
     #[test]
@@ -667,14 +768,16 @@ mod tests {
         assert_eq!(found, [(Faceplate, 2), (Faceplate, 1), (LeftEar, 0), (RightEar, 0)]);
         let t = Project::default().build.plate;
         for part in plates {
-            let insides: Vec<f64> =
-                prisms(&part.solid, "collar").iter().flat_map(|(.., (lo, hi))| [lo[0], hi[0]]).collect();
+            // The cuts that hollow the collars reach past both their ends.
+            let hollows = prisms(&part.solid, "collar").into_iter().filter(|(_, z1, ..)| *z1 > -t);
+            let insides: Vec<f64> = hollows.flat_map(|(.., (lo, hi))| [lo[0], hi[0]]).collect();
             let (traps, holes) = (prisms(&part.solid, "nut traps"), prisms(&part.solid, "screw holes"));
             for (.., (lo, hi)) in prisms(&part.solid, "joint block") {
                 // The block runs from the joint face to the collar's inside, with nothing between.
                 let (inside, face) = if insides.contains(&lo[0]) { (lo[0], hi[0]) } else { (hi[0], lo[0]) };
                 assert!(insides.contains(&inside), "the block stops short of the collar");
-                assert!(((face - inside).abs() - BLOCK).abs() < 1e-4, "{} mm thick", (face - inside).abs());
+                // To the thousandth of a millimeter a piece's contents are placed to.
+                assert!(((face - inside).abs() - BLOCK).abs() < 1e-3, "{} mm thick", (face - inside).abs());
                 let within = |(x0, x1, ..): &&(f64, f64, _, _)| x0.max(lo[0]) < x1.min(hi[0]);
                 let (traps, holes): (Vec<_>, Vec<_>) =
                     (traps.iter().filter(within).collect(), holes.iter().filter(within).collect());
@@ -702,7 +805,7 @@ mod tests {
                     // hole runs on past it, but stops short of where the cage slides.
                     let end = if inside < face { h0 } else { h1 };
                     let (depth, wall) = ((end - face).abs(), (inside - end).abs());
-                    assert!(wall > 0.8 - 1e-6, "a hole {wall} mm from the cage");
+                    assert!(wall > 0.8 - 1e-3, "a hole {wall} mm from the cage");
                     for screw in [8.0, 10.0, 12.0] {
                         let tip = screw - RIB;
                         for (thick, _) in &nuts {
@@ -724,8 +827,8 @@ mod tests {
         let a = rack(&[&["box", "box"]], true);
         let part = a.parts.iter().find(|p| !p.solid.find("middle screw clearance").is_empty()).unwrap();
         let [(.., (lo, hi))] = prisms(&part.solid, "middle screw clearance")[..] else { panic!("one hole") };
-        let [Solid::Mesh { vertices, .. }] = part.solid.find("joint rib")[..] else { panic!("one rib") };
-        let mut levels: Vec<f64> = vertices.iter().map(|v| v[2]).collect();
+        let [Solid::Loft { rings }] = part.solid.find("joint rib")[..] else { panic!("one rib") };
+        let mut levels: Vec<f64> = rings.iter().flatten().map(|v| v[2]).collect();
         levels.sort_by(f64::total_cmp);
         levels.dedup();
         let (plate, top) = (-Project::default().build.plate, levels[1]);
@@ -739,24 +842,23 @@ mod tests {
         );
     }
 
-    /// Where a joint's block runs into the collar, they meet in fillets: seen from the front, at
-    /// the collar's depth, what they make together has no sharp corners but the nut traps'.
+    /// Where a joint's block runs into the collar, the collar's outline has a shoulder round the block, a little
+    /// taller than it, and meets that in fillets: it has no sharp corners.
     #[test]
     fn the_joint_blocks_meet_the_collars_in_fillets() {
         let a = rack(&[&["box", "box"]], true);
+        let t = Project::default().build.plate;
         for part in a.parts.iter().filter(|p| p.kind == PartKind::Faceplate) {
-            let shapes: Vec<poly::Shapes> = ["collar", "joint block", "block fillets"]
-                .map(|n| {
-                    part.solid.prisms(n).into_iter().filter(|(_, hi, _)| *hi > -Project::default().build.plate - 1.0)
-                })
-                .into_iter()
-                .flatten()
-                .map(|(.., c)| poly::union_polygons(c.to_vec()))
-                .collect();
-            let together = shapes.iter().fold(poly::Shapes::new(), |all, s| poly::union(&all, s));
-            // Faired by the resolution, of the hairlines where the pieces' edges land a hair apart.
-            let sharp = poly::sharp_corners(&poly::fill_holes(&poly::fair(&together, poly::RESOLUTION), 0.0).concat());
-            assert!(sharp.is_empty() && !part.solid.find("block fillets").is_empty(), "{sharp:?}");
+            let rings: Vec<_> = part.solid.prisms("collar").into_iter().filter(|(_, hi, _)| *hi == -t).collect();
+            let [(.., ring)] = rings[..] else { panic!("one collar") };
+            let blocks = part.solid.profiles("joint block");
+            let sharp = poly::sharp_corners(ring);
+            assert!(sharp.is_empty() && !blocks.is_empty(), "{sharp:?}");
+            for block in blocks {
+                let (lo, hi) = poly::bounds(&vec![vec![block]]).unwrap();
+                let over = poly::rect(lo[0], hi[1], hi[0], hi[1] + 0.05);
+                assert!(poly::bounds(&poly::intersection(&over, &vec![ring.to_vec()])).is_some(), "no shoulder");
+            }
         }
     }
 
@@ -766,14 +868,19 @@ mod tests {
     #[test]
     fn a_row_is_its_collars_and_joints() {
         let a = rack(&[&["box", "box"]], true);
+        let t = Project::default().build.plate;
         let collars: f64 = a
             .parts
             .iter()
             .filter(|p| p.kind == PartKind::Faceplate)
-            .map(|p| prisms(&p.solid, "collar").iter().map(|(.., (lo, hi))| hi[0] - lo[0]).fold(0.0, f64::max))
+            .map(|p| prisms(&p.solid, "collar").into_iter().filter(|(_, z1, ..)| *z1 > -t))
+            .map(|hollows| hollows.map(|(.., (lo, hi))| hi[0] - lo[0]).fold(0.0, f64::max))
             .sum();
+        // Each collar is as wide as the cut that hollows it, which reaches past its ends, and a wall either side.
+        let collars = collars + 4.0 * Project::default().build.wall;
         let joints = 3.0 * (BLOCK - Project::default().build.wall) + 20.0 + RIB;
-        assert!((a.rows[0].width - collars - joints).abs() < 1e-6, "{} mm", a.rows[0].width - collars);
+        // To the hair an offset outline lands off its grid.
+        assert!((a.rows[0].width - collars - joints).abs() < 1e-3, "{} mm", a.rows[0].width - collars);
     }
 
     #[test]
@@ -846,8 +953,9 @@ mod tests {
             assert!(a.rows[0].devices[0].is_some());
             assert_eq!(["latch nub", "latch pad", "tongue slits"].map(|n| parts(&a, n)), [0; 3], "{size:?}");
         }
+        // Four nubs, each an outline and what's cut over it.
         for a in [rack(&[&["box"]], true), design([58.0, 30.0, 100.0])] {
-            assert!(a.warnings.is_empty() && parts(&a, "latch nub") == 4, "{:?}", a.warnings);
+            assert!(a.warnings.is_empty() && parts(&a, "latch nub") == 8, "{:?}", a.warnings);
         }
     }
 
@@ -905,19 +1013,21 @@ mod tests {
 
     /// A hole goes where it's put on its device, through every piece of the row it reaches and all of each, collar and
     /// ribs included: here in the middle of a split row's device, across the seam between its piece and the left ear,
-    /// and just past it, where the ear's tongue reaches. It moves with its device, and moving it leaves the rest of
-    /// the piece as it was, for the mesh kernel to reuse.
+    /// and just past it, where the ear's tongue reaches. Holes are cut last, from a piece that is as it is without
+    /// them. And a piece is built in a frame of its own: with its device moved, the device's piece and cage, holes
+    /// and all, are what they were, somewhere else.
     #[test]
     fn holes_cut_straight_through() {
         let mut p = Project { rows: vec![Row { devices: vec!["box".into()], ..Row::default() }], ..Project::default() };
-        let a = generate(&p, &models());
-        let ear = a.parts.iter().find(|p| p.kind == PartKind::LeftEar).unwrap();
-        let seam = prisms(&ear.solid, "panel")[0].3.1[0];
-        let o = a.rows[0].devices[0].as_ref().unwrap().origin;
+        let bare = generate(&p, &models());
+        let ear = bare.parts.iter().find(|p| p.kind == PartKind::LeftEar).unwrap();
+        let seam = ear.origin[0] + prisms(&ear.solid, "panel")[0].3.1[0];
+        let o = bare.rows[0].devices[0].as_ref().unwrap().origin;
         let hole = |x: f64, y: f64, diameter| Hole { model: "box".into(), x: x - o[0], y: y - U - o[1], diameter };
         p.holes = vec![hole(0.0, 20.0, 10.0), hole(seam, 10.0, 6.0), hole(seam + 5.5, 25.0, 10.0)];
         let a = generate(&p, &models());
-        let cut: Vec<_> = a.parts.iter().map(|part| (part.kind, prisms(&part.solid, "cable holes"))).collect();
+        let holes = |part: &Part| part.holes.as_ref().map_or(Vec::new(), |holes| prisms(holes, "cable holes"));
+        let cut: Vec<_> = a.parts.iter().map(|part| (part.kind, holes(part))).collect();
         let [(PartKind::Faceplate, ref mine), (PartKind::LeftEar, ref ear), (PartKind::RightEar, ref none), _] =
             cut[..]
         else {
@@ -926,24 +1036,39 @@ mod tests {
         assert_eq!((mine.len(), ear.len(), none.len()), (3, 2, 0));
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         let (z0, z1, _, (lo, hi)) = &mine[0];
+        let [x, y] = a.parts[0].origin;
         assert!(
-            near(lo[0], -5.0) && near(hi[0], 5.0) && near(lo[1], 15.0 - U) && near(hi[1], 25.0 - U),
-            "{lo:?} {hi:?}"
+            near(x + lo[0], -5.0) && near(x + hi[0], 5.0) && near(y + lo[1], 15.0 - U) && near(y + hi[1], 25.0 - U),
+            "{lo:?} {hi:?} from {x}, {y}"
         );
         assert!(*z0 < -Project::default().build.plate - RIB_DEPTH && *z1 > 0.0, "{z0} to {z1}");
         for part in &a.parts {
             well_formed(&part.solid).and(traced(&part.solid, false)).unwrap();
+            part.holes.iter().for_each(|holes| well_formed(holes).and(traced(holes, false)).unwrap());
         }
-        // With the device on the left, its holes go along.
+        // Under its holes, a piece is as it is without them.
+        let same = |a: &Part, b: &Part| format!("{:?}", (&a.solid, &a.holes)) == format!("{:?}", (&b.solid, &b.holes));
+        assert!(
+            bare.parts
+                .iter()
+                .zip(&a.parts)
+                .all(|(bare, cut)| format!("{:?}", bare.solid) == format!("{:?}", cut.solid))
+        );
+        // With the device on the left, its piece and its cage go along as they are, holes and all.
         p.rows[0].align = Align::Left;
         let left = generate(&p, &models());
         let shift = left.rows[0].devices[0].as_ref().unwrap().origin[0] - o[0];
-        let (.., (moved, _)) = prisms(&left.parts[0].solid, "cable holes")[0];
-        assert!(shift < -10.0 && near(moved[0], lo[0] + shift), "{} for {shift}", moved[0]);
-        // Under the cut on top, the piece is as it is without holes.
-        let Solid::Difference { base, .. } = &left.parts[0].solid else { panic!("no cut on top") };
-        p.holes.clear();
-        assert_eq!(format!("{base:?}"), format!("{:?}", generate(&p, &models()).parts[0].solid));
+        assert!(shift < -10.0);
+        for (was, is) in [(&a.parts[0], &left.parts[0]), (&a.parts[3], &left.parts[3])] {
+            assert!(
+                same(was, is) && near(is.origin[0], was.origin[0] + shift),
+                "{:?} moved to {:?}",
+                was.kind,
+                is.origin
+            );
+        }
+        // The ears make up for it.
+        assert!(!same(&a.parts[1], &left.parts[1]) && !same(&a.parts[2], &left.parts[2]));
     }
 
     /// A model with nothing to fit, scaled to nothing or a box with no width, is left out, and says
@@ -1103,9 +1228,11 @@ mod tests {
             };
             let a = generate(&p, &models);
             for part in &a.parts {
-                well_formed(&part.solid)
-                    .and(traced(&part.solid, false))
-                    .unwrap_or_else(|e| panic!("case {case}, {:?} {:?}: {e}", part.kind, part.device));
+                for solid in [Some(&part.solid), part.holes.as_ref()].into_iter().flatten() {
+                    well_formed(solid)
+                        .and(traced(solid, false))
+                        .unwrap_or_else(|e| panic!("case {case}, {:?} {:?}: {e}", part.kind, part.device));
+                }
             }
         }
     }
@@ -1127,10 +1254,8 @@ mod tests {
             {
                 Err("broken outline".into())
             }
-            Solid::Mesh { vertices, triangles }
-                if triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) =>
-            {
-                Err("mesh refers to a missing vertex".into())
+            Solid::Loft { rings } if rings.len() < 2 || rings.iter().flatten().flatten().any(|v| !v.is_finite()) => {
+                Err("broken loft".into())
             }
             Solid::Union { children } => children.iter().try_for_each(well_formed),
             Solid::Difference { base, cut } => well_formed(base).and(cut.iter().try_for_each(well_formed)),
@@ -1143,7 +1268,7 @@ mod tests {
     /// and labels don't nest, since an outer one would take the inner one's place.
     fn traced(s: &Solid, labeled: bool) -> Result<(), String> {
         match s {
-            Solid::Extrude { .. } | Solid::Mesh { .. } if !labeled => Err("geometry without a label".into()),
+            Solid::Extrude { .. } | Solid::Loft { .. } if !labeled => Err("geometry without a label".into()),
             Solid::Label { name, .. } if labeled => Err(format!("label {name} inside another")),
             Solid::Label { solid, .. } => traced(solid, true),
             Solid::Union { children } => children.iter().try_for_each(|c| traced(c, labeled)),

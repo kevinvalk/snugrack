@@ -7,7 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACO_GLTF_CONFIG, DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
-import type { PartMesh } from './engine/worker.ts';
+import type { PartMesh } from './engine/engine.ts';
 import type { Size } from './studio.svelte.ts';
 
 export const MODEL_FILES = '.glb,.stl';
@@ -57,10 +57,13 @@ export function boxScene([w, h, d]: Size): THREE.Object3D {
   return new THREE.Group().add(mesh);
 }
 
-export function stl({ positions, indices }: PartMesh): Uint8Array {
+/** A part as a binary STL, with `said` in its header: the 80 bytes the format leaves for a comment. */
+export function stl({ positions, indices }: PartMesh, said: string): Uint8Array {
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const view = new STLExporter().parse(new THREE.Mesh(geometry.setIndex(new THREE.BufferAttribute(indices, 1))), { binary: true });
-  return new Uint8Array(view.buffer);
+  const bytes = new Uint8Array(view.buffer);
+  new TextEncoder().encodeInto(said, bytes.subarray(0, 80));
+  return bytes;
 }
 
 export function download(name: string, bytes: Uint8Array) {

@@ -342,8 +342,8 @@
         {@render num('Collar depth', project.build, 'collarDepth', 1, { hint: 'How deep the cage plugs into the faceplate' })}
         {@render num('Cage back', project.build, 'back', 0.5, { hint: 'How deep the cage’s back is: the struts the device’s back rests on, and the walls round them' })}
         {@render toggle('Open cage walls', project.build, 'vents', 'Big openings: less filament, more air')}
-        {@render toggle('Round edges', project.build, 'round', 'Round the corners the openings, slits and latch holes leave in the walls. Off, they stay sharp: easier to see what made what')}
-        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical an opening’s top may lean where it follows the cage round a bend: 45° prints anywhere, most printers manage 60°' })}
+        {@render toggle('Round edges', project.build, 'round', 'Round the edges that run straight up as a part prints by 0.5 mm, as each part is finished. Off, every edge stays as built, sharp: easier to see what made what')}
+        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical an opening’s top may lean where it follows the cage round a bend, and each half of the point the latch’s nubs catch with: 45° prints anywhere, most printers manage 60°' })}
         {@render num('Air under device', project.build, 'air', 0.5, { hint: 'For vents in its bottom: the device rests on ledges along the cage sides; 0 lays it on the floor' })}
       </section>
       <section class={section}>
@@ -354,6 +354,7 @@
         {@render num('Collar', project.fit, 'collar', 0.05, { hint: 'Between the cage and the collar' })}
         {@render num('Hook', project.fit, 'hook', 0.1, { hint: 'How far the latch’s nubs reach into the cage’s tongues, which are as thick as its walls; more makes the tongues longer and the cage stand taller where they are, and past the wall thickness holds no better' })}
         {@render num('Latch play', project.fit, 'play', 0.05, { hint: 'Front-to-back play once latched' })}
+        {@render num('Tongue bend', project.fit, 'strain', 0.5, { suffix: '%', hint: 'How far a tongue’s root may stretch as it bends over its nub: more makes shorter, stiffer tongues that click harder; PETG takes 2.5% bent often' })}
       </section>
     {/if}
   {/if}

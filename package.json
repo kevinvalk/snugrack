@@ -17,7 +17,7 @@
     "@lucide/svelte": "^1.72.0",
     "fflate": "^0.8.3",
     "idb-keyval": "^6.3.0",
-    "manifold-3d": "^3.5.5",
+    "occt-wasm": "5.17.1",
     "svelte": "^5.57.3",
     "three": "^0.187.0"
   },

@@ -52,9 +52,12 @@ Never trade away behavior, safety or a test of what we must not get wrong.
   `npm run e2e` builds into `target/e2e` and is safe beside it. Core changes only reach their app when they restart it.
 - **Only the user prints parts and fits them to real devices.** Device models in `fixtures/` are theirs and never get
   committed: we don't know whether their makers allow it.
-- **Feedback notes:** the user pins notes in the running app; read them with the `snugrack-feedback` MCP tools
-  (`feedback_list`, `feedback_get`), follow `source` to the code, and reply when done (`feedback_reply`), with what
-  changed and what to check. Resolve only what you verified; the user can reopen.
+- **Feedback notes:** the user pins notes in the running app, each to one spot or several; read them with the
+  `snugrack-feedback` MCP tools (`feedback_list`, `feedback_get`) and follow a spot's `sources` to the code, and on
+  an edge its `why`: the finisher's own reason for leaving it sharp. See each spot for yourself, before and after:
+  `app_screenshot` with the note, its `spot` and `own` opens the note's document in a headless app of your own, on
+  the working tree as it is, and shows it the way the note saw it. Reply when done (`feedback_reply`), with what
+  changed and what to check. Resolve only what you saw fixed there; the user can reopen.
 - **Keep them posted:** a short line of what you're on every few steps, findings and decisions in plain words.
 - **Report faithfully:** what you verified and how, what you didn't and why, what's left for the user to try.
 
@@ -76,8 +79,8 @@ Never trade away behavior, safety or a test of what we must not get wrong.
 - Work that outlives its caller gets an identity (a counter is enough): a late completion must never change what
   replaced it.
 - `ui/wasm` is build output: nobody edits or commits it.
-- Keep side effects behind one module: storage in `studio.svelte.ts`, files in `files.ts`, the core and the mesh kernel
-  in `engine/worker.ts`.
+- Keep side effects behind one module: storage in `studio.svelte.ts`, files in `files.ts`, the core and the CAD kernel
+  behind `engine/engine.ts`.
 
 ## Printing
 
@@ -85,13 +88,30 @@ Never trade away behavior, safety or a test of what we must not get wrong.
   overhangs to short straight bridges, and walls to multiples of a line width.
 - Anything that flexes bends within the layers of its part as printed, never across them.
 - Surfaces follow the device, not the layer height: no stair steps.
-- Every part is watertight; coplanar faces in the CSG tree are bugs waiting for float32, so cuts reach past the faces
-  they open through.
+- Every part is one watertight solid, which the engine checks of every mesh it hands out. There is one kernel and no
+  second opinion: what it can't build shows as an error, so give it nothing it has to guess at. Two solids never have
+  faces a hair apart, or one ending along another: what meets in a curve or a fillet is one outline, joined in 2D
+  and extruded once; what would stand on a cut's floor is left standing by the cut; cuts reach past the faces they
+  open through; and where faces must meet, they're flat and meet exactly: in the same points to the last digit, taken
+  from one place. Points that two sums leave 1e-7 mm apart are two to the kernel, which stretches the part to close
+  the gap, by taking whatever lies that near for one, and then rounds none of it. The builder measures that, the
+  app lists such a part as a problem, and the e2e fails on one.
 - Judge printability the way the printer sees it: slice the exported part and read its toolpaths layer by layer (what
   each layer rests on, where it bridges), not just the angles of its faces.
-- Round corners as each feature is built, in its 2D outline or its cutter's rims (`Solid::through`, `Solid::bent`):
-  our kernel works on triangles and knows no edges, so rounding a finished part's edges after the fact (tried) only
-  guesses them back, and scars where it guesses wrong. The e2e prints how many mm of sharp edge each part keeps.
+- Build parts sharp. The CAD kernel (`ui/engine/brep.ts`) builds each as designed, then finishes it: rounds the
+  edges that stand out and run straight up as the part prints, the corners its layers have, and leaves a part as
+  built where it can't. Only those: the kernel rounds them every time, where on edges that lean it mostly failed,
+  which took most of the finishing, and once never returned. And only real edges: straight, with faces either side
+  wider than the round. So give it geometry it can know: outlines whose curves are arcs (it fits lines and arcs to
+  them), prisms cut to shape rather than lofts through many rings. What follows a scanned device, as the nest does,
+  is a loft through its outlines: facets, which stay as they are.
+- The e2e prints how many mm of upright edge each part keeps sharp. The finisher gives up after a set number of failed
+  tries, not after a time, so a part comes out the same on any machine; the clock only stops a round the kernel never
+  finishes, which it then leaves out. What stays sharp is where a face beside the edge is narrower than the round, as
+  round the dots of a cage's label: pin a note to an edge, and it says why that one is.
+- A part is built in a frame of its own (`Part::origin` says where that is), from numbers that don't depend on where
+  it sits in the rack: the same part elsewhere must come out the same tree to the last digit, since that tree, as
+  text, is what the engine knows a built part by.
 
 ## Tests
 

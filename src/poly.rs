@@ -67,6 +67,7 @@ pub fn rounded(s: &Shapes, r: f64) -> Shapes {
 
 /// Where the line on which coordinate `1 - along` is `at` crosses the outlines: coordinate
 /// `along` there, and how much the edge it crosses runs along the line for each unit across it.
+#[cfg(test)]
 pub fn crossings(s: &[Contour], along: usize, at: f64) -> Vec<(f64, f64)> {
     let (i, j) = (1 - along, along);
     let edges = s.iter().flat_map(|c| c.iter().zip(c.iter().cycle().skip(1)));
@@ -117,6 +118,40 @@ pub fn distance(s: &Shapes, p: P2) -> f64 {
         let t = ((e[0] * d[0] + e[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-18)).clamp(0.0, 1.0);
         best.min((e[0] - t * d[0]).hypot(e[1] - t * d[1]))
     })
+}
+
+/// A walk round outline `a` from point `start` and round `b` from its point nearest that, one inside the other,
+/// whichever way each is wound: the pairs of points to join, each step on to the next point of either outline or of
+/// both, by the way round that keeps the joins shortest in all. It ends back on `start`, with whatever is left of `b`.
+pub fn stitch(a: &[P2], b: &[P2], start: usize) -> Vec<(usize, usize)> {
+    let far = |p: P2, q: P2| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let (m, n) = (a.len(), b.len());
+    let first = (0..n).min_by(|&j, &k| far(a[start], b[j]).total_cmp(&far(a[start], b[k]))).unwrap_or(0);
+    let same = a.area().signum() == b.area().signum();
+    let (ai, bj) =
+        (|i: usize| (start + i) % m, |j: usize| if same { (first + j) % n } else { (first + n - j % n) % n });
+    // The shortest joins in all from each pair of points on round to the end: the step that starts them, on along
+    // `a` (1), `b` (2) or both (3), and what they come to, a row of the table at a time.
+    let mut steps = vec![0u8; (m + 1) * (n + 1)];
+    let (mut ahead, mut here) = (vec![0.0_f64; n + 1], vec![0.0_f64; n + 1]);
+    for i in (0..=m).rev() {
+        for j in (0..=n).rev() {
+            let ways = [(3, i < m && j < n), (1, i < m), (2, j < n)].into_iter().filter(|way| way.1);
+            let rest = |step: u8| if step == 2 { here[j + 1] } else { ahead[j + (step == 3) as usize] };
+            let best = ways.map(|(step, _)| (step, rest(step))).min_by(|p, q| p.1.total_cmp(&q.1)).unwrap_or((0, 0.0));
+            steps[i * (n + 1) + j] = best.0;
+            here[j] = far(a[ai(i)], b[bj(j)]) + best.1;
+        }
+        std::mem::swap(&mut ahead, &mut here);
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut pairs = Vec::with_capacity(m + n);
+    while i < m || j < n {
+        pairs.push((ai(i), bj(j)));
+        let step = steps[i * (n + 1) + j];
+        (i, j) = (i + (step != 2) as usize, j + (step != 1) as usize);
+    }
+    pairs
 }
 
 /// How finely outlines follow what they stand for: curves are chords no further than this from them,
@@ -180,6 +215,43 @@ fn chord(pts: &[P2], tolerance: f64) -> Contour {
 
 pub fn translate(s: &Shapes, dx: f64, dy: f64) -> Vec<Contour> {
     s.iter().flatten().map(|c| c.iter().map(|p| [p[0] + dx, p[1] + dy]).collect()).collect()
+}
+
+/// A 5 x 7 dot font, a row to a number, the top one first: the digits, a point, and the letters of what a part
+/// says of itself.
+const DOTS: [(char, [u8; 7]); 18] = [
+    ('0', [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]),
+    ('1', [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
+    ('2', [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111]),
+    ('3', [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110]),
+    ('4', [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010]),
+    ('5', [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110]),
+    ('6', [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110]),
+    ('7', [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000]),
+    ('8', [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110]),
+    ('9', [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100]),
+    ('.', [0, 0, 0, 0, 0, 0b01100, 0b01100]),
+    ('a', [0, 0, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111]),
+    ('c', [0, 0, 0b01110, 0b10000, 0b10000, 0b10001, 0b01110]),
+    ('e', [0, 0, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110]),
+    ('g', [0, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110]),
+    ('l', [0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
+    ('o', [0, 0, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110]),
+    ('r', [0, 0, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000]),
+];
+
+/// Lines of text as outlines to cut it with, in dots (see [`DOTS`]; a letter it doesn't have is a space): a dot
+/// between letters and two between lines, right and up from the origin, the last line lowest. Each dot is a little
+/// bigger than its share: two that met at a corner only would pinch the outline to nothing there.
+pub fn text(lines: &[String]) -> Shapes {
+    let lit = lines.iter().rev().enumerate().flat_map(|(n, line)| {
+        line.chars().enumerate().flat_map(move |(i, c)| {
+            let rows = DOTS.iter().find(|(d, _)| *d == c).map_or([0; 7], |(_, rows)| *rows);
+            let dots = (0..35).filter(move |k| rows[k / 5] >> (4 - k % 5) & 1 == 1);
+            dots.map(move |k| ((6 * i + k % 5) as f64, (9 * n + 6 - k / 5) as f64))
+        })
+    });
+    union_polygons(lit.map(|(x, y)| rounded_rect(x - 0.1, y - 0.1, x + 1.1, y + 1.1, 0.0)))
 }
 
 // ---- outlines ----------------------------------------------------------------------------

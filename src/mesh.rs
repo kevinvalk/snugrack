@@ -5,7 +5,6 @@ use glam::{DAffine3, DMat3, DVec3};
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
 
-use crate::csg::Solid;
 use crate::poly::Contour;
 
 pub type Tri = [DVec3; 3];
@@ -74,9 +73,15 @@ pub fn normalize(positions: &[f32], o: &Orientation) -> (Vec<Tri>, DAffine3) {
 /// A device lofted through convex outlines with as many points each, `(z, outline)` front first:
 /// a box, or a stand-in for a model in tests.
 pub fn loft(rings: &[(f64, Contour)]) -> Vec<Tri> {
-    let rings = rings.iter().map(|(z, c)| c.iter().map(|&[x, y]| [x, y, *z]).collect()).collect();
-    let Solid::Mesh { vertices, triangles } = Solid::loft(rings) else { unreachable!("a loft is a mesh") };
-    triangles.iter().map(|t| t.map(|i| DVec3::from(vertices[i as usize]))).collect()
+    let n = rings[0].1.len();
+    let at = |r: usize, i: usize| DVec3::new(rings[r].1[i % n][0], rings[r].1[i % n][1], rings[r].0);
+    let sides = (1..rings.len()).flat_map(|r| {
+        (0..n)
+            .flat_map(move |i| [[at(r - 1, i), at(r - 1, i + 1), at(r, i + 1)], [at(r - 1, i), at(r, i + 1), at(r, i)]])
+    });
+    let caps =
+        [0, rings.len() - 1].into_iter().flat_map(|r| (1..n - 1).map(move |i| [at(r, 0), at(r, i), at(r, i + 1)]));
+    sides.chain(caps).collect()
 }
 
 pub fn bounds(points: impl Iterator<Item = DVec3>) -> (DVec3, DVec3) {

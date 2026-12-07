@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "snugrack-feedback": { "command": "node", "args": ["feedback/mcp.ts"] }
+  }
+}

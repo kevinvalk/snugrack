@@ -223,6 +223,11 @@ export class Ruler {
     this.draw();
   }
 
+  /** Let go of what's picked if any of it is on what's `gone` from the scene. */
+  forget(gone: THREE.Object3D[]) {
+    if ([...this.picked, this.hovered].some((f) => f && gone.includes(f.mesh.parent!))) this.pick(null);
+  }
+
   /** Draw again where the features are now, and say what that measures if it changed. */
   draw() {
     clear(this.group);
@@ -265,13 +270,13 @@ export class Ruler {
 /** How big a pixel is, in world units, this far from the camera, on a view this many pixels tall. */
 export const pixel = (camera: THREE.PerspectiveCamera, distance: number, height: number) => (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * distance) / height;
 
-/** A dot a few pixels across, however far away. */
-function dot(at: THREE.Vector3, color: THREE.Color, opacity: number): THREE.Mesh {
+/** A dot a few pixels across, however far away, wherever it's moved to. */
+export function dot(at: THREE.Vector3, color: THREE.Color, opacity: number, pixels = 4): THREE.Mesh {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false }));
   mesh.position.copy(at);
   mesh.renderOrder = 1;
   mesh.onBeforeRender = (renderer, _, camera) => {
-    mesh.scale.setScalar(4 * pixel(camera as THREE.PerspectiveCamera, camera.position.distanceTo(at), renderer.domElement.clientHeight));
+    mesh.scale.setScalar(pixels * pixel(camera as THREE.PerspectiveCamera, camera.position.distanceTo(mesh.position), renderer.domElement.clientHeight));
     mesh.updateMatrixWorld();
   };
   return mesh;

@@ -5,12 +5,12 @@
 import { get, set } from 'idb-keyval';
 import { tick, untrack } from 'svelte';
 import { MediaQuery } from 'svelte/reactivity';
-import { zipSync } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
 import type { Object3D } from 'three';
 import { engine } from './engine/engine.ts';
-import type { Design, PartMesh } from './engine/worker.ts';
+import type { Design, Issue, PartMesh } from './engine/engine.ts';
 import { boxScene, download, loadModel, slug, stl } from './files.ts';
-import type { Direction, Hole, Issue, Orientation, Override, PartKind, Project, Row } from './wasm/snugrack.js';
+import type { Direction, Hole, Orientation, Override, PartKind, Project, Row } from './wasm/snugrack.js';
 
 export type Size = [number, number, number];
 
@@ -35,7 +35,10 @@ export type Place = { row: number; device: number };
 type Status = { busy: true } | { busy: false; ms?: number; error?: string };
 
 const KEY = 'snugrack.doc';
-/** Light or dark, as the user picked it; without one we follow the system. `index.html` applies it before the first paint. */
+/**
+ * Light or dark, as the user picked it; without one we follow the system. `index.html` applies it before the first
+ * paint.
+ */
 const SCHEME = 'snugrack.scheme';
 type Scheme = 'light' | 'dark';
 
@@ -50,21 +53,26 @@ class Studio {
   saves = $state(0);
   /** The last distance measured on a device in the viewport, in mm, and which device. */
   measured = $state.raw<(Place & { mm: number }) | null>(null);
-  /** What went wrong with the last import, until the next one works or the user dismisses it. */
+  /** What went wrong with the last import or export, until the next import works or the user dismisses it. */
   notice = $state<string | null>(null);
+  /** Whether the latch's test pieces are being made. */
+  testing = $state(false);
   /** Each model's 3D scene for the viewer, by model id. */
   scenes = $state.raw<Record<string, Object3D>>({});
   private positions = new Map<string, Float32Array>();
   private latest = 0;
+  private shown = 0;
+  /** How many of the design's parts aren't finished yet, and when each is. */
+  finishing = $state(0);
   private system = new MediaQuery('(prefers-color-scheme: dark)');
   /** Light or dark as the user picked it, or null to follow the system. */
   scheme = $state.raw(localStorage.getItem(SCHEME) as Scheme | null);
   /** The project the design was made from: the design's places are its, until the next design catches up. */
   made = $state.raw<Project | null>(null);
+  private asMade = $derived(JSON.stringify(this.made));
 
-  /** Open the saved document, or start a new one. */
-  async open() {
-    const saved: Doc | null = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+  /** Open a document: the one saved here, or else a new one. */
+  async open(saved: Doc | null = JSON.parse(localStorage.getItem(KEY) ?? 'null')) {
     const project = await engine.defaults();
     // A setting added since the document was saved takes its default, and so does one saved empty
     // (JSON keeps a number that isn't one as null).
@@ -97,9 +105,7 @@ class Studio {
   }
 
   /** Whether the design is of the project as it is: rows on screen are the rows in the project. */
-  get current() {
-    return JSON.stringify(this.doc?.project) === JSON.stringify(this.made);
-  }
+  current = $derived(JSON.stringify(this.doc?.project) === this.asMade);
 
   /** Filament for every part, in grams. */
   get grams() {
@@ -125,9 +131,11 @@ class Studio {
       const design = await engine.generate(project);
       if (token !== this.latest) return;
       this.design = design;
+      this.shown = token;
       this.made = project;
       this.status = { busy: false, ms: performance.now() - started };
       this.designs++;
+      this.finish(token, project.build.round, design);
     } catch (e) {
       if (token === this.latest) this.status = { busy: false, error: message(e) };
     }
@@ -157,7 +165,8 @@ class Studio {
   addBox(into: number | null) {
     const id = crypto.randomUUID();
     const model: Model = { name: 'Box', front: 'posZ', up: 'posY', scale: 1, box: [200, 30, 120] };
-    this.register(id, model);
+    // What the core doesn't get to know, the design reports missing.
+    void this.register(id, model).catch(() => {});
     this.doc!.models[id] = model;
     this.place(id, into);
   }
@@ -219,7 +228,9 @@ class Studio {
     else blanks.splice(blanks.findIndex((b) => b.model === id), 1);
   }
 
-  /** Give a device its own setting, or with null, the project's again; with none of its own left, it has no overrides. */
+  /**
+   * Give a device its own setting, or with null, the project's again; with none of its own left, it has no overrides.
+   */
   setOwn<K extends Exclude<keyof Override, 'model'>>(id: string, key: K, value: Override[K]) {
     const overrides = this.doc!.project.overrides;
     if (!overrides.some((o) => o.model === id)) overrides.push({ model: id, air: null, wall: null, vents: null, cage: null });
@@ -271,7 +282,8 @@ class Studio {
 
   /** Tell the worker a model's shape changed, after editing its orientation or size. */
   async reshape(id: string) {
-    await this.register(id, this.doc!.models[id]);
+    // What the core doesn't get to know, the design reports missing.
+    await this.register(id, this.doc!.models[id]).catch(() => {});
     await this.generate();
   }
 
@@ -283,7 +295,8 @@ class Studio {
 
   /**
    * Remove what's selected: a hole, a device from its panel, a device on its own rack ears, or a panel, asking first
-   * if it still holds devices. The focus moves to what's selected then, in the layout, rather than dropping on the page.
+   * if it still holds devices. The focus moves to what's selected then, in the layout, rather than dropping on the
+   * page.
    */
   async remove({ row, device, hole }: NonNullable<Selection>) {
     const { rows, holes } = this.doc!.project;
@@ -304,14 +317,77 @@ class Studio {
     document.querySelector<HTMLElement>('nav [aria-current="true"]')?.focus();
   }
 
-  /** Every part as an STL, zipped, named by row and device. */
-  exportAll() {
-    const files = Object.fromEntries((this.design?.meshes ?? []).map((m) => [fileName(m), stl(m)]));
-    download(`${slug(this.doc!.name)}.zip`, zipSync(files));
+  /**
+   * The design's parts, finished behind what shows, which is each as built, sharp: a finished part takes that one's
+   * place as it comes, unless a newer design has by then. A part the CAD kernel can't finish stays as built.
+   */
+  private finish(token: number, round: boolean, design: Design) {
+    this.finishing = design.meshes.length;
+    design.meshes.forEach(async (mesh, part) => {
+      let fine: PartMesh | null = null;
+      let why: string | undefined;
+      try {
+        fine = await engine.finish(mesh, round);
+      } catch (e) {
+        why = message(e);
+      }
+      // Not the latest asked for: a newer one that failed leaves this one on screen, still finishing.
+      if (token !== this.shown) return;
+      const { meshes, warnings } = this.design!;
+      if (fine) this.design = { ...this.design!, meshes: meshes.with(part, fine) };
+      // Stopped for a newer design, a part failed nothing.
+      if (why !== undefined && token === this.latest) {
+        const issue = { kind: 'unfinished' as const, part: mesh.kind, why };
+        this.design = { ...this.design!, warnings: [...warnings, { row: mesh.row, device: mesh.device, issue }] };
+      }
+      this.finishing--;
+    });
   }
 
-  exportPart(m: PartMesh) {
-    download(fileName(m), stl(m));
+  /** Every part, finished, zipped (see `zipped`), named by row and device. */
+  async exportAll() {
+    // The design as it is now: one that replaces it while we wait isn't what was asked for.
+    const [made, { meshes }] = [this.made!, this.design!];
+    const names = meshes.map((m) => slug(partName(m)));
+    const fine = this.unfinished(await engine.finished(meshes, made.build.round));
+    // Every setting as the app keeps it, with each device by its name.
+    const { name, models } = this.doc!;
+    download(`${slug(name)}.zip`, zipped(name, fine, (_, i) => names[i], made, (_, value) => models[value]?.name ?? value));
+  }
+
+  /**
+   * A faceplate and a cage to try the latch with, made with the rack's settings, zipped as the parts are. Each
+   * zip's name says how its latch is set, to tell tries apart.
+   */
+  async exportLatchTest() {
+    // The rack's settings, none of its devices' own.
+    const made = { ...$state.snapshot(this.doc!.project), overrides: [] };
+    const { fit, build } = made;
+    this.testing = true;
+    try {
+      const meshes = this.unfinished(await engine.latchTest(made));
+      const name = `Latch test, overhang ${build.overhang}°, tongue bend ${fit.strain}%, hook ${fit.hook} mm`;
+      const settings = (key: string, value: unknown) => (key === '' ? { fit, build } : value);
+      download(`${slug(name)}.zip`, zipped(name, meshes, (m) => `latch-test-${m.kind}`, made, settings));
+    } catch (e) {
+      this.notice = `Couldn’t make the latch test: ${message(e)}`;
+    } finally {
+      this.testing = false;
+    }
+  }
+
+  /** A part as an STL, once it's finished: the mesh on screen may be as built still. */
+  async exportPart(part: PartMesh) {
+    const [made, name] = [this.made!, fileName(part)];
+    const [m] = this.unfinished(await engine.finished([part], made.build.round));
+    download(name, stl(m, madeWith(made, m)));
+  }
+
+  /** Parts to export, saying so of any the kernel couldn't finish: they go as built. */
+  private unfinished(meshes: PartMesh[]): PartMesh[] {
+    const sharp = meshes.filter((m) => !m.step).length;
+    if (sharp) this.notice = `Couldn’t finish ${sharp} of ${meshes.length} parts: they’re exported as built, sharp, with no STEP file.`;
+    return meshes;
   }
 
   /** The id of the model at a place in the design, which can lag the project as it is. */
@@ -340,7 +416,7 @@ class Studio {
       this.scenes = { ...this.scenes, [id]: scene };
     }
     const orientation = { front: model.front, up: model.up, scale: model.scale };
-    await engine.mesh(id, this.positions.get(id)!.slice(), orientation);
+    await engine.mesh(id, this.positions.get(id)!, orientation);
   }
 }
 
@@ -370,6 +446,23 @@ export const rowNumber = (row: number) => studio.doc!.project.rows.slice(0, row 
 
 const fileName = (m: PartMesh) => `${slug(partName(m))}.stl`;
 
+/**
+ * Parts as STL, and as STEP where they have one, each by its name, zipped with what they were made with, as
+ * `settings` puts it, in a file beside them: a fit is tuned from the print before, which takes knowing its settings.
+ */
+function zipped(name: string, meshes: PartMesh[], named: (m: PartMesh, i: number) => string, made: Project, settings: (key: string, value: any) => unknown) {
+  const said = JSON.stringify(made, settings, 2);
+  const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n\nPrint each part as it lies in its file, without supports.\n\nIts settings, in millimeters and degrees:\n${said}\n`;
+  const files = meshes.flatMap((m, i) => [[`${named(m, i)}.stl`, stl(m, madeWith(made, m))] as const, ...(m.step ? [[`${named(m, i)}.step`, strToU8(m.step)] as const] : [])]);
+  return zipSync(Object.fromEntries([...files, ['settings.txt', strToU8(readme)] as const]));
+}
+
+/** What a part's fit hangs on, for its file to say of itself: the gaps and walls, its device's own where it has them. */
+function madeWith({ fit, build, overrides, rows }: Project, m: PartMesh): string {
+  const own = m.device === null ? undefined : overrides.find((o) => o.model === rows[m.row]?.devices[m.device!]);
+  return `SnugRack ${import.meta.env.VERSION} nest ${fit.nest} cage ${own?.cage ?? fit.cage} collar ${fit.collar} wall ${own?.wall ?? build.wall} air ${own?.air ?? build.air}`;
+}
+
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const mm = (v: number) => `${v.toFixed(1)} mm`;
@@ -396,5 +489,9 @@ export function describe(issue: Issue): string {
       const fix = need[1] > room[1] ? 'Make the panel taller, or use a smaller hook or less play.' : 'A smaller hook or less play needs less.';
       return `Not latched: ${why}, so the cage only slides into its collar. ${fix}`;
     }
+    case 'unfinished':
+      return `Its ${KINDS[issue.part].toLowerCase()} couldn’t be finished, so it stays as built, with sharp edges and no STEP file: ${issue.why}`;
+    case 'stretched':
+      return `Its ${KINDS[issue.part].toLowerCase()} is stretched: pieces of it that should meet don’t quite, so the CAD kernel takes points up to ${issue.by.toFixed(2)} mm apart for one. It prints as it shows, but may keep its edges sharp. Changing a clearance or the walls a little usually gets round it.`;
   }
 }

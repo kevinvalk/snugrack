@@ -21,8 +21,9 @@ export default defineConfig({
   define: { 'import.meta.env.VERSION': JSON.stringify(`${at.year}.${at.month}.${at.day}.${at.hour}${at.minute}`) },
   resolve: { alias: wasm ? [{ find: /^(\.\.?\/)+wasm\//, replacement: `${resolve(wasm)}/` }] : [] },
   plugins: [tailwindcss(), svelte(), feedback()],
-  // manifold-3d locates its .wasm via import.meta.url; pre-bundling would break that.
-  optimizeDeps: { exclude: ['manifold-3d'] },
+  // The dev server's look for what to bundle ahead doesn't reach into workers: found only once one runs, the kernel
+  // would have it reload the page.
+  optimizeDeps: { include: ['occt-wasm'] },
   worker: { format: 'es' },
   // The web app shares its root with the Rust workspace; cargo's output is none of its business.
   server: { watch: { ignored: ['**/target/**'] } },

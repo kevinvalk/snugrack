@@ -1,19 +1,28 @@
 <script lang="ts">
-  // Feedback for the agent, in development: pin a note to a spot on a part or to an element of the
+  // Feedback for the agent, in development: pin a note to spots on parts or to an element of the
   // interface, or write a free one. Each goes to .feedback/ with what it points at, the code that
-  // made it and a screenshot; the agent's answers come back here.
+  // made it, the app as it was and a screenshot of each spot; the agent's answers come back here.
   import { MessageSquarePlus, Box, MousePointerClick, X } from '@lucide/svelte';
+  import { get, set } from 'idb-keyval';
   import { domToPng } from 'modern-screenshot';
+  import { tick } from 'svelte';
+  import { Matrix4, Vector3 } from 'three';
+  import { engine, type PartMesh } from '../ui/engine/engine.ts';
   import { partName, studio } from '../ui/studio.svelte.ts';
+  import { view } from '../ui/viewport/Viewport.svelte';
   import { current as viewer } from '../ui/viewport/viewer.ts';
-  import type { Change, Note } from './store.ts';
+  import type { Change, Note, Spot, View } from './store.ts';
+  import { sources } from './trace.ts';
 
-  type Draft = Omit<Note, 'id' | 'status' | 'thread' | 'page'>;
+  type Draft = Omit<Note, 'id' | 'status' | 'thread'>;
 
   let open = $state(false);
   let notes = $state<Note[]>([]);
   let mode = $state<'' | 'model' | 'ui'>('');
-  let draft = $state<{ note: Draft; png: string; text: string } | null>(null);
+  /**
+   * The note being written, with a screenshot of each of its spots as it was pinned, or one of the page if it has none.
+   */
+  let draft = $state<{ note: Draft; pngs: string[]; text: string } | null>(null);
   let hovered = $state<DOMRect | null>(null);
   let capturing = $state(false);
   /** Notes being edited, with what they say so far, and replies being written. */
@@ -38,10 +47,24 @@
   $effect(() =>
     viewer?.setMarkers(
       [...shown, ...(draft ? [{ ...draft.note, status: 'new' as const }] : [])].flatMap((n) =>
-        n.model ? [{ point: n.model.point, part: n.model.part, color: { open: 0xf5a524, resolved: 0x22c55e, new: 0xef4444 }[n.status] }] : [],
+        n.spots.map((spot) => ({ point: spot.point, part: spot.part, color: { open: 0xf5a524, resolved: 0x22c55e, new: 0xef4444 }[n.status] })),
       ),
     ),
   );
+
+  // What a note was last pinned to stays lit while it's being written, so that spot's screenshot shows it.
+  $effect(() => {
+    if (mode !== 'model' && !draft?.note.spots.length) viewer?.probe();
+  });
+
+  /** The view as it is. */
+  const seen = (): View => ({ camera: viewer!.pose, ...$state.snapshot(view) });
+
+  /** Show the rack as a view did, or the part of one that's given. */
+  function look({ camera, ...shows }: Partial<View>) {
+    Object.assign(view, shows);
+    if (camera && viewer) viewer.pose = camera;
+  }
 
   /** The whole page as the user sees it, with this overlay's panel out of the way. */
   async function screenshot(): Promise<string> {
@@ -59,13 +82,26 @@
     draft = null;
   }
 
-  /** Start a note, with a screenshot of the page as it is now, pin and all. */
-  async function begin(note: Draft) {
-    draft = { note, png: '', text: '' };
-    // The user may have cancelled or started another note meanwhile, which takes a screenshot of its own.
-    const mine = draft;
+  /** Take a spot off the note being written, its screenshot with it; without any, there's no note. */
+  function unpin(i: number) {
+    draft!.note.spots.splice(i, 1);
+    draft!.pngs.splice(i, 1);
+    if (!draft!.note.spots.length) draft = null;
+  }
+
+  /** Start a note on the app as it is now. */
+  async function begin(about: Pick<Note, 'spots' | 'ui'>) {
+    const page = { doc: $state.snapshot(studio.doc)!, selection: studio.selection, view: seen(), status: studio.status };
+    draft = { note: { ...about, page }, pngs: [], text: '' };
+    await shoot();
+  }
+
+  /** A screenshot for the note being written: of its latest spot, pin and all, or of the page. */
+  async function shoot() {
+    const [mine, n] = [draft!, Math.max(draft!.note.spots.length - 1, 0)];
     const png = await screenshot();
-    if (draft === mine) draft.png = png;
+    // The user may have cancelled or started another note meanwhile, which takes screenshots of its own.
+    if (draft === mine) draft.pngs[n] = png;
   }
 
   // While pinning, the next click goes to us, not to the app.
@@ -78,13 +114,35 @@
     mode = '';
   }
 
-  function pinModel(e: MouseEvent) {
+  /** A spot for a new note, or one more for the note being written if that has spots. */
+  async function pinModel(e: MouseEvent) {
     const hit = viewer?.probe(e);
-    if (!hit || !viewer) return;
-    const mesh = studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device);
-    const name = mesh ? partName(mesh) : `Panel ${hit.part.row + 1} ${hit.part.kind}`;
-    const model = { ...hit, part: { ...hit.part, name } };
-    begin({ model });
+    const mesh = hit && studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device);
+    if (!hit || !mesh) return;
+    // What the pin is on: an edge's middle lies on both faces it's between, a face is only sure to be where it was
+    // clicked.
+    const f = hit.feature;
+    const on = f.kind === 'edge' ? f.a.map((c, i) => (c + f.b[i]) / 2) : f.kind === 'point' ? f.at : hit.point;
+    // A part's trees are in its own frame.
+    const made = sources(engine.trees(mesh), [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]);
+    const spot: Spot = { ...hit, part: { ...hit.part, name: partName(mesh) }, sources: made, finished: mesh.step !== undefined, view: seen() };
+    const why = f.kind === 'edge' ? sharp(mesh, on) : undefined;
+    if (draft?.note.spots.length) {
+      draft.note.spots.push(spot);
+      await shoot();
+    } else await begin({ spots: [spot] });
+    // The answer goes to its spot, if that's still there.
+    const said = await why;
+    const mine = draft?.note.spots.find((other) => String(other.point) === String(spot.point));
+    if (said && mine) mine.why = said;
+  }
+
+  /** Why an edge of a part, through a point in the rack, shows sharp. */
+  async function sharp(mesh: PartMesh, on: number[]): Promise<string> {
+    if (!studio.made?.build.round) return 'Round edges is off';
+    const at = new Vector3().fromArray(on).applyMatrix4(new Matrix4().fromArray(mesh.placement).invert());
+    const why = await engine.why(mesh, { x: at.x, y: at.y, z: at.z });
+    return why ?? (mesh.step === undefined ? 'it’s a corner we round, on a part that wasn’t finished yet' : 'it’s a corner we round, which the kernel didn’t manage here');
   }
 
   async function pinUi(el: HTMLElement) {
@@ -94,13 +152,15 @@
     const loc = (at as any)?.__svelte_meta?.loc as { file: string; line: number; column: number } | undefined;
     const label = el.getAttribute('aria-label') ?? el.textContent?.replace(/\s+/g, ' ').trim().slice(0, 120) ?? '';
     hovered = el.getBoundingClientRect();
-    await begin({ ui: { file: loc?.file, line: loc?.line, column: loc?.column, selector: path(el), text: label } });
+    await begin({ spots: [], ui: { file: loc?.file, line: loc?.line, column: loc?.column, selector: path(el), text: label } });
     hovered = null;
   }
 
+  // What a click would pin lights up: on a part the corner, edge or face, as when measuring.
   function onMove(e: PointerEvent) {
-    if (mode !== 'ui' || root.contains(e.target as Node)) return;
-    hovered = (e.target as HTMLElement).getBoundingClientRect();
+    if (!mode || root.contains(e.target as Node)) return;
+    if (mode === 'model') viewer?.probe(e);
+    else hovered = (e.target as HTMLElement).getBoundingClientRect();
   }
 
   /** A selector that finds the element again: tags and positions from the page down. */
@@ -114,10 +174,16 @@
   }
 
   async function save() {
-    if (!draft?.text.trim() || !draft.png) return;
-    const page = { selection: studio.selection, doc: $state.snapshot(studio.doc) };
-    const note = { ...draft.note, thread: [{ who: 'user', text: draft.text.trim(), at: new Date().toISOString() }], page };
-    await fetch('/__feedback/notes', { method: 'POST', body: JSON.stringify({ note, png: draft.png }) });
+    if (!draft?.text.trim() || !shot) return;
+    // The models of the devices in the rack go along, once each: with them the agent opens the document as it was.
+    const { project, models } = draft.note.page.doc;
+    const kept: string[] = await (await fetch('/__feedback/models')).json();
+    for (const id of new Set(project.rows.flatMap((r) => r.devices))) {
+      const file = models[id]?.file && !kept.includes(id) ? await get<Uint8Array<ArrayBuffer>>(id) : undefined;
+      if (file) await fetch(`/__feedback/models/${id}`, { method: 'PUT', body: file });
+    }
+    const note = { ...draft.note, thread: [{ who: 'user', text: draft.text.trim(), at: new Date().toISOString() }] };
+    await fetch('/__feedback/notes', { method: 'POST', body: JSON.stringify({ note, pngs: draft.pngs }) });
     draft = null;
     await load();
   }
@@ -135,11 +201,12 @@
     await load();
   }
 
-  function show(n: Note) {
-    if (n.model && viewer) {
-      viewer.look(n.model.camera, n.model.part);
-      studio.selection = { row: n.model.part.row, device: n.model.part.device };
-    } else if (n.ui) {
+  /** Back to what a note is about, or to one of its spots, the way it showed then. */
+  function show(n: Note, spot?: Spot) {
+    const view = spot?.view ?? n.page.view;
+    if (view) look(view);
+    if (spot) studio.selection = { row: spot.part.row, device: spot.part.device };
+    else if (n.ui) {
       const el = document.querySelector(n.ui.selector);
       el?.scrollIntoView({ block: 'nearest' });
       hovered = el?.getBoundingClientRect() ?? null;
@@ -147,26 +214,42 @@
     }
   }
 
-  // The agent, through the MCP server, asks the open tab for a screenshot or its state.
-  type Command = { call: number; command: string; args: { model?: Note['model'] } };
+  // The agent, through the MCP server, asks this tab for a screenshot or its state, or to open a note's document.
+  type Command = { call: number; command: string; args: { view?: Partial<View>; note?: Note } };
   import.meta.hot?.on('feedback:command', async ({ call, command, args }: Command) => {
     try {
       let value: unknown;
       if (command === 'screenshot') {
-        const before = viewer?.pose;
-        if (args.model && viewer) viewer.look(args.model.camera, args.model.part);
+        // As the agent asks to see it, then back as it was: the user may be looking too.
+        const before = seen();
+        look(args.view ?? {});
+        await tick();
         await new Promise((done) => setTimeout(done, 300));
         value = await screenshot();
-        if (args.model && viewer && before) viewer.pose = before;
+        look(before);
       } else if (command === 'state') {
-        const meshes = studio.design?.meshes ?? [];
         value = {
           doc: $state.snapshot(studio.doc),
           selection: studio.selection,
+          view: seen(),
           status: studio.status,
+          finishing: studio.finishing,
           warnings: studio.design?.warnings ?? [],
-          parts: meshes.map((m) => ({ name: partName(m), size: m.size, grams: m.grams, sources: [...new Set(m.sources.map((s) => `${s.name} (${s.at})`))] })),
+          parts: (studio.design?.meshes ?? []).map((m) => ({ name: partName(m), size: m.size, grams: m.grams, finished: m.step !== undefined })),
         };
+      } else if (command === 'open' && args.note) {
+        // Only in a browser the agent drives: in the user's, it would take the place of their work.
+        if (!navigator.webdriver) throw new Error('Only an app of the agent’s own opens a note’s document.');
+        const { doc, selection } = args.note.page;
+        const fetched = Object.keys(doc.models).map(async (id) => {
+          const file = await fetch(`/__feedback/models/${id}`);
+          if (file.ok) await set(id, new Uint8Array(await file.arrayBuffer()));
+        });
+        await Promise.all(fetched);
+        await studio.open(doc);
+        studio.selection = selection;
+        // Until the design of it starts, which the app sees to, the last one's status would pass for its own.
+        studio.status = { busy: true };
       } else throw new Error(`Unknown command ${command}`);
       import.meta.hot?.send('feedback:answer', { call, ok: true, value });
     } catch (e) {
@@ -174,8 +257,15 @@
     }
   });
 
-  const where = (n: Pick<Note, 'model' | 'ui'>) =>
-    n.model ? `${n.model.part.name}${n.model.source ? ` · ${n.model.source.name}` : ''}` : n.ui ? `${n.ui.text || n.ui.selector}${n.ui.file ? ` · ${n.ui.file}:${n.ui.line}` : ''}` : 'General';
+  /** A spot in a line: its part, what's pinned there and what that's made of. Older notes say less. */
+  function at(spot: Spot) {
+    const made = (spot.sources ?? []).slice(0, spot.feature?.kind === 'edge' ? 2 : 1).map((s) => s.name);
+    return [spot.part.name, spot.feature?.kind, made.join(' / ')].filter(Boolean).join(' · ');
+  }
+
+  const where = ({ ui }: Pick<Note, 'ui'>) => (ui ? `${ui.text || ui.selector}${ui.file ? ` · ${ui.file}:${ui.line}` : ''}` : 'General');
+  /** Whether the note being written has every screenshot it should. */
+  const shot = $derived(!!draft && draft.pngs.filter(Boolean).length === Math.max(draft.note.spots.length, 1));
 </script>
 
 <svelte:window onclickcapture={onClick} onpointermovecapture={onMove} onkeydown={(e) => e.key === 'Escape' && ((mode = ''), (hovered = null))} />
@@ -191,27 +281,44 @@
         <h2 class="mr-auto font-semibold">Feedback</h2>
         <button class="btn btn-quiet" aria-pressed={mode === 'model'} title="Click a spot on a part" onclick={() => start('model')}><Box size={16} /> Model</button>
         <button class="btn btn-quiet" aria-pressed={mode === 'ui'} title="Click an element of the interface" onclick={() => start('ui')}><MousePointerClick size={16} /> UI</button>
-        <button class="btn btn-quiet" title="A note about anything else" onclick={() => begin({})}><MessageSquarePlus size={16} /> Note</button>
+        <button class="btn btn-quiet" title="A note about anything else" onclick={() => begin({ spots: [] })}><MessageSquarePlus size={16} /> Note</button>
       </header>
       {#if mode}
-        <p class="text-muted">Click {mode === 'model' ? 'a spot on a part' : 'an element'} to pin a note to it. Esc cancels.</p>
+        <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part' : 'an element'} to pin a note to it. Esc cancels.</p>
       {/if}
       {#if draft}
         <form class="flex flex-col gap-2 rounded-lg bg-raised p-2" onsubmit={(e) => (e.preventDefault(), save())}>
-          <p class="text-muted">{where(draft.note)}</p>
+          {#each draft.note.spots as spot, i}
+            <p class="flex items-start gap-1 text-muted">
+              <span class="grow">{at(spot)}{#if spot.why}<br />Sharp: {spot.why}{/if}</span>
+              <button type="button" class="btn btn-quiet" aria-label="Take this spot off the note" title="Take this spot off the note" onclick={() => unpin(i)}><X size={14} /></button>
+            </p>
+          {:else}
+            <p class="text-muted">{where(draft.note)}</p>
+          {/each}
           <!-- svelte-ignore a11y_autofocus -->
           <textarea class="input h-24 py-1" placeholder="What should change, and why?" bind:value={draft.text} autofocus></textarea>
           <footer class="flex justify-end gap-2">
+            {#if draft.note.spots.length}
+              <button type="button" class="btn btn-quiet mr-auto" aria-pressed={mode === 'model'} title="Pin this note to another spot too" onclick={() => (mode = 'model')}><Box size={16} /> Another spot</button>
+            {/if}
             <button type="button" class="btn" onclick={() => (draft = null)}>Cancel</button>
-            <button class="btn border-accent bg-accent text-white" disabled={!draft.png}>Save</button>
+            <button class="btn border-accent bg-accent text-white" disabled={!shot}>Save</button>
           </footer>
         </form>
       {/if}
       {#each shown as n (n.id)}
         <article class={['flex flex-col gap-1 border-t border-line pt-2', n.status === 'resolved' && 'opacity-60']}>
-          <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n)}>
-            <span class="text-muted">#{n.id}</span> {where(n)}
-          </button>
+          {#each n.spots as spot, i}
+            <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n, spot)}>
+              <span class="text-muted">#{n.id}{n.spots.length > 1 ? `.${i + 1}` : ''}</span> {at(spot)}
+            </button>
+            {#if spot.why}<p class="text-muted">Sharp: {spot.why}</p>{/if}
+          {:else}
+            <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n)}>
+              <span class="text-muted">#{n.id}</span> {where(n)}
+            </button>
+          {/each}
           {#if editing[n.id] !== undefined}
             <form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), editing[n.id].trim() && update(n, { text: editing[n.id].trim(), status: 'open' }))}>
               <!-- svelte-ignore a11y_autofocus -->

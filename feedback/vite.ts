@@ -1,8 +1,9 @@
 // The dev server's side of feedback: it stores the notes the overlay sends, tells the overlay when
 // notes change, and relays the MCP server's commands to the open tab. Only `npm run dev` uses it.
 
+import { readFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
-import { json } from 'node:stream/consumers';
+import { buffer, json } from 'node:stream/consumers';
 import type { Plugin } from 'vite';
 import * as store from './store.ts';
 
@@ -34,12 +35,16 @@ export default function feedback(): Plugin {
           const path = req.url ?? '/';
           if (req.method === 'GET' && path === '/notes') return send(res, await store.list());
           if (req.method === 'POST' && path === '/notes') {
-            const { note, png } = (await json(req)) as { note: Omit<store.Note, 'id' | 'status'>; png: string };
-            return send(res, await store.create(note, Buffer.from(png, 'base64')));
+            const { note, pngs } = (await json(req)) as { note: Omit<store.Note, 'id' | 'status'>; pngs: string[] };
+            return send(res, await store.create(note, pngs.map((png) => Buffer.from(png, 'base64'))));
           }
           const id = path.match(/^\/notes\/(\d+)$/)?.[1];
           if (id && req.method === 'POST') return send(res, await store.update(id, (await json(req)) as store.Change));
           if (id && req.method === 'DELETE') return send(res, await store.remove(id));
+          if (req.method === 'GET' && path === '/models') return send(res, await store.models());
+          const model = path.match(/^\/models\/([\w-]+)$/)?.[1];
+          if (model && req.method === 'PUT') return send(res, await store.keep(model, await buffer(req)));
+          if (model && req.method === 'GET') return res.end(await readFile(store.model(model)));
           if (req.method === 'POST' && path === '/tab') {
             const call = ++calls;
             const answer = new Promise((resolve) => {

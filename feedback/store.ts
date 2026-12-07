@@ -1,29 +1,44 @@
-// Feedback notes in .feedback/: one JSON file and one screenshot each. The dev server writes them as
-// the user pins them; the MCP server reads them and writes the agent's replies.
+// Feedback notes in .feedback/: one JSON file each, a screenshot of each spot it's pinned to, and the device models
+// their documents hold, once each, so a note's document opens again as it was. The dev server writes them as the
+// user pins notes; the MCP server reads them and writes the agent's replies.
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Probe } from '../ui/viewport/viewer.ts';
+import type { Doc, Selection } from '../ui/studio.svelte.ts';
+import type { Camera, Layer, Probe, Section } from '../ui/viewport/viewer.ts';
+import type { Source } from './trace.ts';
 
-export const DIR = join(import.meta.dirname, '..', '.feedback');
+/** Where the notes are: elsewhere for a trial of these tools themselves, away from the user's. */
+export const DIR = process.env.SNUGRACK_FEEDBACK ?? join(import.meta.dirname, '..', '.feedback');
+const MODELS = join(DIR, 'models');
 
-type Turn ={ who: 'user' | 'agent'; text: string; at: string };
+type Turn = { who: 'user' | 'agent'; text: string; at: string };
+
+/** How the view showed the rack: from where, and what of it (see `view` in `Viewport.svelte`). */
+export type View = { camera: Camera; hidden: Layer[]; explode: number; cut: '' | Section['axis']; at: number };
+
+/**
+ * A spot on a part (see `Probe`): which part, named; what it's made of there, nearest first; whether the part showed
+ * finished, or as built still, every edge sharp; on an edge, why the finisher left it sharp, if it's one it leaves;
+ * and the view it was pinned in.
+ */
+export type Spot = Probe & { part: Probe['part'] & { name: string }; sources: Source[]; finished: boolean; why?: string; view: View };
 
 export type Note = {
   id: string;
   status: 'open' | 'resolved';
   /** The user's note first, then replies either way. */
   thread: Turn[];
-  /** A spot on a part: where; which part, named; the code its geometry came from; the camera. The spot
-   * and the camera are as in the assembled rack, so they follow the part when the view explodes. */
-  model?: Probe & { part: Probe['part'] & { name: string } };
+  /** The spots on parts it's about: none for a note on the interface, or on nothing in particular. */
+  spots: Spot[];
   /** An element of the interface: the component and line that rendered it, and what it says. */
   ui?: { file?: string; line?: number; column?: number; selector: string; text: string };
-  /** The app as the user saw it: selection, and the open document. */
-  page: { selection: unknown; doc: unknown };
+  /** The app as the user saw it: the open document, what was selected, the view, and how designing it went. */
+  page: { doc: Doc; selection: Selection; view: View; status: unknown };
 };
 
-export const shot = (id: string) => join(DIR, `${id}.png`);
+/** A note's screenshots: one of each of its spots, as it was pinned, or one of the page for a note without. */
+export const shot = (id: string, n = 0) => join(DIR, n ? `${id}.${n + 1}.png` : `${id}.png`);
 
 export async function list(): Promise<Note[]> {
   const files = await readdir(DIR).catch(() => [] as string[]);
@@ -32,16 +47,18 @@ export async function list(): Promise<Note[]> {
 }
 
 export async function get(id: string): Promise<Note> {
-  return JSON.parse(await readFile(join(DIR, `${id}.json`), 'utf8'));
+  const note = JSON.parse(await readFile(join(DIR, `${id}.json`), 'utf8'));
+  // A note from before notes had several spots has the one, as its `model`, or none.
+  return { spots: note.model ? [note.model] : [], ...note };
 }
 
-/** Store a new note with its screenshot, numbered after the last one. */
-export async function create(note: Omit<Note, 'id' | 'status'>, png: Buffer): Promise<Note> {
+/** Store a new note with its screenshots, numbered after the last one. */
+export async function create(note: Omit<Note, 'id' | 'status'>, pngs: Buffer[]): Promise<Note> {
   await mkdir(DIR, { recursive: true });
   const last = (await list()).at(-1);
   const id = String((last ? Number(last.id) : 0) + 1).padStart(3, '0');
   const stored: Note = { id, status: 'open', ...note };
-  await writeFile(shot(id), png);
+  await Promise.all(pngs.map((png, n) => writeFile(shot(id, n), png)));
   await save(stored);
   return stored;
 }
@@ -58,10 +75,23 @@ export async function update(id: string, change: Change): Promise<Note> {
   return note;
 }
 
-/** Remove a note and its screenshot. */
+/** Remove a note and its screenshots, and the models no note's document holds any more. */
 export async function remove(id: string): Promise<void> {
+  const { spots } = await get(id);
   await rm(join(DIR, `${id}.json`));
-  await rm(shot(id), { force: true });
+  for (let n = 0; n < Math.max(spots.length, 1); n++) await rm(shot(id, n), { force: true });
+  const held = new Set((await list()).flatMap((n) => Object.keys(n.page.doc.models)));
+  for (const kept of await models()) if (!held.has(kept)) await rm(model(kept));
 }
 
 const save = (note: Note) => writeFile(join(DIR, `${note.id}.json`), JSON.stringify(note, null, 2));
+
+/** The device models kept, by their id in the documents that hold them. */
+export const models = () => readdir(MODELS).catch(() => [] as string[]);
+
+export const model = (id: string) => join(MODELS, id);
+
+export async function keep(id: string, file: Buffer): Promise<void> {
+  await mkdir(MODELS, { recursive: true });
+  await writeFile(model(id), file);
+}

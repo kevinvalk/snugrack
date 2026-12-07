@@ -1,0 +1,14 @@
+SnugRack builds its parts with OpenCascade, a CAD kernel, compiled to WebAssembly by occt-wasm.
+
+OpenCascade Technology (OCCT) V8.0.1
+  License: GNU Lesser General Public License 2.1, with the Open CASCADE exception
+  License text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+  Exception: https://dev.opencascade.org/resources/licensing
+  Source: https://github.com/Open-Cascade-SAS/OCCT
+
+occt-wasm 5.17.1, which compiles OCCT to WebAssembly and wraps it
+  License: MIT or Apache-2.0 for its own code; its compiled .wasm file is LGPL-2.1, as OCCT is
+  Source: https://github.com/andymai/occt-wasm
+
+The kernel ships as a file of its own (assets/occt-wasm-*.wasm), loaded by URL, so it can be replaced
+with a build of your own.

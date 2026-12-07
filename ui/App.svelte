@@ -30,7 +30,7 @@
         <source media="(width < 40rem)" srcset="favicon.svg" />
         <img src="logo.svg" alt="SnugRack" class="h-8" />
       </picture>
-      <span class="text-xs text-muted" title="Version: when this was made">{import.meta.env.VERSION}</span>
+      <a class="text-xs text-muted hover:text-ink" href="licenses.txt" target="_blank" title="Version: when this was made. Opens the licenses of what it's built with">{import.meta.env.VERSION}</a>
     </div>
     <!-- The rack's name is the page's title, centered, and edits in place, as a document's name does in Google Docs
          or Figma: a field that reads as a title, with a pencil that says it edits. Its frame shows on hover and holds
@@ -57,6 +57,7 @@
           <span class="text-danger">{studio.notice}</span>
           <button class="btn btn-quiet" aria-label="Dismiss" title="Dismiss" onclick={() => (studio.notice = null)}><X size={16} /></button>
         {/if}
+        {#if studio.testing}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Making the latch test…</span>{/if}
         {#if studio.status.busy}
           <LoaderCircle size={14} class="animate-spin" /> Designing…
         {:else if studio.status.error}
@@ -64,6 +65,7 @@
           <button class="btn btn-quiet" onclick={() => studio.generate()}>Try again</button>
         {:else if studio.status.ms !== undefined}
           {#key studio.designs}<span class="animate-settle max-sm:hidden">Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
+          {#if studio.finishing}<span class="flex items-center gap-1.5 max-sm:hidden" title="The parts show as built, and are finished one by one: edges rounded, ready for STEP"><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}
           <button class="btn btn-quiet" aria-label="Design again" title="Design again" onclick={() => studio.generate()}><RefreshCw size={16} /></button>
         {/if}
       </span>
@@ -90,6 +92,16 @@
         <button class="btn btn-quiet justify-between" popovertarget="export" popovertargetaction="hide" onclick={() => studio.exportAll()}>
           <span class="inline-flex items-center gap-1.5"><Download size={16} /> All parts (.zip)</span>
           <span class="text-muted">{studio.grams.toFixed(0)} g</span>
+        </button>
+        <button
+          class="btn btn-quiet"
+          popovertarget="export"
+          popovertargetaction="hide"
+          disabled={studio.testing}
+          onclick={() => studio.exportLatchTest()}
+          title="A faceplate and a cage for the smallest box that latches, made with these settings: a short print to try the latch with before printing the rack"
+        >
+          <Download size={16} /> Latch test (.zip)
         </button>
         <hr class="my-1 border-line" />
         {#each meshes as m (`${m.row} ${m.kind} ${m.device}`)}
