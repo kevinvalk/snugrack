@@ -45,8 +45,10 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   assert.match((await page.locator('header').getByTitle(/^Version/).textContent())!, /^\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
   // The walls, air and cage clearance this test is measured for, whatever the defaults are.
   await designed(page, () => panel.getByLabel(/^Walls/).fill('1.6'));
-  await designed(page, () => panel.getByLabel('Air under device').fill('2'));
+  await designed(page, () => panel.getByLabel(/^Air under device/).fill('2'));
   await designed(page, () => panel.getByLabel(/^Cage\s+mm/).fill('0.25'));
+  // Tongues bent out no further than the cage we import as a device later leaves room for in a 1U panel.
+  await designed(page, () => panel.getByLabel(/^Tongue preload/).fill('1'));
 
   // A file that isn't a model says so until dismissed, with nothing to try again: the design is fine.
   await page.getByRole('button', { name: 'Add device' }).click();
@@ -68,7 +70,8 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // With the Hole tool, a click on a faceplate puts a hole there for the nearest device, straight through it: here in
   // panel 2's left ear, for its box.
   await nav.getByRole('button', { name: /^Rack/ }).click();
-  await page.getByRole('button', { name: 'Front' }).click();
+  const plate = Number(await panel.getByLabel(/^Faceplate/).inputValue());
+  await page.getByRole('button', { name: 'Front', exact: true }).click();
   const { width, height } = (await view.boundingBox())!;
   const ear = async () => inspect(await download(page, /^Panel 2 · Left ear/));
   const before = await ear();
@@ -80,8 +83,8 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   await panel.getByRole('heading', { name: 'Hole 1' }).waitFor({ timeout: 5_000 });
   await page.getByRole('button', { name: 'Hole', exact: true }).click();
   const holed = await ear();
-  // Lighter by a 10 mm hole through the 4 mm plate, give or take its facets, and closed still.
-  const hole = (Math.PI * 5 ** 2 * 4 * 1.25) / 1000; // grams of PLA
+  // Lighter by a 10 mm hole through the plate, give or take its facets, and closed still.
+  const hole = (Math.PI * 5 ** 2 * plate * 1.25) / 1000; // grams of PLA
   assert.ok(before.grams - holed.grams > 0.95 * hole && holed.leaks === 0, `${before.grams} g, then ${holed.grams} g`);
   // Dragged, it goes where it's let go, and only then designs again.
   const x = Number(await panel.getByLabel('X').inputValue());
@@ -118,7 +121,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // An emptied number field keeps its last value while the user retypes, so the design still works.
   await nav.getByRole('button', { name: /^Rack/ }).click();
   await panel.screenshot({ path: 'test-results/rack-panel.png' });
-  await page.getByLabel('Nest').fill('');
+  await page.getByLabel(/^Nest/).fill('');
   await designed(page, () => page.getByRole('button', { name: 'Design again' }).click());
 
   // The rack's name is the page's title.
@@ -136,7 +139,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
 
   // Views a human should look at: the latch from behind, the parts slid off their devices and then
   // the joints between the pieces of a panel apart, and sections through the nest and cage.
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
   for (const [explode, name] of [['0.66', 'exploded-out'], ['1', 'exploded']]) {
     await page.getByLabel('Explode').fill(explode);
     await page.screenshot({ path: `test-results/${name}.png` });
@@ -167,7 +170,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // saved empty, as an emptied field once could, takes its default again.
   await page.evaluate(() => {
     const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
-    doc.project.fit.hook = null;
+    doc.project.fit.preload = null;
     localStorage.setItem('snugrack.doc', JSON.stringify(doc));
   });
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -175,7 +178,27 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   await designed(page);
   assert.equal(await page.title(), 'Lab rack · SnugRack');
   await nav.getByRole('button', { name: /^Rack/ }).click();
-  assert.equal(await page.getByLabel('Hook').inputValue(), '1.2');
+  // A setting that isn't its default says so and goes back on its own; a section's go back together, after asking,
+  // and then there's nothing to put back.
+  const preload = page.getByLabel(/^Tongue preload/);
+  const fallback = await preload.inputValue();
+  const back = panel.getByRole('button', { name: `Put Tongue preload back to ${fallback} mm` });
+  assert.equal(await back.count(), 0);
+  const other = String(Number(fallback) + 1);
+  await preload.fill(other);
+  await designed(page, () => preload.press('Tab'));
+  await designed(page, () => back.click());
+  assert.equal(await preload.inputValue(), fallback);
+  const reset = panel.locator('section', { has: page.getByRole('heading', { name: 'Fit' }) }).getByRole('button', { name: 'Reset' });
+  await preload.fill(other);
+  await designed(page, () => preload.press('Tab'));
+  page.once('dialog', (dialog) => dialog.accept());
+  await designed(page, () => reset.click());
+  assert.equal(await preload.inputValue(), fallback);
+  assert.ok(await reset.isDisabled());
+  // Back to what this test is measured for.
+  await designed(page, () => panel.getByLabel(/^Cage\s+mm/).fill('0.25'));
+  await designed(page, () => preload.fill('1'));
   const tree = await nav.getByRole('button').allTextContents();
   assert.deepEqual(tree.map(oneLine).filter(Boolean), [
     'Rack 19″',
@@ -212,13 +235,22 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   const cage = Object.entries(files).find(([name]) => name.includes('panel-2-cage'))!;
   await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
   await importModel(page, 2, { name: 'cage.stl', mimeType: 'model/stl', buffer: Buffer.from(cage[1]) });
-  // It comes in as STLs usually do, Z up, lying on what was its back as printed: tipped forward,
-  // its front faces us.
-  await designed(page, () => page.getByRole('button', { name: 'Tip forward' }).click());
+  // It comes in as STLs usually do, Z up, lying on what was its back as printed: too tall, it's left out and shows
+  // beside the rack. Its front faces up, so from the top, framed, we click through its open front onto the middle strut
+  // of its back, which faces the same way, and set it against the faceplate.
+  await page.getByRole('button', { name: 'Top' }).click();
+  await page.getByRole('button', { name: 'Set front' }).click();
+  await designed(page, () => view.click({ position: { x: width * 0.43, y: height / 2 } }));
+  await page.getByRole('button', { name: 'Set front' }).click();
+  // With its tongues printed bent out, it fits a 1U panel only without air under it, and held closer.
+  for (const [label, value] of [['Air under device', '0'], ['Cage clearance', '0.4']]) {
+    await panel.getByLabel(label).fill(value);
+    await designed(page, () => panel.getByLabel(label).press('Tab'));
+  }
 
   // A cage is as tall as a 1U panel allows, so the collar has no room round the latch's tongues.
   const problems = await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents();
-  assert.deepEqual(problems.map((p) => /^Panel 3.*Not latched: with the latch/.test(p.trim())), [true], problems.join('\n'));
+  assert.deepEqual(problems.map((p) => /^Panel 3.*Not latched: the cage, its collar and the latch need/.test(p.trim())), [true], problems.join('\n'));
   // Its text can be selected and copied, and a button of its own selects what it's about, whose parts show it.
   const problem = page.getByRole('list', { name: 'Problems' }).getByRole('listitem').first();
   await problem.getByText(/Not latched/).click({ clickCount: 3 });
@@ -230,7 +262,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // A length measured on one device can calibrate that device, not whichever is selected next.
   await device.click();
   for (const layer of ['Faceplates', 'Cages']) await page.getByRole('button', { name: layer }).click();
-  await page.getByRole('button', { name: 'Front' }).click();
+  await page.getByRole('button', { name: 'Front', exact: true }).click();
   await page.getByRole('button', { name: 'Measure' }).click();
   for (const x of [0.45, 0.55]) await view.click({ position: { x: width * x, y: height / 2 }, modifiers: ['Shift'] });
   await panel.getByText('Measured').waitFor({ timeout: 5_000 });
@@ -304,7 +336,7 @@ test('a device from the library', { timeout: 120_000 }, async () => {
   await library.screenshot({ path: 'test-results/library.png' });
   await designed(page, () => library.getByRole('button', { name: 'Try again' }).click());
   assert.ok(await library.isHidden());
-  await page.getByRole('navigation').getByRole('button', { name: 'UCG-Fiber', exact: true }).waitFor({ timeout: 5_000 });
+  await page.getByRole('navigation').getByRole('button', { name: /^UCG-Fiber\b/ }).waitFor({ timeout: 5_000 });
   assert.equal(tries, 2);
   // It faces the way the library says, as the UCG-Fiber's model does: the stand-in's 100 mm side is its front now.
   await page.getByText(/^Size/).getByText('100.0 × 30.0 × 150.0').waitFor({ timeout: 5_000 });
@@ -453,6 +485,7 @@ async function exportParts(page: Page, item = /^All parts/, says = /"cage": [\d.
   assert.deepEqual(problems.filter((problem) => /stretched|couldn’t be finished/.test(problem)), []);
   assert.match(Buffer.from(settings).toString(), /made with SnugRack \d{4}\./);
   assert.match(Buffer.from(settings).toString(), says);
+  const most = Number(/"overhang": ([\d.]+)/.exec(Buffer.from(settings).toString())![1]);
   await mkdir('test-results/parts', { recursive: true });
   for (const [name, bytes] of Object.entries(files)) {
     const stl = Buffer.from(bytes);
@@ -463,7 +496,7 @@ async function exportParts(page: Page, item = /^All parts/, says = /"cage": [\d.
     }
     assert.ok(name.replace(/stl$/, 'step') in files, `${name} has no STEP file`);
     assert.match(stl.subarray(0, 80).toString(), /^SnugRack \d{4}\.\S+ nest [\d.]+ cage [\d.]+ collar [\d.]+ wall [\d.]+ air [\d.]+\0*$/, `${name} doesn't say what it was made with`);
-    const { grams, overhang, leaks, sharp } = inspect(stl);
+    const { grams, overhang, leaks, sharp } = inspect(stl, most);
     console.log(`${name}: ${grams.toFixed(1)} g, ${overhang.toFixed(0)} mm² overhang, ${sharp.toFixed(0)} mm sharp${slice(`test-results/parts/${name}`)}`);
     assert.equal(leaks, 0, `${name} is not watertight`);
     // What's left are bridges: the tops of the cage's openings (30 mm at most; at the open sides
@@ -555,13 +588,13 @@ function slice(stl: string): string {
 
 /**
  * Weight in grams (at 1.25 g/cm³); the overhang, the area of faces off the bed that lean out more
- * than 46 degrees from upright, a degree past the 45-degree slopes we print without support; and the
+ * than a degree past `most` from upright, the slopes the part was made to print without support; and the
  * edges where the surface doesn't close: walked one way more often than the other, once identical
  * float32 vertices merge. A pinch, where a window's corner just touches the cavity and four faces
  * share an edge, still closes and slices. And how long the upright edges that stand out sharp add up to, the
  * corners the finisher rounds (see ui/engine/brep.ts): what's left is where it couldn't.
  */
-function inspect(stl: Buffer) {
+function inspect(stl: Buffer, most = 45) {
   let [volume, overhang, sharp] = [0, 0, 0];
   const edges = new Map<string, number>();
   // Each directed edge: its face's normal, and the face's third corner.
@@ -573,7 +606,7 @@ function inspect(stl: Buffer) {
     const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
     const twice = Math.hypot(...n);
-    if (twice > 0 && n[2] / twice < -Math.sin((46 * Math.PI) / 180) && Math.max(a[2], b[2], c[2]) > 0.01) overhang += twice / 2;
+    if (twice > 0 && n[2] / twice < -Math.sin(((most + 1) * Math.PI) / 180) && Math.max(a[2], b[2], c[2]) > 0.01) overhang += twice / 2;
     const keys = [a, b, c].map(String);
     const corners = [a, b, c];
     for (let k = 0; k < 3; k++) {

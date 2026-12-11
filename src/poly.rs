@@ -7,7 +7,8 @@ use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::float::single::SingleFloatOverlay;
 use i_overlay::i_shape::float::area::Area;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
-use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+use i_overlay::mesh::float::stroke::offset::StrokeOffset;
+use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
 
 pub type P2 = [f64; 2];
 pub type Contour = Vec<P2>;
@@ -67,7 +68,6 @@ pub fn rounded(s: &Shapes, r: f64) -> Shapes {
 
 /// Where the line on which coordinate `1 - along` is `at` crosses the outlines: coordinate
 /// `along` there, and how much the edge it crosses runs along the line for each unit across it.
-#[cfg(test)]
 pub fn crossings(s: &[Contour], along: usize, at: f64) -> Vec<(f64, f64)> {
     let (i, j) = (1 - along, along);
     let edges = s.iter().flat_map(|c| c.iter().zip(c.iter().cycle().skip(1)));
@@ -217,41 +217,192 @@ pub fn translate(s: &Shapes, dx: f64, dy: f64) -> Vec<Contour> {
     s.iter().flatten().map(|c| c.iter().map(|p| [p[0] + dx, p[1] + dy]).collect()).collect()
 }
 
-/// A 5 x 7 dot font, a row to a number, the top one first: the digits, a point, and the letters of what a part
-/// says of itself.
-const DOTS: [(char, [u8; 7]); 18] = [
-    ('0', [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]),
-    ('1', [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
-    ('2', [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111]),
-    ('3', [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110]),
-    ('4', [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010]),
-    ('5', [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110]),
-    ('6', [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110]),
-    ('7', [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000]),
-    ('8', [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110]),
-    ('9', [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100]),
-    ('.', [0, 0, 0, 0, 0, 0b01100, 0b01100]),
-    ('a', [0, 0, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111]),
-    ('c', [0, 0, 0b01110, 0b10000, 0b10000, 0b10001, 0b01110]),
-    ('e', [0, 0, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110]),
-    ('g', [0, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110]),
-    ('l', [0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
-    ('o', [0, 0, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110]),
-    ('r', [0, 0, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000]),
+/// A plain font, its strokes on a grid four wide: figures six tall, the letters a part says what made it with four
+/// tall, and below the line two. Each stroke runs from point to point.
+const STROKES: [(char, &[&[P2]]); 21] = [
+    (
+        '0',
+        &[&[
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, 1.0],
+            [4.0, 5.0],
+            [3.0, 6.0],
+            [1.0, 6.0],
+            [0.0, 5.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+        ]],
+    ),
+    ('1', &[&[[0.5, 5.0], [2.0, 6.0], [2.0, 0.0]], &[[0.5, 0.0], [3.5, 0.0]]]),
+    ('2', &[&[[0.0, 5.0], [1.0, 6.0], [3.0, 6.0], [4.0, 5.0], [4.0, 4.0], [0.0, 0.0], [4.0, 0.0]]]),
+    (
+        '3',
+        &[
+            &[
+                [0.0, 5.0],
+                [1.0, 6.0],
+                [3.0, 6.0],
+                [4.0, 5.0],
+                [4.0, 4.0],
+                [3.0, 3.0],
+                [4.0, 2.0],
+                [4.0, 1.0],
+                [3.0, 0.0],
+                [1.0, 0.0],
+                [0.0, 1.0],
+            ],
+            &[[1.5, 3.0], [3.0, 3.0]],
+        ],
+    ),
+    ('4', &[&[[3.0, 0.0], [3.0, 6.0], [0.0, 2.0], [4.0, 2.0]]]),
+    (
+        '5',
+        &[&[
+            [4.0, 6.0],
+            [0.0, 6.0],
+            [0.0, 3.5],
+            [3.0, 3.5],
+            [4.0, 2.5],
+            [4.0, 1.0],
+            [3.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+        ]],
+    ),
+    (
+        '6',
+        &[&[
+            [3.5, 6.0],
+            [1.0, 6.0],
+            [0.0, 5.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, 1.0],
+            [4.0, 2.5],
+            [3.0, 3.5],
+            [0.0, 3.5],
+        ]],
+    ),
+    ('7', &[&[[0.0, 6.0], [4.0, 6.0], [1.5, 0.0]]]),
+    (
+        '8',
+        &[&[
+            [1.0, 3.0],
+            [0.0, 4.0],
+            [0.0, 5.0],
+            [1.0, 6.0],
+            [3.0, 6.0],
+            [4.0, 5.0],
+            [4.0, 4.0],
+            [3.0, 3.0],
+            [1.0, 3.0],
+            [0.0, 2.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, 1.0],
+            [4.0, 2.0],
+            [3.0, 3.0],
+        ]],
+    ),
+    (
+        '9',
+        &[&[
+            [4.0, 2.5],
+            [1.0, 2.5],
+            [0.0, 3.5],
+            [0.0, 5.0],
+            [1.0, 6.0],
+            [3.0, 6.0],
+            [4.0, 5.0],
+            [4.0, 1.0],
+            [3.0, 0.0],
+            [0.5, 0.0],
+        ]],
+    ),
+    ('.', &[&[[2.0, 0.0], [2.0, 0.1]]]),
+    (
+        'a',
+        &[
+            &[[0.5, 4.0], [3.0, 4.0], [4.0, 3.0], [4.0, 0.0]],
+            &[[4.0, 2.0], [1.0, 2.0], [0.0, 1.0], [1.0, 0.0], [4.0, 0.0]],
+        ],
+    ),
+    ('c', &[&[[4.0, 4.0], [1.0, 4.0], [0.0, 3.0], [0.0, 1.0], [1.0, 0.0], [4.0, 0.0]]]),
+    (
+        'e',
+        &[&[
+            [0.0, 2.0],
+            [4.0, 2.0],
+            [4.0, 3.0],
+            [3.0, 4.0],
+            [1.0, 4.0],
+            [0.0, 3.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [4.0, 0.0],
+        ]],
+    ),
+    (
+        'g',
+        &[
+            &[[4.0, 3.0], [3.0, 4.0], [1.0, 4.0], [0.0, 3.0], [0.0, 1.0], [1.0, 0.0], [3.0, 0.0], [4.0, 1.0]],
+            &[[4.0, 4.0], [4.0, -1.0], [3.0, -2.0], [0.5, -2.0]],
+        ],
+    ),
+    ('l', &[&[[1.0, 6.0], [2.0, 6.0], [2.0, 1.0], [3.0, 0.0]]]),
+    ('n', &[&[[0.0, 0.0], [0.0, 4.0]], &[[0.0, 3.0], [1.0, 4.0], [3.0, 4.0], [4.0, 3.0], [4.0, 0.0]]]),
+    (
+        'o',
+        &[&[
+            [1.0, 0.0],
+            [3.0, 0.0],
+            [4.0, 1.0],
+            [4.0, 3.0],
+            [3.0, 4.0],
+            [1.0, 4.0],
+            [0.0, 3.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+        ]],
+    ),
+    ('r', &[&[[0.0, 0.0], [0.0, 4.0]], &[[0.0, 3.0], [1.0, 4.0], [3.5, 4.0]]]),
+    ('s', &[&[[4.0, 4.0], [1.0, 4.0], [0.0, 3.0], [1.0, 2.0], [3.0, 2.0], [4.0, 1.0], [3.0, 0.0], [0.0, 0.0]]]),
+    ('t', &[&[[1.5, 6.0], [1.5, 1.0], [2.5, 0.0], [3.5, 0.0]], &[[0.0, 4.0], [3.0, 4.0]]]),
 ];
 
-/// Lines of text as outlines to cut it with, in dots (see [`DOTS`]; a letter it doesn't have is a space): a dot
-/// between letters and two between lines, right and up from the origin, the last line lowest. Each dot is a little
-/// bigger than its share: two that met at a corner only would pinch the outline to nothing there.
-pub fn text(lines: &[String]) -> Shapes {
-    let lit = lines.iter().rev().enumerate().flat_map(|(n, line)| {
-        line.chars().enumerate().flat_map(move |(i, c)| {
-            let rows = DOTS.iter().find(|(d, _)| *d == c).map_or([0; 7], |(_, rows)| *rows);
-            let dots = (0..35).filter(move |k| rows[k / 5] >> (4 - k % 5) & 1 == 1);
-            dots.map(move |k| ((6 * i + k % 5) as f64, (9 * n + 6 - k / 5) as f64))
-        })
-    });
-    union_polygons(lit.map(|(x, y)| rounded_rect(x - 0.1, y - 0.1, x + 1.1, y + 1.1, 0.0)))
+/// Lines of text as outlines to cut it with: figures `height` tall, in strokes `stroke` wide with round ends (see
+/// [`STROKES`]; a letter it doesn't have is a space), left to right, the first line on top, the last on the line.
+/// Each letter takes as much room across as its strokes do and GAP more, a space SPACE; lines stand LINE apart.
+pub fn text(lines: &[String], height: f64, stroke: f64) -> Shapes {
+    const GAP: f64 = 2.5;
+    const SPACE: f64 = 2.0;
+    const LINE: f64 = 10.5;
+    let unit = height / 6.0;
+    let mut paths: Vec<Contour> = Vec::new();
+    for (n, line) in lines.iter().rev().enumerate() {
+        let mut x = 0.0;
+        for c in line.chars() {
+            let strokes = STROKES.iter().find(|(d, _)| *d == c).map_or(&[][..], |(_, strokes)| *strokes);
+            if strokes.is_empty() {
+                x += SPACE;
+                continue;
+            }
+            let xs = strokes.iter().flat_map(|path| path.iter().map(|p| p[0]));
+            let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            let at = |p: &P2| [(x + p[0] - lo) * unit, (LINE * n as f64 + p[1]) * unit];
+            paths.extend(strokes.iter().map(|path| path.iter().map(at).collect()));
+            x += hi - lo + GAP;
+        }
+    }
+    let round = step(stroke / 2.0);
+    let style = StrokeStyle::new(stroke)
+        .start_cap(LineCap::Round(round))
+        .end_cap(LineCap::Round(round))
+        .line_join(LineJoin::Round(round));
+    paths.stroke(style, false)
 }
 
 // ---- outlines ----------------------------------------------------------------------------
@@ -284,10 +435,12 @@ pub fn stadium(x0: f64, x1: f64, y: f64, r: f64) -> Contour {
     c
 }
 
-/// Round hole with a 45-degree point towards -v, for horizontal holes printed with -v up.
-pub fn teardrop(u: f64, v: f64, r: f64) -> Contour {
-    let mut c = arc([u, v], r, -45.0, 270.0);
-    c.push([u, v - r * std::f64::consts::SQRT_2]);
+/// Round hole with a point towards -v, for horizontal holes printed with -v up, its sides rising `lean` per
+/// millimeter across.
+pub fn teardrop(u: f64, v: f64, r: f64, lean: f64) -> Contour {
+    let from = (1.0 / lean).atan().to_degrees();
+    let mut c = arc([u, v], r, -from, 180.0 + 2.0 * from);
+    c.push([u, v - r * lean.hypot(1.0)]);
     c
 }
 
@@ -370,6 +523,41 @@ pub fn sharp_corners(s: &[Contour]) -> Vec<P2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A teardrop's point leans as far from the vertical as it may, `lean` up per millimeter across, and its sides
+    /// meet the circle where they run on along it, so the hole is round up to them.
+    #[test]
+    fn a_teardrops_point_leans_as_far_as_it_may() {
+        for lean in [0.5, 1.0, 1.0 / 55f64.to_radians().tan()] {
+            let c = teardrop(0.0, 0.0, 2.0, lean);
+            let tip = c[c.len() - 1];
+            for side in [c[0], c[c.len() - 2]] {
+                let (across, up) = ((side[0] - tip[0]).abs(), side[1] - tip[1]);
+                assert!((up - lean * across).abs() < 1e-9, "{lean}: {side:?} from {tip:?}");
+                // Square to the radius there: the side is tangent.
+                assert!((side[0] * (side[0] - tip[0]) + side[1] * (side[1] - tip[1])).abs() < 1e-9, "{lean}");
+            }
+        }
+    }
+
+    /// Letters stand clear of each other, by more than a line a nozzle draws, even at the smallest size we cut.
+    #[test]
+    fn letters_stand_apart() {
+        let (height, stroke) = (2.5, 0.6);
+        let said = text(&["collar 0.2".to_string()], height, stroke);
+        // c, o, l, l, a, r, 0, the point and 2: each a shape of its own, as far apart across as down.
+        assert_eq!(said.len(), 9);
+        let mut spans: Vec<(f64, f64)> =
+            said.iter().map(|s| bounds(&vec![s.clone()]).map(|(a, b)| (a[0], b[0])).unwrap()).collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(spans.windows(2).all(|w| w[1].0 - w[0].1 > 0.4), "{spans:?}");
+        // The tail of the g clear of the l below it: the line under starts its letters' tops below 1.5 heights.
+        let said = text(&["cage".to_string(), "collar".to_string()], height, stroke);
+        let (upper, lower): (Shapes, Shapes) =
+            said.into_iter().partition(|s| bounds(&vec![s.clone()]).unwrap().1[1] > 1.5 * height);
+        let [upper, lower] = [upper, lower].map(|s| offset(&s, 0.2));
+        assert!(intersection(&upper, &lower).area() < 1e-6, "lines less than 0.4 mm apart");
+    }
 
     /// A square's corners are sharp; rounded by a millimeter, they aren't.
     #[test]

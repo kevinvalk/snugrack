@@ -13,21 +13,25 @@ just its size, and lays out a whole rack of them at once.
 ## Using it
 
 1. **Lay out your rack.** Add panels (one rack unit each, or taller) and put devices in them: pick one from the library,
-   import its model (GLB or STL), or describe it as a box. Turn the model until its front faces you. If it comes in the
-   wrong size, measure a feature you know in the view and type its real length. A power supply, or anything else whose
-   cables come out of its front, can sit behind a blank faceplate, with room in front of it for its plugs and cables.
+   import its model (GLB or STL), or describe it as a box. With Set front, click the side of it that goes against the
+   faceplate. If it comes in the wrong size, measure a feature you know in the view and type its real length. A power
+   supply, or anything else whose cables come out of its front, can sit behind a blank faceplate, with room in front of
+   it for its plugs and cables.
 2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why.
 3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
-   Fit after a test print: a cage says its clearances on its top, the zip of all parts lists every setting they
-   were made with in `settings.txt`, and each STL says its own in its header. The zip has each part as STEP too, to
-   change it in CAD. To try the latch first, **Latch test** gives a small faceplate and cage made with your settings:
-   tune its tongue bend and hook under Fit, and the overhang its catch prints with under Build, until it clicks in
-   and holds, and only lets go when squeezed.
-4. **Assemble.** Pieces of a panel bolt together with M3x8 to M3x12 screws and M3 nuts, square or hex: drop each nut
+   Fit after a test print: each part says the SnugRack version and its clearances where it's out of sight once
+   together, a cage on its floor and a faceplate inside its collar's bottom, the zip of all parts lists every
+   setting they were made with in `settings.txt`, and each STL says its own in its header. The zip has each part as
+   STEP too, to change it in CAD. To try the latch first, **Latch test** gives a small faceplate and cage made with
+   your settings: tune its tongue bend and preload under Fit, and the overhang its catch prints with under Build,
+   until it clicks in and holds tight, and only lets go when squeezed. A setting that isn't its default has a button
+   beside it that puts it back; **Reset** puts a whole section back.
+4. **Assemble.** First snap the tie at each tongue's tip in a cage: the dab across the slit beyond its free end that
+   holds the tongue up as it prints. Pieces of a panel bolt together with M3x8 to M3x12 screws and M3 nuts, square or hex: drop each nut
    into its slot from the back, push it down with a 1.5 or 2 mm hex key, and put the screws in from the right-hand
-   piece. Slide each device into its cage, and the cage into its faceplate until it clicks: the cage's label goes
-   up, under the notch in the rim of the faceplate's collar. To take it out again, squeeze the cage's top and bottom
-   just behind the faceplate and pull.
+   piece. Slide each device into its cage, and the cage into its faceplate, its tongues squeezed in, until it
+   clicks: the tab on the cage's top goes into the slot in the rim of the faceplate's collar. To take it out again,
+   squeeze the cage's top and bottom just behind the faceplate and pull.
 
 ## Development
 

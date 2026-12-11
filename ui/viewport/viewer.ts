@@ -12,7 +12,7 @@ import type { PartKind } from '../wasm/snugrack.js';
 export type Layer = 'device' | 'faceplate' | 'cage';
 export type ViewName = 'iso' | 'front' | 'top' | 'side' | 'back';
 export type Section = { axis: 'x' | 'y' | 'z'; at: number };
-export type Tool = 'measure' | 'hole' | null;
+export type Tool = 'measure' | 'hole' | 'front' | null;
 /**
  * A device's hole through the faceplate, by its device's place and its own, and where it is in the rack frame; `origin`
  * is where its device's own frame is, to take a move back to.
@@ -93,6 +93,12 @@ export class Viewer {
   private ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(new THREE.EllipseCurve(0, 0, 1, 1).getPoints(64)), new THREE.LineBasicMaterial({ color: this.accent, depthTest: false }));
   /** A hole being dragged, and where to, in the rack frame as assembled. */
   private moving: { hole: Hole; x: number; y: number } | null = null;
+  /**
+   * Each device's box in the rack, with the Set front tool: its sides are what there is to pick, so a port or a recess
+   * in a front can't turn the pick to the side of its walls. Faint, the one under the pointer strong, over the parts.
+   */
+  private sides = new THREE.Group();
+  private tints = [0.12, 0.45].map((opacity) => new THREE.MeshBasicMaterial({ color: this.accent, transparent: true, opacity, depthTest: false, depthWrite: false, clippingPlanes: [this.clip] }));
   /** Round the selected device's model: one with its own rack ears has no parts to light up. */
   private outline = new THREE.Box3Helper(new THREE.Box3(), this.accent);
   /** We draw only when something changed, not every frame: an idle view costs nothing. */
@@ -107,6 +113,8 @@ export class Viewer {
       hole: (at: { row: number; device: number | null }, x: number, y: number) => void;
       /** A hole dragged to here, in the rack frame as assembled. */
       move: (hole: Hole, x: number, y: number) => void;
+      /** Set the side of the device at a place that faces `side` in the rack (along an axis) against its faceplate. */
+      front: (place: Place, side: [number, number, number]) => void;
     },
   ) {
     this.renderer.setPixelRatio(window.devicePixelRatio);
@@ -118,7 +126,7 @@ export class Viewer {
     this.scene.environmentIntensity = 0.9;
     this.sun.position.set(0.3, 1, 0.6);
     this.ring.renderOrder = 2;
-    this.scene.add(this.sun, this.grid, this.parts, this.devices, this.ruler.group, this.markers, this.ring, this.outline);
+    this.scene.add(this.sun, this.grid, this.parts, this.devices, this.ruler.group, this.markers, this.ring, this.outline, this.sides);
     if (import.meta.env.DEV) current = this;
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -153,7 +161,7 @@ export class Viewer {
     host.addEventListener(
       'pointerdown',
       (e) => {
-        const hole = e.button === 0 && this.state.tool !== 'measure' ? this.holeAt(this.ray(e)) : undefined;
+        const hole = e.button === 0 && (this.state.tool ?? 'hole') === 'hole' ? this.holeAt(this.ray(e)) : undefined;
         if (!hole) return;
         e.stopPropagation();
         host.setPointerCapture(e.pointerId);
@@ -200,6 +208,7 @@ export class Viewer {
     host.addEventListener('pointerleave', () => {
       pointer = null;
       this.ruler.hover(null);
+      this.light(null);
       this.dirty = true;
     });
   }
@@ -210,6 +219,7 @@ export class Viewer {
     this.observer.disconnect();
     this.controls.dispose();
     clear(this.parts);
+    clear(this.sides);
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -282,7 +292,7 @@ export class Viewer {
   }
 
   /** Device models to show, each placed by its rack matrix. */
-  setDevices(instances: { model: THREE.Object3D; matrix: number[]; place: Place }[]) {
+  setDevices(instances: { model: THREE.Object3D; matrix: number[]; place: Place; box: boolean }[]) {
     // The same ones where they were, as when a finished part takes the place of another, stay, and what's measured
     // on them.
     const placed = JSON.stringify(instances.map(({ model, matrix, place }) => [model.uuid, matrix, place]));
@@ -291,7 +301,8 @@ export class Viewer {
     // The copies share their geometry and materials with the loaded models, which a section cuts like the parts.
     this.devices.clear();
     this.ruler.pick(null);
-    for (const { model, matrix, place } of instances) {
+    clear(this.sides);
+    for (const { model, matrix, place, box } of instances) {
       const copy = model.clone();
       copy.matrixAutoUpdate = false;
       copy.matrix.fromArray(matrix);
@@ -300,12 +311,27 @@ export class Viewer {
         for (const m of [(o as THREE.Mesh).material ?? []].flat()) m.clippingPlanes = [this.clip];
       });
       this.devices.add(copy);
+      // A box's sizes say which way it faces: it has no front to set.
+      if (box) continue;
+
+      // Its matrix set by hand, the copy's world matrix only follows when forced to.
+      copy.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(copy, true);
+      const sides = new THREE.Mesh(new THREE.BoxGeometry(...bounds.getSize(new THREE.Vector3()).toArray()), this.tints);
+      sides.position.copy(bounds.getCenter(new THREE.Vector3()));
+      sides.userData = place;
+      this.sides.add(sides);
     }
+    this.sides.updateMatrixWorld(true);
+    this.light(null);
     this.fitGrid();
   }
 
   set(changes: Partial<typeof this.state>) {
-    if (changes.tool !== undefined && changes.tool !== this.state.tool) this.ruler.pick(null);
+    if (changes.tool !== undefined && changes.tool !== this.state.tool) {
+      this.ruler.pick(null);
+      this.light(null);
+    }
     Object.assign(this.state, changes);
     this.apply();
   }
@@ -340,6 +366,7 @@ export class Viewer {
       this.clip.set(new THREE.Vector3().setComponent(k, -1), lo + (hi - lo) * section.at);
     }
     this.devices.visible = !hidden.has('device');
+    this.sides.visible = this.devices.visible && this.state.tool === 'front';
     const { forward, back } = this.travel();
     const [out, apart] = [Math.min(this.state.explode / OUT, 1), Math.max((this.state.explode - OUT) / (1 - OUT), 0)];
     for (const part of this.parts.children) {
@@ -509,10 +536,26 @@ export class Viewer {
     return featureAt(hit, ray.ray, REACH * pixel(this.camera, hit.distance, this.host.clientHeight), e.shiftKey);
   }
 
-  /** Light up the feature under the pointer, if we're still measuring by the frame after it moved. */
+  /** Light up the feature under the pointer, or the side, if we're still measuring or setting fronts by the frame after it moved. */
   private hover(e: PointerEvent) {
-    if (this.state.tool !== 'measure') return;
-    this.ruler.hover(this.feature(e));
+    if (this.state.tool === 'measure') this.ruler.hover(this.feature(e));
+    else if (this.state.tool === 'front') this.light(this.side(e));
+    this.dirty = true;
+  }
+
+  /**
+   * The side of a device's box the pointer enters it by, through the parts, and the way that faces: rounded, since
+   * three works a hit's normal out from its corners, which leaves it a hair off 1 for most sizes. The box's six sides take two triangles each, in the order of its groups.
+   */
+  private side(e: MouseEvent): { box: THREE.Mesh; group: number; axis: THREE.Vector3 } | null {
+    const hits = this.sides.visible ? this.ray(e).intersectObjects(this.sides.children) : [];
+    const hit = hits.find((h) => this.clip.distanceToPoint(h.point) >= 0);
+    return hit?.face ? { box: hit.object as THREE.Mesh, group: Math.floor(hit.faceIndex! / 2), axis: hit.face.normal.round() } : null;
+  }
+
+  /** Light up a side of a device's box, which is what goes against its faceplate; or none. */
+  private light(side: { box: THREE.Mesh; group: number } | null) {
+    for (const box of this.sides.children as THREE.Mesh[]) box.geometry.groups.forEach((g, i) => (g.materialIndex = Number(box === side?.box && i === side.group)));
     this.dirty = true;
   }
 
@@ -525,6 +568,11 @@ export class Viewer {
     if (tool === 'measure') {
       this.ruler.pick(this.feature(e));
       this.dirty = true;
+      return;
+    }
+    if (tool === 'front') {
+      const side = this.side(e);
+      if (side) this.on.front(side.box.userData as Place, side.axis.toArray());
       return;
     }
     const ray = this.ray(e);

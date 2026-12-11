@@ -3,6 +3,7 @@
 
 import { readFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
+import { join } from 'node:path';
 import { buffer, json } from 'node:stream/consumers';
 import type { Plugin } from 'vite';
 import * as store from './store.ts';
@@ -22,7 +23,9 @@ export default function feedback(): Plugin {
         waiting.get(answer.call)?.(answer);
         waiting.delete(answer.call);
       });
-      server.watcher.on('all', (_, path) => path.startsWith(store.DIR) && server.ws.send('feedback:changed', {}));
+      // SNUGRACK_FEEDBACK may put the notes outside the repo, which the server doesn't watch by itself.
+      server.watcher.add(store.DIR);
+      server.watcher.on('all', (_, path) => path.startsWith(join(store.DIR, '/')) && server.ws.send('feedback:changed', {}));
 
       server.middlewares.use('/__feedback', async (req, res) => {
         // CORS only hides answers from other sites, their simple POSTs still land: one could write notes the agent

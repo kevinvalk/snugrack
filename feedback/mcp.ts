@@ -127,7 +127,7 @@ async function tab(at: string, command: string, args: object = {}): Promise<unkn
 }
 
 /** Our own app: its dev server, the page it's open in, the core that page runs and the note whose document it shows. */
-let ours: { server: ViteDevServer; browser: Browser; page: Page; core?: Buffer; note?: string } | undefined;
+let ours: { server: ViteDevServer; browser: Browser; page: Page; version: string; core?: Buffer; note?: string } | undefined;
 let idle: NodeJS.Timeout | undefined;
 /** One call at a time: each leaves the app as the next finds it. */
 let turn: Promise<unknown> = Promise.resolve();
@@ -140,7 +140,12 @@ function mine(note?: store.Note): Promise<string> {
   const ready = async () => {
     clearTimeout(idle);
     idle = setTimeout(close, IDLE);
-    await promisify(execFile)('node_modules/.bin/wasm-pack', ['build', '--target', 'web', '--out-dir', OWN.wasm, '--no-pack']);
+    // A commit since we started is a new version: the core takes it as it's built, the app's config only as its
+    // server starts, so a new one starts our server again.
+    const version = (await promisify(execFile)('node', ['version.ts'])).stdout.trim();
+    if (ours && ours.version !== version) await close();
+    const env = { ...process.env, SNUGRACK_VERSION: version };
+    await promisify(execFile)('node_modules/.bin/wasm-pack', ['build', '--target', 'web', '--out-dir', OWN.wasm, '--no-pack'], { env });
     const core = await readFile(join(OWN.wasm, 'snugrack_bg.wasm'));
     if (!ours) {
       // The app's config reads where its core is as it loads.
@@ -148,7 +153,7 @@ function mine(note?: store.Note): Promise<string> {
       const server = await createServer({ cacheDir: OWN.cache, server: { port: OWN.port, strictPort: true }, logLevel: 'silent' });
       await server.listen();
       const browser = await chromium.launch();
-      ours = { server, browser, page: await browser.newPage({ viewport: { width: 1600, height: 1000 } }) };
+      ours = { server, browser, version, page: await browser.newPage({ viewport: { width: 1600, height: 1000 } }) };
     }
     const at = `http://localhost:${OWN.port}`;
     if (!ours.core?.equals(core)) {

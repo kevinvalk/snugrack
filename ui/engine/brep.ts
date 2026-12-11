@@ -3,6 +3,8 @@
 // round them, and writes the part as STEP. Each of these workers builds one part at a time (see `engine.ts`).
 
 import { OcctKernel, type ShapeHandle, type Vec3 } from 'occt-wasm';
+// @ts-expect-error: occt-wasm ships no types for its Emscripten glue.
+import glue from 'occt-wasm/dist/occt-wasm.js';
 import wasm from 'occt-wasm/dist/occt-wasm.wasm?url';
 import type { Part, Solid } from '../wasm/snugrack.js';
 
@@ -45,7 +47,19 @@ type P2 = [number, number];
 type P3 = [number, number, number];
 type Segment = { a: P2; b: P2; m?: P2 };
 
-const kernel = OcctKernel.init({ wasm });
+/**
+ * The kernel, from the module `engine.ts` compiles once for all builders and sends each first: one started afresh
+ * then builds a cage as fast as one that's been at it a while, where with a module of its own it takes half a second
+ * longer. Without one, it loads its own.
+ */
+let given: (module?: WebAssembly.Module) => void;
+const kernel = new Promise<WebAssembly.Module | undefined>((resolve) => (given = resolve)).then((module) =>
+  OcctKernel.init(
+    module
+      ? { createModule: (options) => glue({ ...options, instantiateWasm: (imports: WebAssembly.Imports, done: (i: WebAssembly.Instance) => void) => done(new WebAssembly.Instance(module, imports)) }) }
+      : { wasm },
+  ),
+);
 let k: OcctKernel;
 
 /** About right for PLA and PETG. */
@@ -77,7 +91,9 @@ function inside(c: P2[], p: number[]): boolean {
   return within;
 }
 
-self.onmessage = async ({ data: { call, ...job } }: MessageEvent<Job & { call: number }>) => {
+self.onmessage = async ({ data }: MessageEvent<(Job & { call: number }) | { module?: WebAssembly.Module }>) => {
+  if (!('call' in data)) return given(data.module);
+  const { call, ...job } = data;
   try {
     k ??= await kernel;
     const value = build(job);

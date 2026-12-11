@@ -1,14 +1,8 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, RotateCcw, RotateCw, Ruler, Trash2 } from '@lucide/svelte';
+  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, FlipVertical2, RotateCcw, RotateCw, Ruler, SquareMousePointer, Trash2 } from '@lucide/svelte';
   import { rowNumber, studio } from './studio.svelte.ts';
   import type { Align, Front, RackWidth, Side } from './wasm/snugrack.js';
 
-  /** Quarter turns of a device as it shows in the view, about the rack's x, y and z. */
-  const TURNS = [
-    { label: 'Turn', axis: 1, ways: [['Turn left', -1], ['Turn right', 1]] },
-    { label: 'Tip', axis: 0, ways: [['Tip back', -1], ['Tip forward', 1]] },
-    { label: 'Roll', axis: 2, ways: [['Roll left', 1], ['Roll right', -1]] },
-  ] as const;
   const FRONTS: Record<Front, string> = { flush: 'Flush', lip: 'Behind a lip', blank: 'Behind a blank faceplate' };
   const SIDES: Record<Side, string> = { ear: 'Rack ear', boltedEar: 'Rack ear, bolted on', joiner: 'Joiner', plain: 'Plain' };
   // Each pictured by the CSS that places its devices the same way.
@@ -29,17 +23,55 @@
       kind === 'custom' ? { kind, panelWidth: panel.width, holeSpacing: panel.holeSpacing, railOpening: panel.railOpening } : { kind };
   }
 
+  /** A Build or Fit setting's default, where it differs from it, for its field to say so; otherwise undefined. */
+  function changed(obj: Record<string, any>, key: string): number | boolean | undefined {
+    const { fit, build } = studio.doc!.project;
+    const defaults: Record<string, any> | undefined = obj === fit ? studio.defaults?.fit : obj === build ? studio.defaults?.build : undefined;
+    return defaults?.[key] === obj[key] ? undefined : defaults?.[key];
+  }
+
   // One part of what's selected, under its heading.
   const section = 'border-b border-line py-3 first:pt-0 last:border-0';
   const heading = 'mb-1 font-semibold';
-  // A labeled line: label left, value or control right, units lined up after it.
-  const field = 'flex min-h-9 items-center justify-between gap-2';
+  // A labeled line: label left, value or control right, units lined up after it, and room at the end for the button
+  // that puts a setting back.
+  const field = 'flex min-h-9 items-center justify-between gap-2 pr-7';
   const unit = 'inline-block w-6 text-muted';
   const number = 'input w-24 text-right';
   // A checkbox that looks like UniFi's switches.
   const knob =
     'relative h-4.5 w-8 cursor-pointer appearance-none rounded-full bg-line transition-colors after:absolute after:top-0.5 after:left-0.5 after:size-3.5 after:rounded-full after:bg-white after:transition-transform checked:bg-accent checked:after:translate-x-3.5';
 </script>
+
+<!-- A section's heading, with a button that puts its settings back, which is off while there's nothing to put back. -->
+{#snippet titled(title: string, reset: () => void, done: boolean, label = 'Reset')}
+  <div class="mb-1 flex items-center justify-between gap-2">
+    <h2 class="font-semibold">{title}</h2>
+    <button class="btn btn-quiet" disabled={done} onclick={reset}><RotateCcw size={16} /> {label}</button>
+  </div>
+{/snippet}
+
+<!-- Where a setting differs from its default, a button beside its field that puts it back, which says what that is.
+     Outside the field's label, which is for its input only; and it hands focus back to that, as it goes. -->
+{#snippet back(label: string, obj: Record<string, any>, key: string, said: (value: any) => string)}
+  {@const value = changed(obj, key)}
+  <span class="absolute top-1/2 right-0 inline-flex -translate-y-1/2">
+    {#if value !== undefined}
+      <button
+        class="btn btn-quiet px-1"
+        title="Default: {said(value)}"
+        aria-label="Put {label} back to {said(value)}"
+        onclick={(e) => {
+          const input = e.currentTarget.closest('div')?.querySelector('input');
+          obj[key] = value;
+          input?.focus();
+        }}
+      >
+        <RotateCcw size={14} />
+      </button>
+    {/if}
+  </span>
+{/snippet}
 
 <!-- Not bound: an emptied field would hand the core a null, so it keeps its last number until it has a new one. -->
 {#snippet num(
@@ -49,21 +81,24 @@
   step: number,
   { hint, suffix = 'mm', onchange, min = 0 }: { hint?: string; suffix?: string; onchange?: () => void; min?: number | null } = {},
 )}
-  <label class={field} title={hint}>
-    {label}
-    <span>
-      <input
-        class={number}
-        type="number"
-        {step}
-        {min}
-        value={obj[key]}
-        oninput={(e) => e.currentTarget.valueAsNumber >= (min ?? -Infinity) && (obj[key] = e.currentTarget.valueAsNumber)}
-        {onchange}
-      />
-      <span class={unit}>{suffix}</span>
-    </span>
-  </label>
+  <div class="relative">
+    <label class={field} title={hint}>
+      {label}
+      <span>
+        <input
+          class={number}
+          type="number"
+          {step}
+          {min}
+          value={obj[key]}
+          oninput={(e) => e.currentTarget.valueAsNumber >= (min ?? -Infinity) && (obj[key] = e.currentTarget.valueAsNumber)}
+          {onchange}
+        />
+        <span class={unit}>{suffix}</span>
+      </span>
+    </label>
+    {@render back(label, obj, key, (v) => `${v} ${suffix}`)}
+  </div>
 {/snippet}
 
 <!-- A device's own number, or empty for the project's, which shows in its place. -->
@@ -89,10 +124,13 @@
 {/snippet}
 
 {#snippet toggle(label: string, obj: Record<string, any>, key: string, hint?: string, onchange?: () => void)}
-  <label class={field} title={hint}>
-    {label}
-    <input class={knob} type="checkbox" bind:checked={obj[key]} {onchange} />
-  </label>
+  <div class="relative">
+    <label class={field} title={hint}>
+      {label}
+      <input class={knob} type="checkbox" bind:checked={obj[key]} {onchange} />
+    </label>
+    {@render back(label, obj, key, (v) => (v ? 'Yes' : 'No'))}
+  </div>
 {/snippet}
 
 {#snippet fact(label: string, value: string, suffix = '', hint?: string)}
@@ -149,47 +187,37 @@
               {@render num(label, model.box, String(k), 0.5, { onchange: () => studio.reshape(id) })}
             {/each}
           {:else}
-            <p class="text-muted">Turn the device until its front faces you and its top is up.</p>
-            {#each TURNS as { label, axis, ways } (label)}
-              <div class={field}>
-                {label}
-                <span class="flex gap-1">
-                  {#each ways as [name, by], k (name)}
-                    {@const Icon = k ? RotateCw : RotateCcw}
-                    <button class="btn btn-quiet" aria-label={name} title={name} onclick={() => studio.turn(id, axis, by)}><Icon size={16} /></button>
-                  {/each}
-                </span>
-              </div>
-            {/each}
+            <p class="text-muted">Use <SquareMousePointer size={14} class="inline" /> Set front in the view to click the side of the device that goes against its faceplate.</p>
+            <div class={field}>
+              Turn
+              <span class="flex gap-1">
+                <button class="btn btn-quiet" aria-label="Turn a quarter" title="Turn a quarter, clockwise as it shows from the front" onclick={() => studio.roll(id, 1)}><RotateCw size={16} /></button>
+                <button class="btn btn-quiet" aria-label="Flip upside down" title="Flip upside down" onclick={() => studio.roll(id, 2)}><FlipVertical2 size={16} /></button>
+              </span>
+            </div>
             {@render num('Scale', model, 'scale', 0.001, { hint: 'For a model that comes in the wrong size', suffix: '×', onchange: () => studio.reshape(id) })}
+            {@const measured = studio.measured?.row === s.row && studio.measured.device === d ? studio.measured.mm : null}
+            {#if measured === null}
+              <p class="text-muted">Or use <Ruler size={14} class="inline" /> Measure in the view on a feature of known length, like the width of a port, to set it.</p>
+            {:else}
+              {@render fact('Measured', measured.toFixed(1), 'mm')}
+              <form
+                class={field}
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  model.scale *= trueLength / measured;
+                  studio.measured = null;
+                  studio.reshape(id);
+                }}
+              >
+                It is really
+                <span><input class={number} type="number" min="0.1" step="0.1" required bind:value={trueLength} /> <span class={unit}>mm</span></span>
+              </form>
+              <p class="text-muted">Press Enter to rescale the model.</p>
+            {/if}
           {/if}
         {/if}
       </section>
-
-      {#if model && !model.box}
-        {@const measured = studio.measured?.row === s.row && studio.measured.device === d ? studio.measured.mm : null}
-        <section class={section}>
-          <h2 class={heading}>Calibrate</h2>
-          {#if measured === null}
-            <p class="text-muted">Use <Ruler size={14} class="inline" /> Measure in the view to measure a feature of known length, like the width of a port.</p>
-          {:else}
-            {@render fact('Measured', measured.toFixed(1), 'mm')}
-            <form
-              class={field}
-              onsubmit={(e) => {
-                e.preventDefault();
-                model.scale *= trueLength / measured;
-                studio.measured = null;
-                studio.reshape(id);
-              }}
-            >
-              It is really
-              <span><input class={number} type="number" min="0.1" step="0.1" required bind:value={trueLength} /> <span class={unit}>mm</span></span>
-            </form>
-            <p class="text-muted">Press Enter to rescale the model.</p>
-          {/if}
-        </section>
-      {/if}
 
       <section class={section}>
         <h2 class={heading}>Mount</h2>
@@ -221,6 +249,7 @@
             {@render fact('Held by', report.retention.map((v) => v.toFixed(1)).join(' / '), 'mm', "How far the faceplate overlaps the device's outline, sideways and vertically")}
           {/if}
           {#if !row.racked}
+            {@render fact('Latch', report.latch == null ? '—' : report.latch.toFixed(2), report.latch == null ? '' : 'mm', 'How far the latch’s nubs reach into the cage’s tongues: right through them, the walls’ thickness, where the panel leaves room, and less where it doesn’t')}
             {@render fact('Front', FRONTS[report.front])}
           {/if}
         {:else}
@@ -239,7 +268,7 @@
       {#if !row.racked && id}
         {@const own = project.overrides.find((o) => o.model === id)}
         <section class={section}>
-          <h2 class={heading}>Its own settings</h2>
+          {@render titled('Its own settings', () => studio.dropOwn(id), !own, 'Use project’s')}
           <p class="mb-1 text-muted">For this device only, instead of the project’s, which show faint while it has none.</p>
           {@render mine(id, 'Air under device', 'air', project.build.air, 0.5)}
           {@render mine(id, 'Walls', 'wall', project.build.wall, 0.1)}
@@ -336,25 +365,25 @@
         {@render fact('Filament', studio.grams.toFixed(0), 'g')}
       </section>
       <section class={section}>
-        <h2 class={heading}>Build</h2>
+        {@render titled('Build', () => studio.reset('build'), studio.atDefaults('build'))}
         {@render num('Faceplate', project.build, 'plate', 0.2, { hint: 'Faceplate thickness' })}
         {@render num('Walls', project.build, 'wall', 0.2, { hint: 'Cage and collar walls; a multiple of your line width prints best' })}
         {@render num('Collar depth', project.build, 'collarDepth', 1, { hint: 'How deep the cage plugs into the faceplate' })}
         {@render num('Cage back', project.build, 'back', 0.5, { hint: 'How deep the cage’s back is: the struts the device’s back rests on, and the walls round them' })}
         {@render toggle('Open cage walls', project.build, 'vents', 'Big openings: less filament, more air')}
         {@render toggle('Round edges', project.build, 'round', 'Round the edges that run straight up as a part prints by 0.5 mm, as each part is finished. Off, every edge stays as built, sharp: easier to see what made what')}
-        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical an opening’s top may lean where it follows the cage round a bend, and each half of the point the latch’s nubs catch with: 45° prints anywhere, most printers manage 60°' })}
+        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical anything that overhangs as it prints may lean: the tops of the cage’s openings, its tab and the posts its tongues’ ties land on; the point the latch’s nubs catch with, the screw holes’ points and the seam’s tongue on the faceplate. 45° prints anywhere, most printers manage 60°' })}
         {@render num('Air under device', project.build, 'air', 0.5, { hint: 'For vents in its bottom: the device rests on ledges along the cage sides; 0 lays it on the floor' })}
       </section>
       <section class={section}>
-        <h2 class={heading}>Fit</h2>
+        {@render titled('Fit', () => studio.reset('fit'), studio.atDefaults('fit'))}
         <p class="mb-1 text-muted">Gaps between parts. Tune them after a test print.</p>
         {@render num('Nest', project.fit, 'nest', 0.05, { hint: 'Between the device and the faceplate' })}
         {@render num('Cage', project.fit, 'cage', 0.05, { hint: 'Between the device and the cage' })}
         {@render num('Collar', project.fit, 'collar', 0.05, { hint: 'Between the cage and the collar' })}
-        {@render num('Hook', project.fit, 'hook', 0.1, { hint: 'How far the latch’s nubs reach into the cage’s tongues, which are as thick as its walls; more makes the tongues longer and the cage stand taller where they are, and past the wall thickness holds no better' })}
         {@render num('Latch play', project.fit, 'play', 0.05, { hint: 'Front-to-back play once latched' })}
         {@render num('Tongue bend', project.fit, 'strain', 0.5, { suffix: '%', hint: 'How far a tongue’s root may stretch as it bends over its nub: more makes shorter, stiffer tongues that click harder; PETG takes 2.5% bent often' })}
+        {@render num('Tongue preload', project.fit, 'preload', 0.25, { hint: 'How far each tongue is printed bent out at its tip: squeeze the tongues in as the cage goes into its collar, and they hold it tight from then on; more holds tighter, and makes the tongues longer' })}
       </section>
     {/if}
   {/if}

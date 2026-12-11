@@ -6,7 +6,7 @@
 </script>
 
 <script lang="ts">
-  import { Circle, LocateFixed, Ruler, TriangleAlert, X } from '@lucide/svelte';
+  import { Circle, LoaderCircle, LocateFixed, Ruler, SquareMousePointer, TriangleAlert, X } from '@lucide/svelte';
   import type { Measurement } from './measure.ts';
   import { describe, rowNumber, studio } from '../studio.svelte.ts';
 
@@ -16,6 +16,7 @@
   const TOOLS = [
     { tool: 'measure', Icon: Ruler, label: 'Measure', hint: 'Measure between points, edges and faces' },
     { tool: 'hole', Icon: Circle, label: 'Hole', hint: 'Put a hole for a cable straight through a faceplate, where you click' },
+    { tool: 'front', Icon: SquareMousePointer, label: 'Set front', hint: 'Click the side of a device that goes against its faceplate' },
   ] as const;
 
   /** For the view buttons; the viewer itself follows the app from inside `attach`. */
@@ -31,10 +32,12 @@
   const instances = $derived.by(() => {
     const { design, scenes } = studio;
     if (!design) return [];
+    // Those left out show beside the rack, where they can be set right.
     return design.rows.flatMap((report, r) =>
       report.devices.flatMap((placed, d) => {
-        const object = scenes[studio.designed(r, d) ?? ''];
-        return placed && object ? [{ model: object, matrix: placed.matrix, place: { row: r, device: d } }] : [];
+        const id = studio.designed(r, d) ?? '';
+        const [object, matrix] = [scenes[id], placed?.matrix ?? report.aside[d]];
+        return matrix && object ? [{ model: object, matrix, place: { row: r, device: d }, box: !!studio.doc?.models[id]?.box }] : [];
       }),
     );
   });
@@ -77,6 +80,12 @@
       move: (hole, x, y) => {
         if (studio.current) studio.moveHole(hole, hole.hole, x - hole.origin[0], y - hole.origin[1]);
       },
+      front: (place, side) => {
+        const id = studio.designed(place.row, place.device);
+        if (!id) return;
+        studio.selection = { ...place };
+        studio.face(id, side);
+      },
     }));
     $effect(() => v.setDevices(instances));
     $effect(() => {
@@ -105,8 +114,14 @@
 <!-- Escape puts the tool away. -->
 <svelte:window onkeydown={(e) => e.key === 'Escape' && (tool = null)} />
 
-<main class="relative overflow-hidden bg-radial-[circle_at_50%_40%] from-accent/6 to-transparent to-60% max-xl:col-span-2 max-xl:row-start-2">
-  <div class={['absolute inset-0', tool && 'cursor-crosshair']} role="img" aria-label="3D view of the rack" {@attach attach}></div>
+<main class="relative overflow-hidden bg-radial-[circle_at_50%_40%] from-accent/6 to-transparent to-60% max-xl:col-span-2 max-xl:row-start-2" aria-busy={studio.status.busy}>
+  <!-- While a design takes long enough to notice, the view dims under a note of it, which the header's status says out loud. -->
+  <div class={['absolute inset-0 transition-opacity', tool && 'cursor-crosshair', studio.status.busy && 'opacity-60 delay-300']} role="img" aria-label="3D view of the rack" {@attach attach}></div>
+  {#if studio.status.busy && !empty}
+    <div class="pointer-events-none absolute inset-0 grid place-content-center transition-opacity delay-300 starting:opacity-0" aria-hidden="true">
+      <span class={[overlay, 'gap-2 px-3 py-2 text-muted']}><LoaderCircle size={16} class="animate-spin" /> Designing…</span>
+    </div>
+  {/if}
 
   {#if empty}
     <div class="pointer-events-none absolute inset-0 grid place-content-center text-center">
@@ -135,6 +150,10 @@
       {#if tool === 'hole'}
         <div class={[overlay, 'px-3 py-2 text-muted']} role="status">
           {view.hidden.includes('faceplate') ? 'Show the faceplates to put a hole through one.' : 'Click a faceplate where the hole goes: it’s for the nearest device. Drag a hole to move it.'}
+        </div>
+      {:else if tool === 'front'}
+        <div class={[overlay, 'px-3 py-2 text-muted']} role="status">
+          {view.hidden.includes('device') ? 'Show the devices to pick a side of one.' : 'Click the side of a device that goes against its faceplate.'}
         </div>
       {:else if tool === 'measure'}
         <div class={[overlay, 'px-3 py-2 text-muted']} role="status">

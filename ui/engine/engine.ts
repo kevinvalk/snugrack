@@ -2,6 +2,7 @@
 // the parts from their trees, each on its own (the CAD kernel, `brep.ts`). Each request carries an id, so a reply
 // always resolves the call that asked for it.
 
+import wasm from 'occt-wasm/dist/occt-wasm.wasm?url';
 import type { Assembly, Orientation, Part, Project, Solid, Warning } from '../wasm/snugrack.js';
 import type { Built, Job, Span, Why } from './brep.ts';
 import type { Request } from './worker.ts';
@@ -64,7 +65,7 @@ const core = worker<Request>(
 );
 
 /** A job for a builder, with what it's for; `slow` when it finishes a part, which takes seconds. */
-type Task = { job: Job; id: string; slow: boolean; resolve: (done: any) => void; reject: (e: Error) => void };
+type Task = { job: Job; id: string; slow: boolean; cost: number; resolve: (done: any) => void; reject: (e: Error) => void };
 
 /**
  * The kernel can loop on a round for good: a builder that's on one try for this long is stuck. A try takes a few
@@ -72,11 +73,16 @@ type Task = { job: Job; id: string; slow: boolean; resolve: (done: any) => void;
  */
 const STUCK = 30_000;
 
-/** The builders, each with what it's doing; and what waits for one. */
-const builders = Array.from({ length: Math.min(4, Math.max(2, navigator.hardwareConcurrency - 1)) }, () => {
+/** The CAD kernel, compiled once for every builder (see `brep.ts`); where it can't be, each loads its own. */
+const kernel = WebAssembly.compileStreaming(fetch(wasm)).catch(() => undefined);
+
+/** The builders, each with what it's doing; and what waits for one. Each is a kernel of its own, which holds on to
+ *  the 300 to 450 MB a big part takes it: six build most racks at once, and take 2 to 3 GB. */
+const builders = Array.from({ length: Math.min(6, Math.max(2, navigator.hardwareConcurrency - 1)) }, () => {
   const builder = {
     call: worker<Job>(() => {
       const worker = new Worker(new URL('./brep.ts', import.meta.url), { type: 'module' });
+      void kernel.then((module) => worker.postMessage({ module }));
       // Before each try at rounding corners, a builder says which, and none once it's done: stuck on them, it's
       // stopped, and its task fails with them.
       worker.addEventListener('message', ({ data: { trying } }: MessageEvent<{ trying?: Span[] }>) => {
@@ -115,12 +121,17 @@ async function holding<T>(ids: string[], work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** A job done by the next free builder, if it's still wanted. Parts to build go first, and finishing always
- *  leaves a builder free for them: the next design never waits for the last one's rounding. */
+/**
+ * A job done by the next free builder, if it's still wanted. Parts to build go first, and finishing always leaves a
+ * builder free for them: the next design never waits for the last one's rounding. Of either, the biggest goes first,
+ * by the size of what it's built from, so the last part of a design to start is a quick one. A part as built, to cut
+ * holes from or finish, is some ten times the size of its tree: a part that's most of the way goes before any other.
+ */
 function run<T = Built>(job: Job, id: string, slow = false): Promise<T> {
+  const cost = 'tree' in job ? job.tree.length : ('base' in job ? job.base : job.shape).length;
   return new Promise((resolve, reject) => {
     if (!wanted(id)) return reject(new Error('Stopped.'));
-    queue.push({ job, id, slow, resolve, reject });
+    queue.push({ job, id, slow, cost, resolve, reject });
     pump();
   });
 }
@@ -128,10 +139,10 @@ function run<T = Built>(job: Job, id: string, slow = false): Promise<T> {
 function pump() {
   for (const builder of builders) {
     if (builder.task) continue;
-    const quick = queue.findIndex((t) => !t.slow);
     const spare = builders.filter((b) => !b.task).length > 1;
-    const [task] = quick >= 0 ? queue.splice(quick, 1) : spare ? queue.splice(0, 1) : [];
+    const [task] = queue.filter((t) => !t.slow || spare).sort((a, b) => Number(a.slow) - Number(b.slow) || b.cost - a.cost);
     if (!task) return;
+    queue.splice(queue.indexOf(task), 1);
     builder.task = task;
     const done = () => {
       clearTimeout(builder.watch);
@@ -169,14 +180,13 @@ const key = (p: Part) => p.bed + p.solid + (p.holes ?? '');
 /** What building parts takes: each as built without its holes, with them, and finished, round or not. */
 const ids = (designed: Part[], round: boolean) => designed.flatMap((p) => [p.bed + p.solid, key(p), `${round} ${key(p)}`]);
 
-/** Parts as built, sharp, each where its own frame is in the rack. */
-async function build(designed: Part[]): Promise<PartMesh[]> {
-  const built = await Promise.all(designed.map((p) => part(key(p), p.bed, p.solid, p.holes).sharp));
-  return designed.map(({ solid: _, holes: __, ...p }, i) => {
-    const { shape: ___, placement, ...mesh } = built[i];
-    return { ...p, ...mesh, placement: placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]), key: key(designed[i]) };
+/** Parts as built, sharp, each where its own frame is in the rack, as each comes. */
+const build = (designed: Part[]): Promise<PartMesh>[] =>
+  designed.map(async (d) => {
+    const { solid: _, holes: __, ...p } = d;
+    const { shape: ___, placement, ...mesh } = await part(key(d), d.bed, d.solid, d.holes).sharp;
+    return { ...p, ...mesh, placement: placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]), key: key(d) };
   });
-}
 
 export const engine = {
   defaults: () => core<Project>({ type: 'defaults' }),
@@ -188,8 +198,8 @@ export const engine = {
     models.set(id, { type: 'box', id, size });
     return core<void>(models.get(id)!);
   },
-  /** The project's parts, built with every edge as designed, sharp. */
-  async generate(project: Project): Promise<Design> {
+  /** The project designed, and where each of its parts goes, which comes built with every edge as designed, sharp. */
+  async generate(project: Project): Promise<Omit<Design, 'meshes'> & { parts: (Pick<Part, 'row' | 'kind' | 'device'> & { mesh: Promise<PartMesh> })[] }> {
     const { parts: designed, ...rest } = await core<Assembly>({ type: 'generate', project });
     // Work for what neither this design nor an export wants ends here: still waiting, it's dropped; under way, its
     // builder starts afresh. So a design is never behind the ones typed on the way to it.
@@ -198,15 +208,16 @@ export const engine = {
     for (const builder of builders) if (builder.task && !wanted(builder.task.id)) builder.call.stop();
     const unwanted = [...parts.keys()].filter((id) => !wanted(id));
     for (const id of unwanted.slice(0, Math.max(0, unwanted.length - SPARE))) parts.delete(id);
-    const meshes = await build(designed);
-    const stretched = meshes.flatMap(({ row, device, kind, stretched: by }) => (by ? [{ row, device, issue: { kind: 'stretched' as const, part: kind, by } }] : []));
-    return { ...rest, warnings: [...rest.warnings, ...stretched], meshes };
+    const meshes = build(designed);
+    // A part a newer design stopped is no failure, and its caller may have stopped waiting for it.
+    meshes.forEach((mesh) => mesh.catch(() => {}));
+    return { ...rest, parts: designed.map(({ row, kind, device }, i) => ({ row, kind, device, mesh: meshes[i] })) };
   },
   /** The latch's test pieces for a project's settings, finished as `finished` does, built beside the design. */
   async latchTest(project: Project): Promise<PartMesh[]> {
     const { parts: designed } = await core<Assembly>({ type: 'latchTest', project });
     const { round } = project.build;
-    return holding(ids(designed, round), async () => engine.finished(await build(designed), round));
+    return holding(ids(designed, round), async () => engine.finished(await Promise.all(build(designed)), round));
   },
   /**
    * Parts finished, for an export: whatever design comes next, until they are. One the kernel couldn't finish, or

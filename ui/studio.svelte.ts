@@ -35,6 +35,8 @@ export type Place = { row: number; device: number };
 type Status = { busy: true } | { busy: false; ms?: number; error?: string };
 
 const KEY = 'snugrack.doc';
+/** How long after a design we start finishing it, in ms: about the most a user takes between edits. */
+const PAUSE = 1000;
 /**
  * Light or dark, as the user picked it; without one we follow the system. `index.html` applies it before the first
  * paint.
@@ -67,6 +69,8 @@ class Studio {
   private system = new MediaQuery('(prefers-color-scheme: dark)');
   /** Light or dark as the user picked it, or null to follow the system. */
   scheme = $state.raw(localStorage.getItem(SCHEME) as Scheme | null);
+  /** A new project's settings, which a section of them can be put back to. */
+  defaults = $state.raw<Project | null>(null);
   /** The project the design was made from: the design's places are its, until the next design catches up. */
   made = $state.raw<Project | null>(null);
   private asMade = $derived(JSON.stringify(this.made));
@@ -74,15 +78,18 @@ class Studio {
   /** Open a document: the one saved here, or else a new one. */
   async open(saved: Doc | null = JSON.parse(localStorage.getItem(KEY) ?? 'null')) {
     const project = await engine.defaults();
+    this.defaults = project;
     // A setting added since the document was saved takes its default, and so does one saved empty
-    // (JSON keeps a number that isn't one as null).
+    // (JSON keeps a number that isn't one as null). One since dropped goes, or exports would say they were made with it.
     const given = <T extends object>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null)) as T;
+    const known = <T extends object>(defaults: T, o: T) =>
+      Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, o[key as keyof T] ?? value])) as T;
     const filled = (p: Project): Project => ({
       ...project,
       ...given(p),
       rows: p.rows.map((row) => ({ ...project.rows[0], ...given(row) })),
-      fit: { ...project.fit, ...given(p.fit) },
-      build: { ...project.build, ...given(p.build) },
+      fit: known(project.fit, p.fit),
+      build: known(project.build, p.build),
     });
     const doc: Doc = saved ? { ...saved, project: filled(saved.project) } : { name: 'My rack', project, models: {} };
     // A model that fails to load shouldn't keep the rest from opening; the core reports it missing.
@@ -120,7 +127,11 @@ class Studio {
     untrack(() => this.saves++);
   }
 
-  /** Design the current project. A result that arrives after a newer request is dropped. */
+  /**
+   * Design the current project. Each part shows as it's built, in place of what showed where it goes till then, and
+   * the status says it's designed once all do. A newer design takes over from where this one got to: from then on,
+   * nothing of this one shows.
+   */
   async generate() {
     if (!this.doc) return;
     const token = ++this.latest;
@@ -128,14 +139,31 @@ class Studio {
     this.status = { busy: true };
     try {
       const project = $state.snapshot(this.doc.project);
-      const design = await engine.generate(project);
+      const { parts, ...design } = await engine.generate(project);
       if (token !== this.latest) return;
-      this.design = design;
-      this.shown = token;
-      this.made = project;
+      // The same part in the same place stays as it shows, finished maybe, unless its edges are to be otherwise.
+      const [was, round] = [this.design?.meshes ?? [], this.made?.build.round === project.build.round];
+      const shown = parts.map((p) => was.find((m) => m.row === p.row && m.device === p.device && m.kind === p.kind));
+      const same = (m: PartMesh, built: PartMesh) => round && m.key === built.key && m.origin.every((x, i) => x === built.origin[i]);
+      const show = () => (this.design = { ...design, meshes: shown.filter((m) => m !== undefined) });
+      [this.shown, this.made] = [token, project];
+      show();
+      const built = await Promise.all(
+        parts.map(async ({ mesh }, i) => {
+          const built = await mesh;
+          if (token !== this.shown) return built;
+          if (!shown[i] || !same(shown[i], built)) shown[i] = built;
+          show();
+          return built;
+        }),
+      );
+      if (token !== this.shown) return;
+      const stretched = built.flatMap(({ row, device, kind, stretched: by }) => (by ? [{ row, device, issue: { kind: 'stretched' as const, part: kind, by } }] : []));
+      this.design = { ...this.design!, warnings: [...design.warnings, ...stretched] };
+      if (token !== this.latest) return;
       this.status = { busy: false, ms: performance.now() - started };
       this.designs++;
-      this.finish(token, project.build.round, design);
+      this.finish(token, project.build.round);
     } catch (e) {
       if (token === this.latest) this.status = { busy: false, error: message(e) };
     }
@@ -191,20 +219,21 @@ class Studio {
   }
 
   /**
-   * Turn a model a quarter turn about one of the rack's axes, as it shows in the view: about x it
-   * tips, about y it turns, about z it rolls; `by` is +1 or -1, right-handed. Its new front is
-   * whatever in the model now faces the rack's front (z), its new top whatever now faces up (y).
+   * Put the side of a model that faces `side` in the rack as it shows (along an axis: x right, y up, z front) against
+   * its faceplate, turned the least it takes: its top or bottom tips forward, any other side turns round.
    */
-  turn(id: string, axis: 0 | 1 | 2, by: 1 | -1) {
+  face(id: string, side: Size) {
     const model = this.doc!.models[id];
-    const [front, up] = [AXES[model.front], AXES[model.up]];
-    const across = cross(up, front);
-    const back = (v: Size): Direction => {
-      const r = quarter(v, axis, -by);
-      const d = [0, 1, 2].map((k) => r[0] * across[k] + r[1] * up[k] + r[2] * front[k]);
-      return (Object.keys(AXES) as Direction[]).find((k) => AXES[k].every((c, i) => c === d[i]))!;
-    };
-    [model.front, model.up] = [back([0, 0, 1]), back([0, 1, 0])];
+    if (side[2] === 1) return;
+    const own = turned(model);
+    [model.front, model.up] = [own(side), side[1] ? own([0, 0, -side[1]]) : model.up];
+    this.reshape(id);
+  }
+
+  /** Turn a model about its front: a quarter turn clockwise as it shows from the front, or two, upside down. */
+  roll(id: string, quarters: 1 | 2) {
+    const model = this.doc!.models[id];
+    model.up = turned(model)(quarters === 1 ? [-1, 0, 0] : [0, -1, 0]);
     this.reshape(id);
   }
 
@@ -237,6 +266,26 @@ class Studio {
     const own = overrides.find((o) => o.model === id)!;
     own[key] = value;
     if ([own.air, own.wall, own.vents, own.cage].every((v) => v === null)) overrides.splice(overrides.indexOf(own), 1);
+  }
+
+  /** Whether the Build or Fit settings are their defaults: Separate pieces, which shows under Rack, aside. */
+  atDefaults(section: 'build' | 'fit') {
+    const now: Record<string, any> = this.doc!.project[section];
+    return Object.entries(this.defaults?.[section] ?? {}).every(([key, value]) => key === 'split' || now[key] === value);
+  }
+
+  /** Put the Build or Fit settings back to their defaults, after asking: tuned values would be lost. */
+  reset(section: 'build' | 'fit') {
+    if (!confirm(`Put the ${section === 'build' ? 'Build' : 'Fit'} settings back to their defaults?`)) return;
+    const project = this.doc!.project;
+    if (section === 'build') project.build = { ...this.defaults!.build, split: project.build.split };
+    else project.fit = { ...this.defaults!.fit };
+  }
+
+  /** Give a device the project's settings again, after asking. */
+  dropOwn(id: string) {
+    const overrides = this.doc!.project.overrides;
+    if (confirm('Use the project’s settings for this device again?')) overrides.splice(overrides.findIndex((o) => o.model === id), 1);
   }
 
   moveHole(at: Place, hole: number, x: number, y: number) {
@@ -319,11 +368,14 @@ class Studio {
 
   /**
    * The design's parts, finished behind what shows, which is each as built, sharp: a finished part takes that one's
-   * place as it comes, unless a newer design has by then. A part the CAD kernel can't finish stays as built.
+   * place as it comes, unless a newer design has by then. A part the CAD kernel can't finish stays as built. It waits
+   * for the user to pause: an edit soon after would want the builders it holds.
    */
-  private finish(token: number, round: boolean, design: Design) {
-    this.finishing = design.meshes.length;
-    design.meshes.forEach(async (mesh, part) => {
+  private finish(token: number, round: boolean) {
+    const { meshes } = this.design!;
+    this.finishing = meshes.filter((m) => !m.step).length;
+    setTimeout(() => token === this.latest && meshes.forEach(async (mesh, part) => {
+      if (mesh.step) return;
       let fine: PartMesh | null = null;
       let why: string | undefined;
       try {
@@ -341,7 +393,7 @@ class Studio {
         this.design = { ...this.design!, warnings: [...warnings, { row: mesh.row, device: mesh.device, issue }] };
       }
       this.finishing--;
-    });
+    }), PAUSE);
   }
 
   /** Every part, finished, zipped (see `zipped`), named by row and device. */
@@ -366,7 +418,7 @@ class Studio {
     this.testing = true;
     try {
       const meshes = this.unfinished(await engine.latchTest(made));
-      const name = `Latch test, overhang ${build.overhang}°, tongue bend ${fit.strain}%, hook ${fit.hook} mm`;
+      const name = `Latch test, overhang ${build.overhang}°, tongue bend ${fit.strain}%, preload ${fit.preload} mm`;
       const settings = (key: string, value: unknown) => (key === '' ? { fit, build } : value);
       download(`${slug(name)}.zip`, zipped(name, meshes, (m) => `latch-test-${m.kind}`, made, settings));
     } catch (e) {
@@ -424,11 +476,14 @@ export const studio = new Studio();
 
 const AXES: Record<Direction, Size> = { posX: [1, 0, 0], negX: [-1, 0, 0], posY: [0, 1, 0], negY: [0, -1, 0], posZ: [0, 0, 1], negZ: [0, 0, -1] };
 const cross = (a: Size, b: Size): Size => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-/** A quarter turn of `v` about axis 0, 1 or 2, by +1 or -1. */
-function quarter([x, y, z]: Size, axis: 0 | 1 | 2, by: number): Size {
-  if (axis === 0) return [x, -by * z, by * y];
-  if (axis === 1) return [by * z, y, -by * x];
-  return [-by * y, by * x, z];
+/** Which way of a model faces a way in the rack, as it's turned now. */
+function turned({ front, up }: Model): (v: Size) => Direction {
+  const [f, u] = [AXES[front], AXES[up]];
+  const across = cross(u, f);
+  return (v) => {
+    const d = [0, 1, 2].map((k) => v[0] * across[k] + v[1] * u[k] + v[2] * f[k]);
+    return (Object.keys(AXES) as Direction[]).find((k) => AXES[k].every((c, i) => c === d[i]))!;
+  };
 }
 
 const KINDS: Record<PartKind, string> = { faceplate: 'Faceplate', leftEar: 'Left ear', rightEar: 'Right ear', cage: 'Cage' };
@@ -484,9 +539,10 @@ export function describe(issue: Issue): string {
         need[0] > room[0]
           ? `the latch’s tongues need the device’s top and underside to run flat for ${mm(need[0])}, but they do for ${mm(room[0])}`
           : need[1] > room[1]
-            ? `with the latch, the cage and its collar need at least ${mm(need[1])} of height, but the panel has ${mm(room[1])}`
+            ? `the cage, its collar and the latch need at least ${mm(need[1])} of height, but the panel has ${mm(room[1])}`
             : `the latch’s tongues reach ${mm(need[2])} behind the panel, but the cage ends ${mm(room[2])} behind it`;
-      const fix = need[1] > room[1] ? 'Make the panel taller, or use a smaller hook or less play.' : 'A smaller hook or less play needs less.';
+      const fix =
+        need[1] > room[1] ? 'Make the panel taller, or use thinner walls or less play.' : 'Shorter tongues need less: less preload or play, or more tongue bend.';
       return `Not latched: ${why}, so the cage only slides into its collar. ${fix}`;
     }
     case 'unfinished':

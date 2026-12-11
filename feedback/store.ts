@@ -3,13 +3,13 @@
 // user pins notes; the MCP server reads them and writes the agent's replies.
 
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Doc, Selection } from '../ui/studio.svelte.ts';
 import type { Camera, Layer, Probe, Section } from '../ui/viewport/viewer.ts';
 import type { Source } from './trace.ts';
 
 /** Where the notes are: elsewhere for a trial of these tools themselves, away from the user's. */
-export const DIR = process.env.SNUGRACK_FEEDBACK ?? join(import.meta.dirname, '..', '.feedback');
+export const DIR = resolve(process.env.SNUGRACK_FEEDBACK ?? join(import.meta.dirname, '..', '.feedback'));
 const MODELS = join(DIR, 'models');
 
 type Turn = { who: 'user' | 'agent'; text: string; at: string };

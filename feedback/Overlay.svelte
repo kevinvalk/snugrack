@@ -5,48 +5,76 @@
   import { MessageSquarePlus, Box, MousePointerClick, X } from '@lucide/svelte';
   import { get, set } from 'idb-keyval';
   import { domToPng } from 'modern-screenshot';
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { Matrix4, Vector3 } from 'three';
   import { engine, type PartMesh } from '../ui/engine/engine.ts';
   import { partName, studio } from '../ui/studio.svelte.ts';
   import { view } from '../ui/viewport/Viewport.svelte';
-  import { current as viewer } from '../ui/viewport/viewer.ts';
+  import { current as viewer, type Probe } from '../ui/viewport/viewer.ts';
   import type { Change, Note, Spot, View } from './store.ts';
   import { sources } from './trace.ts';
 
   type Draft = Omit<Note, 'id' | 'status' | 'thread'>;
 
-  let open = $state(false);
+  type Work = {
+    open: boolean;
+    /**
+     * The note being written, with a screenshot of each of its spots as it was pinned, or one of the page if it has
+     * none.
+     */
+    draft: { note: Draft; pngs: string[]; text: string } | null;
+    /** Notes being edited, with what they say so far, and replies being written. */
+    editing: Record<string, string>;
+    replies: Record<string, string>;
+    /** Resolved notes stay out of sight, list and pins, unless the user asks for the archive. */
+    archive: boolean;
+    /** Notes open while the panel is: one the agent resolves meanwhile stays where the user may be reading it. */
+    kept: string[];
+  };
+  // Every edit to the app's code the agent makes reloads us, often while the user writes: their work outlives that.
+  const work: Work = $state({ open: false, draft: null, editing: {}, replies: {}, archive: false, kept: [], ...import.meta.hot?.data.work });
+  if (import.meta.hot) import.meta.hot.data.work = work;
+
   let notes = $state<Note[]>([]);
   let mode = $state<'' | 'model' | 'ui'>('');
-  /**
-   * The note being written, with a screenshot of each of its spots as it was pinned, or one of the page if it has none.
-   */
-  let draft = $state<{ note: Draft; pngs: string[]; text: string } | null>(null);
   let hovered = $state<DOMRect | null>(null);
-  let capturing = $state(false);
-  /** Notes being edited, with what they say so far, and replies being written. */
-  let editing = $state<Record<string, string>>({});
-  let replies = $state<Record<string, string>>({});
-  /** Resolved notes stay out of sight, list and pins, unless the user asks for the archive. */
-  let archive = $state(false);
   let root: HTMLElement;
+  let panel: HTMLElement;
+  let text = $state<HTMLTextAreaElement>();
+  let editors: Record<string, HTMLTextAreaElement> = {};
+  /** Where the last press was, so a drag of the view pins nothing. */
+  let down = [0, 0];
+  const click = (e: MouseEvent) => Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4;
+  /** A change to the notes is on its way: Save or Enter pressed again meanwhile would send it twice. */
+  let sending = $state(false);
 
+  // Newest first, and a note keeps its place as it's resolved; one with words of the user's still in it stays in sight.
   const shown = $derived(
-    notes.filter((n) => archive || n.status === 'open').sort((a, b) => Number(a.status === 'resolved') - Number(b.status === 'resolved') || b.id.localeCompare(a.id)),
+    notes
+      .filter((n) => work.archive || n.status === 'open' || (work.open && work.kept.includes(n.id)) || work.replies[n.id] || work.editing[n.id] !== undefined)
+      .sort((a, b) => b.id.localeCompare(a.id)),
   );
-  const openCount = $derived(notes.filter((n) => n.status === 'open').length);
+  const open = $derived(notes.filter((n) => n.status === 'open').map((n) => n.id));
 
+  let loads = 0;
   async function load() {
-    notes = await (await fetch('/__feedback/notes')).json();
+    const mine = ++loads;
+    const loaded = await (await fetch('/__feedback/notes')).json();
+    // A note comes as several files, each a change: only the latest load counts.
+    if (mine !== loads) return;
+    notes = loaded;
+    if (work.open) work.kept = [...new Set([...work.kept, ...open])];
   }
+  onMount(() => {
+    if (work.open) panel.showPopover();
+  });
   load();
   import.meta.hot?.on('feedback:changed', load);
 
   // Pins on the model, orange while open, green once resolved, red for the one being written.
   $effect(() =>
     viewer?.setMarkers(
-      [...shown, ...(draft ? [{ ...draft.note, status: 'new' as const }] : [])].flatMap((n) =>
+      [...shown, ...(work.draft ? [{ ...work.draft.note, status: 'new' as const }] : [])].flatMap((n) =>
         n.spots.map((spot) => ({ point: spot.point, part: spot.part, color: { open: 0xf5a524, resolved: 0x22c55e, new: 0xef4444 }[n.status] })),
       ),
     ),
@@ -54,7 +82,7 @@
 
   // What a note was last pinned to stays lit while it's being written, so that spot's screenshot shows it.
   $effect(() => {
-    if (mode !== 'model' && !draft?.note.spots.length) viewer?.probe();
+    if (mode !== 'model' && !work.draft?.note.spots.length) viewer?.probe();
   });
 
   /** The view as it is. */
@@ -68,57 +96,58 @@
 
   /** The whole page as the user sees it, with this overlay's panel out of the way. */
   async function screenshot(): Promise<string> {
-    capturing = true;
+    // The viewer draws a new pin, and what it's on lit up, in its next frame.
     await new Promise(requestAnimationFrame);
-    try {
-      return (await domToPng(document.documentElement, { scale: 1 })).split(',')[1];
-    } finally {
-      capturing = false;
-    }
+    return (await domToPng(document.documentElement, { scale: 1, filter: (node) => node !== root })).split(',')[1];
   }
 
-  function start(kind: 'model' | 'ui') {
-    mode = kind;
-    draft = null;
-  }
-
-  /** Take a spot off the note being written, its screenshot with it; without any, there's no note. */
+  /** Take a spot off the note being written, its screenshot with it. */
   function unpin(i: number) {
-    draft!.note.spots.splice(i, 1);
-    draft!.pngs.splice(i, 1);
-    if (!draft!.note.spots.length) draft = null;
+    work.draft!.note.spots.splice(i, 1);
+    work.draft!.pngs.splice(i, 1);
   }
+
+  /** Start pinning, or stop. */
+  function pin(kind: typeof mode) {
+    mode = kind;
+    hovered = null;
+  }
+
+  /** Whether what the user wrote may go: it may if they wrote nothing new. */
+  const discard = (changed: boolean) => !changed || confirm('Discard what you wrote?');
 
   /** Start a note on the app as it is now. */
   async function begin(about: Pick<Note, 'spots' | 'ui'>) {
     const page = { doc: $state.snapshot(studio.doc)!, selection: studio.selection, view: seen(), status: studio.status };
-    draft = { note: { ...about, page }, pngs: [], text: '' };
+    work.draft = { note: { ...about, page }, pngs: [], text: '' };
+    tick().then(() => text?.focus());
     await shoot();
   }
 
   /** A screenshot for the note being written: of its latest spot, pin and all, or of the page. */
   async function shoot() {
-    const [mine, n] = [draft!, Math.max(draft!.note.spots.length - 1, 0)];
+    const [mine, n] = [work.draft!, Math.max(work.draft!.note.spots.length - 1, 0)];
     const png = await screenshot();
     // The user may have cancelled or started another note meanwhile, which takes screenshots of its own.
-    if (draft === mine) draft.pngs[n] = png;
+    if (work.draft === mine) mine.pngs[n] = png;
   }
 
-  // While pinning, the next click goes to us, not to the app.
+  // While pinning, clicks go to us, not to the app, and one that misses the parts leaves us pinning. One that ended a
+  // drag of the view pins nothing: a click, as in the viewer, is a press that moved less than 4 pixels.
   function onClick(e: MouseEvent) {
-    if (!mode || root.contains(e.target as Node)) return;
+    if (!mode || root.contains(e.target as Node) || !click(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    if (mode === 'model') pinModel(e);
+    const hit = mode === 'model' ? viewer?.probe(e) : null;
+    const mesh = hit && studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device);
+    if (mode === 'model' && !mesh) return;
+    pin('');
+    if (mesh) pinModel(hit!, mesh);
     else pinUi(e.target as HTMLElement);
-    mode = '';
   }
 
-  /** A spot for a new note, or one more for the note being written if that has spots. */
-  async function pinModel(e: MouseEvent) {
-    const hit = viewer?.probe(e);
-    const mesh = hit && studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device);
-    if (!hit || !mesh) return;
+  /** A spot for a new note, or one more for the note being written. */
+  async function pinModel(hit: Probe, mesh: PartMesh) {
     // What the pin is on: an edge's middle lies on both faces it's between, a face is only sure to be where it was
     // clicked.
     const f = hit.feature;
@@ -127,13 +156,13 @@
     const made = sources(engine.trees(mesh), [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]);
     const spot: Spot = { ...hit, part: { ...hit.part, name: partName(mesh) }, sources: made, finished: mesh.step !== undefined, view: seen() };
     const why = f.kind === 'edge' ? sharp(mesh, on) : undefined;
-    if (draft?.note.spots.length) {
-      draft.note.spots.push(spot);
+    if (work.draft) {
+      work.draft.note.spots.push(spot);
       await shoot();
     } else await begin({ spots: [spot] });
     // The answer goes to its spot, if that's still there.
     const said = await why;
-    const mine = draft?.note.spots.find((other) => String(other.point) === String(spot.point));
+    const mine = work.draft?.note.spots.find((other) => String(other.point) === String(spot.point));
     if (said && mine) mine.why = said;
   }
 
@@ -156,6 +185,14 @@
     hovered = null;
   }
 
+  // The viewer takes a click as the button comes up, before the click is ours: we keep that from it, and tell its
+  // controls, which wait for the button too, that the press is over. A hole being dragged has the host, not the canvas.
+  function onUp(e: PointerEvent) {
+    if (!mode || !(e.target instanceof HTMLCanvasElement) || !click(e)) return;
+    e.stopPropagation();
+    e.target.dispatchEvent(new PointerEvent('pointercancel', e));
+  }
+
   // What a click would pin lights up: on a part the corner, edge or face, as when measuring.
   function onMove(e: PointerEvent) {
     if (!mode || root.contains(e.target as Node)) return;
@@ -173,7 +210,23 @@
     return steps.join(' > ');
   }
 
+  /** Make a change to the notes, unless one is on its way already: whether it was made, so what was written stays
+   *  where it wasn't. */
+  async function send(change: () => Promise<Response | undefined>): Promise<boolean> {
+    if (sending) return false;
+    sending = true;
+    let made = false;
+    try {
+      made = (await change())?.ok ?? false;
+    } finally {
+      sending = false;
+    }
+    await load();
+    return made;
+  }
+
   async function save() {
+    const draft = work.draft;
     if (!draft?.text.trim() || !shot) return;
     // The models of the devices in the rack go along, once each: with them the agent opens the document as it was.
     const { project, models } = draft.note.page.doc;
@@ -183,23 +236,20 @@
       if (file) await fetch(`/__feedback/models/${id}`, { method: 'PUT', body: file });
     }
     const note = { ...draft.note, thread: [{ who: 'user', text: draft.text.trim(), at: new Date().toISOString() }] };
-    await fetch('/__feedback/notes', { method: 'POST', body: JSON.stringify({ note, pngs: draft.pngs }) });
-    draft = null;
-    await load();
+    const sent = await fetch('/__feedback/notes', { method: 'POST', body: JSON.stringify({ note, pngs: draft.pngs }) });
+    if (sent.ok && work.draft === draft) work.draft = null;
+    return sent;
   }
 
-  async function update(n: Note, change: Change) {
-    await fetch(`/__feedback/notes/${n.id}`, { method: 'POST', body: JSON.stringify(change) });
-    delete editing[n.id];
-    replies[n.id] = '';
-    await load();
+  const update = (n: Note, change: Change) => send(() => fetch(`/__feedback/notes/${n.id}`, { method: 'POST', body: JSON.stringify(change) }));
+
+  async function edit(n: Note) {
+    work.editing[n.id] = n.thread[0].text;
+    await tick();
+    editors[n.id]?.focus();
   }
 
-  async function remove(n: Note) {
-    if (!confirm(`Delete note #${n.id} and its screenshot?`)) return;
-    await fetch(`/__feedback/notes/${n.id}`, { method: 'DELETE' });
-    await load();
-  }
+  const remove = (n: Note) => confirm(`Delete note #${n.id} and its screenshot?`) && send(() => fetch(`/__feedback/notes/${n.id}`, { method: 'DELETE' }));
 
   /** Back to what a note is about, or to one of its spots, the way it showed then. */
   function show(n: Note, spot?: Spot) {
@@ -265,93 +315,107 @@
 
   const where = ({ ui }: Pick<Note, 'ui'>) => (ui ? `${ui.text || ui.selector}${ui.file ? ` · ${ui.file}:${ui.line}` : ''}` : 'General');
   /** Whether the note being written has every screenshot it should. */
-  const shot = $derived(!!draft && draft.pngs.filter(Boolean).length === Math.max(draft.note.spots.length, 1));
+  const shot = $derived(!!work.draft && work.draft.pngs.filter(Boolean).length === Math.max(work.draft.note.spots.length, 1));
 </script>
 
-<svelte:window onclickcapture={onClick} onpointermovecapture={onMove} onkeydown={(e) => e.key === 'Escape' && ((mode = ''), (hovered = null))} />
+<!-- Escape stops pinning, and only that: the app doesn't see it then. -->
+<svelte:window
+  onclickcapture={onClick}
+  onpointerdowncapture={(e) => (down = [e.clientX, e.clientY])}
+  onpointerupcapture={onUp}
+  onpointermovecapture={onMove}
+  onkeydowncapture={(e) => mode && e.key === 'Escape' && (e.stopPropagation(), pin(''))}
+/>
 
 {#if hovered}
   <div class="pointer-events-none fixed z-50 rounded-lg border-2 border-accent" style:left="{hovered.left - 4}px" style:top="{hovered.top - 4}px" style:width="{hovered.width + 8}px" style:height="{hovered.height + 8}px"></div>
 {/if}
 
-<div bind:this={root} class={['fixed right-3 bottom-3 z-40 flex flex-col items-end gap-2', capturing && 'invisible']}>
-  {#if open}
-    <section class="flex max-h-[70vh] w-96 flex-col gap-2 overflow-y-auto rounded-lg border border-line bg-surface p-3 shadow-xl shadow-black/25" aria-label="Feedback">
-      <header class="flex items-center gap-1">
-        <h2 class="mr-auto font-semibold">Feedback</h2>
-        <button class="btn btn-quiet" aria-pressed={mode === 'model'} title="Click a spot on a part" onclick={() => start('model')}><Box size={16} /> Model</button>
-        <button class="btn btn-quiet" aria-pressed={mode === 'ui'} title="Click an element of the interface" onclick={() => start('ui')}><MousePointerClick size={16} /> UI</button>
-        <button class="btn btn-quiet" title="A note about anything else" onclick={() => begin({ spots: [] })}><MessageSquarePlus size={16} /> Note</button>
-      </header>
-      {#if mode}
-        <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part' : 'an element'} to pin a note to it. Esc cancels.</p>
-      {/if}
-      {#if draft}
-        <form class="flex flex-col gap-2 rounded-lg bg-raised p-2" onsubmit={(e) => (e.preventDefault(), save())}>
-          {#each draft.note.spots as spot, i}
-            <p class="flex items-start gap-1 text-muted">
-              <span class="grow">{at(spot)}{#if spot.why}<br />Sharp: {spot.why}{/if}</span>
-              <button type="button" class="btn btn-quiet" aria-label="Take this spot off the note" title="Take this spot off the note" onclick={() => unpin(i)}><X size={14} /></button>
-            </p>
-          {:else}
-            <p class="text-muted">{where(draft.note)}</p>
-          {/each}
-          <!-- svelte-ignore a11y_autofocus -->
-          <textarea class="input h-24 py-1" placeholder="What should change, and why?" bind:value={draft.text} autofocus></textarea>
-          <footer class="flex justify-end gap-2">
-            {#if draft.note.spots.length}
-              <button type="button" class="btn btn-quiet mr-auto" aria-pressed={mode === 'model'} title="Pin this note to another spot too" onclick={() => (mode = 'model')}><Box size={16} /> Another spot</button>
-            {/if}
-            <button type="button" class="btn" onclick={() => (draft = null)}>Cancel</button>
-            <button class="btn border-accent bg-accent text-white" disabled={!shot}>Save</button>
-          </footer>
-        </form>
-      {/if}
-      {#each shown as n (n.id)}
-        <article class={['flex flex-col gap-1 border-t border-line pt-2', n.status === 'resolved' && 'opacity-60']}>
-          {#each n.spots as spot, i}
-            <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n, spot)}>
-              <span class="text-muted">#{n.id}{n.spots.length > 1 ? `.${i + 1}` : ''}</span> {at(spot)}
-            </button>
-            {#if spot.why}<p class="text-muted">Sharp: {spot.why}</p>{/if}
-          {:else}
-            <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n)}>
-              <span class="text-muted">#{n.id}</span> {where(n)}
-            </button>
-          {/each}
-          {#if editing[n.id] !== undefined}
-            <form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), editing[n.id].trim() && update(n, { text: editing[n.id].trim(), status: 'open' }))}>
-              <!-- svelte-ignore a11y_autofocus -->
-              <textarea class="input h-24 py-1" aria-label="Note" bind:value={editing[n.id]} autofocus></textarea>
-              <footer class="flex justify-end gap-2">
-                <button type="button" class="btn" onclick={() => delete editing[n.id]}>Cancel</button>
-                <button class="btn border-accent bg-accent text-white">Save</button>
-              </footer>
-            </form>
-          {:else}
-            {#each n.thread as turn}
-              <p class={['whitespace-pre-wrap', turn.who === 'agent' && 'border-l-2 border-accent pl-2']}>{turn.text}</p>
-            {/each}
-            <form class="flex gap-1" onsubmit={(e) => (e.preventDefault(), replies[n.id]?.trim() && update(n, { say: { who: 'user', text: replies[n.id].trim() }, status: 'open' }))}>
-              <input class="input min-w-0 grow" placeholder="Reply" aria-label="Reply" bind:value={replies[n.id]} />
-            </form>
-            <footer class="flex justify-end gap-1">
-              <button class="btn btn-quiet" title="Change what you first wrote" onclick={() => (editing[n.id] = n.thread[0].text)}>Edit</button>
-              <button class="btn btn-quiet" onclick={() => remove(n)}>Delete</button>
-              <button class="btn btn-quiet" onclick={() => update(n, { status: n.status === 'open' ? 'resolved' : 'open' })}>{n.status === 'open' ? 'Resolve' : 'Reopen'}</button>
-            </footer>
-          {/if}
-        </article>
-      {/each}
-      {#if notes.length > openCount}
-        <button class="btn btn-quiet self-start" aria-pressed={archive} onclick={() => (archive = !archive)}>
-          {archive ? 'Hide resolved' : `Show resolved · ${notes.length - openCount}`}
-        </button>
-      {/if}
-    </section>
-  {/if}
-  <button class="btn border-accent bg-accent text-white shadow-lg" aria-expanded={open} onclick={() => (open = !open)}>
-    {#if open}<X size={16} />{:else}<MessageSquarePlus size={16} />{/if}
-    Feedback{openCount ? ` · ${openCount}` : ''}
+<div bind:this={root} class="fixed right-3 bottom-3 z-40">
+  <button class="btn border-accent bg-accent text-white shadow-lg" popovertarget="feedback">
+    {#if work.open}<X size={16} />{:else}<MessageSquarePlus size={16} />{/if}
+    Feedback{open.length ? ` · ${open.length}` : ''}
   </button>
+  <!-- Only its button opens and closes it: a manual popover, which nothing else in the app dismisses. -->
+  <section
+    id="feedback"
+    bind:this={panel}
+    popover="manual"
+    aria-label="Feedback"
+    class="mb-2 max-h-[70vh] w-96 flex-col gap-2 overflow-y-auto p-3 open:flex [position-area:top_span-left]"
+    ontoggle={(e) => {
+      work.open = e.newState === 'open';
+      work.kept = open;
+      if (!work.open) pin('');
+    }}
+  >
+    <header class="flex items-center gap-1">
+      <h2 class="mr-auto font-semibold">Feedback</h2>
+      <button class="btn btn-quiet" aria-pressed={mode === 'model'} disabled={!!work.draft && !work.draft.note.spots.length} title="Click a spot on a part: for a new note, or one more for the note being written" onclick={() => pin(mode === 'model' ? '' : 'model')}><Box size={16} /> Model</button>
+      <button class="btn btn-quiet" aria-pressed={mode === 'ui'} disabled={!!work.draft} title="Click an element of the interface" onclick={() => pin(mode === 'ui' ? '' : 'ui')}><MousePointerClick size={16} /> UI</button>
+      <button class="btn btn-quiet" disabled={!!work.draft} title="A note about anything else" onclick={() => begin({ spots: [] })}><MessageSquarePlus size={16} /> Note</button>
+    </header>
+    {#if mode}
+      <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part' : 'an element'} to pin a note to it. Esc cancels.</p>
+    {/if}
+    {#if work.draft}
+      <form class="flex flex-col gap-2 rounded-lg bg-raised p-2" onsubmit={(e) => (e.preventDefault(), send(save))}>
+        {#each work.draft.note.spots as spot, i}
+          <p class="flex items-start gap-1 text-muted">
+            <span class="grow">{at(spot)}{#if spot.why}<br />Sharp: {spot.why}{/if}</span>
+            {#if work.draft.note.spots.length > 1}
+              <button type="button" class="btn btn-quiet" aria-label="Take this spot off the note" title="Take this spot off the note" onclick={() => unpin(i)}><X size={14} /></button>
+            {/if}
+          </p>
+        {:else}
+          <p class="text-muted">{where(work.draft.note)}</p>
+        {/each}
+        <textarea class="input h-24 py-1" placeholder="What should change, and why?" bind:this={text} bind:value={work.draft.text}></textarea>
+        <footer class="flex justify-end gap-2">
+          <button type="button" class="btn" onclick={() => discard(!!work.draft!.text.trim()) && (work.draft = null)}>Cancel</button>
+          <button class="btn border-accent bg-accent text-white" disabled={!shot || sending}>Save</button>
+        </footer>
+      </form>
+    {/if}
+    {#each shown as n (n.id)}
+      <article class={['flex flex-col gap-1 border-t border-line pt-2', n.status === 'resolved' && 'opacity-60']}>
+        {#each n.spots as spot, i}
+          <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n, spot)}>
+            <span class="text-muted">#{n.id}{n.spots.length > 1 ? `.${i + 1}` : ''}</span> {at(spot)}
+          </button>
+          {#if spot.why}<p class="text-muted">Sharp: {spot.why}</p>{/if}
+        {:else}
+          <button class="btn btn-quiet h-auto justify-start p-0 text-left whitespace-normal text-ink" onclick={() => show(n)}>
+            <span class="text-muted">#{n.id}</span> {where(n)}
+          </button>
+        {/each}
+        {#if work.editing[n.id] !== undefined}
+          <form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), work.editing[n.id].trim() && update(n, { text: work.editing[n.id].trim(), status: 'open' }).then((sent) => sent && delete work.editing[n.id]))}>
+            <textarea class="input h-24 py-1" aria-label="Note" bind:this={editors[n.id]} bind:value={work.editing[n.id]}></textarea>
+            <footer class="flex justify-end gap-2">
+              <button type="button" class="btn" onclick={() => discard(work.editing[n.id] !== n.thread[0].text) && delete work.editing[n.id]}>Cancel</button>
+              <button class="btn border-accent bg-accent text-white" disabled={sending}>Save</button>
+            </footer>
+          </form>
+        {:else}
+          {#each n.thread as turn}
+            <p class={['whitespace-pre-wrap', turn.who === 'agent' && 'border-l-2 border-accent pl-2']}>{turn.text}</p>
+          {/each}
+          <form class="flex gap-1" onsubmit={(e) => (e.preventDefault(), work.replies[n.id]?.trim() && update(n, { say: { who: 'user', text: work.replies[n.id].trim() }, status: 'open' }).then((sent) => sent && delete work.replies[n.id]))}>
+            <input class="input min-w-0 grow" placeholder="Reply" aria-label="Reply" bind:value={work.replies[n.id]} />
+          </form>
+          <footer class="flex justify-end gap-1">
+            <button class="btn btn-quiet" title="Change what you first wrote" onclick={() => edit(n)}>Edit</button>
+            <button class="btn btn-quiet" onclick={() => remove(n)}>Delete</button>
+            <button class="btn btn-quiet" onclick={() => update(n, { status: n.status === 'open' ? 'resolved' : 'open' })}>{n.status === 'open' ? 'Resolve' : 'Reopen'}</button>
+          </footer>
+        {/if}
+      </article>
+    {/each}
+    {#if notes.length > open.length}
+      <button class="btn btn-quiet self-start" aria-pressed={work.archive} onclick={() => (work.archive = !work.archive)}>
+        {work.archive ? 'Hide resolved' : `Show resolved · ${notes.length - open.length}`}
+      </button>
+    {/if}
+  </section>
 </div>

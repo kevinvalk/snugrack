@@ -148,13 +148,14 @@ pub struct Fit {
     pub cage: f64,
     /// Between the cage and the faceplate collar, per side.
     pub collar: f64,
-    /// How far the latch's nubs reach into the holes in the cage's tongues.
-    pub hook: f64,
     /// Axial play between the nub and its hole once latched.
     pub play: f64,
     /// How much a tongue's root may stretch, in percent, bending over its nub: more makes shorter, stiffer
     /// tongues, which click harder and are strained more.
     pub strain: f64,
+    /// How far each tongue is printed bent out, at its free end: pressed in as the cage goes into its collar, it
+    /// bears on the collar and its nub from then on, so the cage sits tight.
+    pub preload: f64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Tsify)]
@@ -169,14 +170,22 @@ pub struct Build {
     pub vents: bool,
     /// Air under the device, for vents in its bottom: it rests on ledges along the cage's sides.
     pub air: f64,
-    /// How far from vertical, in degrees, an opening's top may lean where it follows a wall round a
-    /// bend, as the cage prints, and the two halves of the point the latch's nubs catch with, as the faceplate does.
+    /// How far from vertical, in degrees, what overhangs as a part prints may lean: an opening's top, the tab and the
+    /// tie posts as the cage prints; the two halves of the point the latch's nubs catch with, the screw holes' points
+    /// and the seam's tongue as the faceplate does.
     pub overhang: f64,
     /// Print each device's share of a row as its own piece, bolted to its neighbors.
     pub split: bool,
     /// Round the edges that run straight up as a part prints, the corners its layers have; without, those stay as
     /// built, sharp: easier to see what made what. Corners the core rounds in its outlines stay round either way.
     pub round: bool,
+}
+
+impl Build {
+    /// How far an edge leaning `overhang` from the vertical, as its part prints, rises per millimeter across.
+    pub fn lean(&self) -> f64 {
+        1.0 / self.overhang.clamp(10.0, 80.0).to_radians().tan()
+    }
 }
 
 impl Project {
@@ -230,18 +239,19 @@ impl Default for Fit {
     fn default() -> Self {
         // A cavity prints smaller than drawn, and a device slides in the cage's whole depth: at 0.25, one printed
         // in PETG held its device far too tight. With tongues bent 1.5% and a catch facing the pull at 60 degrees,
-        // its latch neither clicked nor held: PETG takes 2.5% bent often.
-        Fit { nest: 0.5, cage: 0.8, collar: 0.2, hook: 1.2, play: 0.1, strain: 2.5 }
+        // its latch neither clicked nor held: PETG takes 2.5% bent often. With nubs 1.2 mm into tongues printed
+        // straight, it clicked, but pulled out and sat loose.
+        Fit { nest: 0.4, cage: 0.5, collar: 0.2, play: 0.1, strain: 2.5, preload: 2.0 }
     }
 }
 
 impl Default for Build {
     fn default() -> Self {
         Build {
-            plate: 4.0,
+            plate: 3.0,
             wall: 2.51,
             collar_depth: 16.0,
-            back: 4.0,
+            back: 3.0,
             vents: true,
             air: 3.0,
             overhang: 55.0,
