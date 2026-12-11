@@ -1,0 +1,36 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    ":automergeAll", // Majors too: CI, the whole proof, decides
+    ":automergeBranch", // As commits on main, without a pull request
+  ],
+  // IMPORTANT: This needs to match GitHub Actions schedule which run in UTC (renovate without timezone also runs UTC)
+  automergeSchedule: ["* 0-6 * * *"],
+  // A week before a release is proposed, so a compromised one can be caught and yanked first.
+  minimumReleaseAge: "7 days",
+  // Every update waits for CI on its branch (ci.yml runs on every push): a new CAD kernel, Svelte or Rust crate can
+  // change the parts we build, which the e2e checks one by one. One that fails becomes a pull request, to finish by
+  // hand.
+  enabledManagers: ["cargo", "npm", "nvm", "github-actions"],
+  // Cargo.toml and package.json name the release each dependency was last proven at, a range every later one is
+  // inside: bumped, or the lock files would never move.
+  rangeStrategy: "bump",
+  // Its groups of packages released together would each be a branch of their own, outside ours.
+  ignorePresets: ["group:monorepos"],
+  packageRules: [
+    {
+      // .nvmrc and package.json's engines name a major: bumped, they'd pin a release.
+      matchPackageNames: ["node"],
+      rangeStrategy: "replace",
+    },
+    {
+      groupName: "github-actions",
+      matchManagers: ["github-actions"],
+    },
+    {
+      groupName: "dependencies",
+      matchManagers: ["cargo", "npm", "nvm"],
+    },
+  ],
+}
