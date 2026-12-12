@@ -186,6 +186,11 @@ impl Build {
     pub fn lean(&self) -> f64 {
         1.0 / self.overhang.clamp(10.0, 80.0).to_radians().tan()
     }
+
+    /// Where a collar ends behind the panel's front.
+    pub fn z_collar(&self) -> f64 {
+        -self.plate - self.collar_depth
+    }
 }
 
 impl Project {
