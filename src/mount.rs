@@ -80,7 +80,8 @@ const FILLET: f64 = 5.0;
 /// and out again into a hole around the nub once it's home. They reach REACH past the collar's back end: squeezing
 /// the cage's top and bottom there lets it go. The cage prints back down, so the tongues bend within their layers,
 /// not across them, and a tongue's back edge is a bridge over the slit behind it, flat so that it takes no room along
-/// the cage: from its root to a tie across the slit beyond its free end, TIE wide and TIE_HEIGHT high, which is snapped
+/// the cage: from its root to a tie across the slit beyond its free end, as wide as the tongue's end and TIE_HEIGHT high,
+/// snapped
 /// after printing, onto a post that stands out of the wall there as far as the tongue's end does, bent out by the
 /// preload. A tongue is as thick as the wall, so it prints in the same lines, printed bent out by `Fit::preload`, and
 /// long enough that bending in over the nub strains its root no more than `Fit::strain`; its wall stands proud over
@@ -88,7 +89,6 @@ const FILLET: f64 = 5.0;
 /// clearance.
 const SLIT: f64 = 0.8;
 const REACH: f64 = 9.0;
-const TIE: f64 = 0.8;
 const TIE_HEIGHT: f64 = 0.6;
 /// A nub reaches through its tongue where there's room, and no less than HOOK into it, or the cage isn't latched.
 const HOOK: f64 = 1.0;
@@ -441,32 +441,33 @@ impl DeviceFit {
                 if tongue.area() < 0.0 {
                     tongue.reverse();
                 }
-                // The tie, straight across the slit beyond its free end, through the tongue's middle a millimeter
-                // from its end, from a millimeter into the wall there to one into the tongue.
-                let y = out - s * wall / 2.0 + s * (PROUD + preload * ((length - 1.0) / length).powi(2));
-                let (x0, x1) = span(free - d * (SLIT + 1.0), free + d);
-                let tie = poly::rect(x0, y - TIE / 2.0, x1, y + TIE / 2.0).concat();
-                tongues.push(Solid::prism_z(tie, z_free, z_free + TIE_HEIGHT).labeled("tongue tie"));
-                // Bent out, the tongue's end stands off the wall beyond it, more than the tie leaves it there: a post
-                // on that wall stands out as far, for the tie to land on. It's fully out by the slit's bottom, leaning
-                // out to that `Build::overhang` from the wall's face, and reaches into the slit, which cuts it there.
-                let face = inside + s * wall;
-                let stand = s * (out - face) + PROUD + preload;
-                if s * (y - face) + TIE / 2.0 > 0.0 {
-                    let low = z_free - SLIT - lean * stand;
-                    let mut post: Contour = vec![
-                        [face - s * wall / 2.0, low],
-                        [face, low],
-                        [face + s * stand, z_free - SLIT],
-                        [face + s * stand, z_free + 1.0],
-                        [face - s * wall / 2.0, z_free + 1.0],
-                    ];
-                    if post.area() < 0.0 {
-                        post.reverse();
-                    }
-                    let (x0, x1) = span(free - d * (SLIT + 2.0), free - d * SLIT / 2.0);
-                    shell.push(Solid::prism_x(vec![post], x0, x1).labeled("tie post"));
+                // The tie, straight across the slit beyond its free end, from a millimeter into the wall there to the
+                // tongue's end, as wide as that: the tongue's back edge bridges to it, and one that narrowed there
+                // printed as no bridge at all. It meets the tongue in the very points of its end.
+                let tip = [bent(under, length), bent(out, length)];
+                let x0 = free - d * (SLIT + 1.0);
+                let mut tie = vec![tip[0], tip[1], [x0, tip[1][1]], [x0, tip[0][1]]];
+                if tie.area() < 0.0 {
+                    tie.reverse();
                 }
+                tongues.push(Solid::prism_z(vec![tie], z_free, z_free + TIE_HEIGHT).labeled("tongue tie"));
+                // Bent out, the tongue's end stands off the wall beyond it: a post on that wall stands out as far, for
+                // the tie to land on. It's fully out by the slit's bottom, leaning out to that `Build::overhang` from
+                // the wall's face, and reaches into the slit, which cuts it there.
+                let face = inside + s * wall;
+                let low = z_free - SLIT - lean * s * (tip[1][1] - face);
+                let mut post: Contour = vec![
+                    [face - s * wall / 2.0, low],
+                    [face, low],
+                    [tip[1][1], z_free - SLIT],
+                    [tip[1][1], z_free + 1.0],
+                    [face - s * wall / 2.0, z_free + 1.0],
+                ];
+                if post.area() < 0.0 {
+                    post.reverse();
+                }
+                let (x0, x1) = span(free - d * (SLIT + 2.0), free - d * SLIT / 2.0);
+                shell.push(Solid::prism_x(vec![post], x0, x1).labeled("tie post"));
                 // The nub, on the collar's face, reaches `depth` into the tongue: up its ramp, and on flat past
                 // its point, which what's ahead of that cuts. Its fillets stay out of the hole: `g` from the nub,
                 // where the hole ends, they're less than `g` high.
@@ -1937,7 +1938,7 @@ mod tests {
 
     /// The tongues' free ends reach about 9 mm past the collar, to squeeze them in there, and each is cut free
     /// SLIT wide all round but at its root, its back edge flat: a bridge from its root to a tie across the slit beyond
-    /// its free end, TIE_HEIGHT high and TIE wide, from the wall into the tongue as it's bent out.
+    /// its free end, TIE_HEIGHT high and as wide as the tongue's end as it's bent out, from the wall to that end.
     #[test]
     fn the_tongues_reach_past_the_collar_cut_free_to_their_roots() {
         let p = Project::default();
@@ -1960,27 +1961,22 @@ mod tests {
             assert!((8.0..=10.0).contains(&(collar - z_free)), "{cut:?}: {} mm past the collar", collar - z_free);
             // Flat all round, the tongue standing on the slit.
             assert!(cut.iter().all(|q| q[0] == a[0] || q[0] == b[0]), "{cut:?}: a slit that leans");
-            let along =
-                |c: &[Contour], x: f64| poly::bounds(&vec![c.to_vec()]).is_some_and(|(l, h)| l[0] < x && x < h[0]);
-            let (_, _, tongue) = bent
-                .iter()
-                .find(|(lo, _, c)| *lo == z_free && along(c, free + d))
-                .unwrap_or_else(|| panic!("{cut:?}: no tongue standing on it"));
             let (_, _, tie) = ties
                 .iter()
                 .find(|(lo, hi, c)| {
                     let (l, h) = poly::bounds(&vec![c.to_vec()]).unwrap();
-                    *lo == z_free && *hi == z_free + TIE_HEIGHT && l[0] < outer.min(*free) && h[0] > outer.max(*free)
+                    *lo == z_free && *hi == z_free + TIE_HEIGHT && l[0] <= outer.min(*free) && h[0] >= outer.max(*free)
                 })
                 .unwrap_or_else(|| panic!("{cut:?}: no tie across its slit"));
-            // TIE wide and straight across, one end in the tongue as bent, the other on a post standing out of the
-            // wall as far as the tongue's end does, past the tie, from under the slit to over the tie.
+            // Straight across, one end that of a tongue standing on the slit, as bent, in its very points, the other
+            // on a post standing out of the wall as far as the tongue's end does, past the tie, from under the slit
+            // to over the tie.
             let (l, h) = poly::bounds(&vec![tie.to_vec()]).unwrap();
-            assert!((h[1] - l[1] - TIE).abs() < 1e-9 && tie[0].len() == 4, "{tie:?}");
-            let in_tongue = tie[0].iter().filter(|q| poly::inside(tongue, **q)).count();
-            assert_eq!(in_tongue, 2, "{tie:?}: not into the tongue");
+            let ends: Vec<_> = tie[0].iter().filter(|q| q[0] == if d > 0.0 { h[0] } else { l[0] }).collect();
+            let theirs = |c: &[Contour]| ends.iter().all(|q| c[0].contains(q));
+            assert!(tie[0].len() == 4 && ends.len() == 2, "{tie:?}");
+            assert!(bent.iter().any(|(lo, _, c)| *lo == z_free && theirs(c)), "{tie:?}: not the tongue's end");
             let (end, out) = (if d > 0.0 { l[0] } else { h[0] }, if l[1] > 0.0 { h[1] } else { l[1] });
-            let tip = poly::bounds(&vec![tongue.to_vec()]).map(|(a, b)| if l[1] > 0.0 { b[1] } else { a[1] }).unwrap();
             let landed = posts.iter().any(|(x0, x1, c)| {
                 let (a, b) = poly::bounds(&vec![c.to_vec()]).unwrap();
                 let far = if l[1] > 0.0 { b[0] } else { a[0] };
@@ -1990,9 +1986,9 @@ mod tests {
                 let leans = edges.filter(|(u, v)| (u[0] - v[0]).abs() > 1e-9 && (u[1] - v[1]).abs() > 1e-9);
                 *x0 < end
                     && end < *x1
-                    && (far - tip).abs() < 0.1
+                    && far == out
                     && b[1] > z_free + TIE_HEIGHT
-                    && poly::inside(c, [out, z_free])
+                    && poly::inside(c, [far + inward, z_free])
                     && poly::inside(c, [far + inward, z_free - SLIT + 0.01])
                     && leans
                         .into_iter()
