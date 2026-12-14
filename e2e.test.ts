@@ -343,23 +343,52 @@ test('a device from the library', { timeout: 120_000 }, async () => {
   await page.close();
 });
 
-test('a power supply behind a blank faceplate', { timeout: 120_000 }, async () => {
+test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
   await designed(page, () => page.getByLabel('Blank faceplate').check());
   await page.getByText(/^Front/).getByText('Behind a blank faceplate').waitFor({ timeout: 5_000 });
-  assert.equal(await page.getByLabel('Cable room').inputValue(), '30');
+  assert.equal(await page.getByLabel('Room in front').inputValue(), '30');
+  // A rack saved when a blank faceplate's room was in front only, as `room`, opens with it there.
+  await page.evaluate(() => {
+    const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
+    doc.project.blanks = doc.project.blanks.map(({ model }: { model: string }) => ({ model, room: 25 }));
+    localStorage.setItem('snugrack.doc', JSON.stringify(doc));
+  });
+  await page.reload();
+  await designed(page);
+  await page.getByRole('button', { name: 'Box', exact: true }).click();
+  for (const [room, mm] of [['in front', '25'], ['behind', '0'], ['left', '0'], ['right', '0']]) assert.equal(await page.getByLabel(`Room ${room}`).inputValue(), mm);
   assert.ok(await page.getByText(/^Held by/).isHidden());
+  // With room behind it too: seen from the side, cut near its end, the ridges in front of the device and the shoulders
+  // behind it, in the cage's floor and ceiling.
+  await designed(page, () => page.getByLabel('Room behind').fill('20'));
+  assert.deepEqual(await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents(), []);
   await exportParts(page);
-  // Seen from the side, cut through the middle: the pillars from the plate to the device, and the openings in front of
-  // it.
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Side cut' });
-  await page.getByLabel('Section position').fill('0.3');
+  await page.getByLabel('Section position').fill('0.305');
   await page.getByRole('button', { name: 'Side', exact: true }).click();
   await page.screenshot({ path: 'test-results/blank-section.png' });
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'No section' });
   await page.getByRole('button', { name: 'Iso' }).click();
   await page.screenshot({ path: 'test-results/blank.png' });
+  // One added as a power supply lies against the faceplate, with room at both ends, here more on its right for what's
+  // spare of its cable: seen from above, cut through the middle, the steps its ends stand against.
+  await designed(page, () => page.getByRole('button', { name: 'Remove from panel' }).click());
+  await page.getByRole('button', { name: 'Add device' }).first().click();
+  await designed(page, () => page.locator('#add-0').getByRole('button', { name: 'New power supply' }).click());
+  for (const [room, mm] of [['in front', '0'], ['behind', '0'], ['left', '40'], ['right', '40']]) assert.equal(await page.getByLabel(`Room ${room}`).inputValue(), mm);
+  await designed(page, () => page.getByLabel('Room left').fill('20'));
+  await designed(page, () => page.getByLabel('Room right').fill('60'));
+  assert.deepEqual(await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents(), []);
+  await exportParts(page);
+  await page.screenshot({ path: 'test-results/supply.png' });
+  await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Plan cut' });
+  await page.getByRole('button', { name: 'Top', exact: true }).click();
+  await page.screenshot({ path: 'test-results/supply-section.png' });
+  await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Depth cut' });
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.screenshot({ path: 'test-results/supply-back.png' });
   await page.close();
 });
 

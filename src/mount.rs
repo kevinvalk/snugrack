@@ -15,7 +15,7 @@ use crate::mesh::{Tri, bounds};
 use crate::poly::{self, Contour, P2, Shapes};
 use crate::project::{Build, Fit, Project};
 use crate::rack::{Front, Issue};
-use crate::silhouette::{Sweep, front_silhouettes};
+use crate::silhouette::Sweep;
 
 mod latch;
 mod nest;
@@ -65,8 +65,12 @@ const LEDGE: f64 = 15.0;
 /// Corners in the layer plane, which every part prints in, are rounded this much where there's room,
 /// so the nozzle needn't stop dead at them.
 pub(crate) const ROUND: f64 = 1.0;
-/// Pillars this thick on the back of a blank faceplate hold the device behind it (see [`stops`]).
-const STOP: f64 = 6.0;
+/// Room for cables beside a device is lower than the device by this much at its floor and at its ceiling, or by a
+/// quarter of a low device: steps the device's end stands against, with the cables' way between them. Room behind
+/// it starts at shoulders as tall, where it's deep enough. Room in front starts at ridges that reach only SNAP into
+/// the device, past its clearance: it's pushed in over them, and they give.
+const STEP: f64 = 3.0;
+const SNAP: f64 = 0.3;
 /// The struts meet the cage's walls in fillets this big.
 const FILLET: f64 = 5.0;
 /// The tongues run where the device's top or underside is flat to within this.
@@ -92,13 +96,9 @@ pub struct DeviceFit {
     pub retention: [f64; 2],
     /// How far the device's frontmost point sits behind the panel front: its face is flush, or
     /// behind a lip for box-shaped devices, and whatever stands proud of the face sticks out; or
-    /// behind a blank faceplate, past the collar.
+    /// behind a blank faceplate, against it or past the collar.
     pub recess: f64,
     pub front: Front,
-    /// How deep its face lies behind its frontmost point (see [`face`]).
-    face: f64,
-    /// Behind a blank faceplate, the pillars on its back that the device's face rests against.
-    stops: Vec<Contour>,
     /// The nest's outline at depths through the plate, front first: each with its z.
     nest: Vec<(f64, Shapes)>,
     /// The cavity's outline: the device's, plus clearance.
@@ -108,18 +108,19 @@ pub struct DeviceFit {
     fit: Fit,
     /// The cage's outside: the cavity and a wall all round.
     outer: Shapes,
-    /// The struts in the cage's open back, the gussets in front of them (see [`cavity`]), the z where
-    /// the cavity ends in front of them, and the z of the cage's back.
+    /// The struts in the cage's open back, the gussets in front of them, the shoulders that keep a device with room
+    /// in front of it or behind where it is (see [`cavity`]), the z where the cavity ends in front of the struts, and the z of the cage's back.
     struts: Shapes,
-    gussets: Vec<Gusset>,
+    gussets: Vec<Rise>,
+    shoulders: Vec<Rise>,
     z_struts: f64,
     z_back: f64,
     latch: Latch,
 }
 
-/// A gusset in front of a strut: its outline at its tallest, the wall's face it stands on, which
-/// way it stands out of it, and how far.
-type Gusset = (Contour, f64, f64, f64);
+/// What stands out of a wall along the cage, as a gusset in front of a strut does: its outline at its tallest, the
+/// wall's face it stands on, which way it stands out of it, and how far at each z (see [`rise`]).
+type Rise = (Contour, f64, f64, Vec<(f64, f64)>);
 
 /// What the device looks like end-on, which no setting changes: its size, how deep its front and back
 /// faces lie (see [`face`]), its outline, the outline of what stands out behind its back face, and
@@ -151,33 +152,37 @@ impl Profile {
 }
 
 impl DeviceFit {
-    /// None where there's nothing to fit: no outline, or none left inside the clearance.
-    pub fn new(tris: &[Tri], profile: &Profile, p: &Project, room: Option<f64>) -> Option<DeviceFit> {
+    /// None where there's nothing to fit: no outline, or none left inside the clearance. With `room` for its cables in
+    /// front, behind, left and right, it's behind a blank faceplate.
+    pub fn new(tris: &[Tri], profile: &Profile, p: &Project, room: Option<[f64; 4]>) -> Option<DeviceFit> {
         let (size, face) = (profile.size, profile.face);
         // How far the front opening is inset from the device's outline: what holds it.
         let margin = |opening: &Shapes| {
             let across = poly::bounds(opening).map(|(a, b)| DVec2::new(b[0] - a[0], b[1] - a[1]));
             across.map_or(DVec2::ZERO, |across| (size.truncate() - across) / 2.0)
         };
-        let (recess, nest, front, stops) = match room {
+        let (recess, nest, front) = match room {
             // Past the collar and the band of the cage it grips, which are closed all round, so the room is all
-            // opening, which the cables bend out through.
-            Some(room) => {
-                let recess = p.build.plate + p.build.collar_depth + BAND + room.max(0.0);
-                (recess, Vec::new(), Front::Blank, stops(tris, face))
+            // opening, which the cables bend out through. With none, the plate itself holds the device.
+            // No less of it than the ridges that hold the device there are long, which so stay behind the band.
+            Some([front, ..]) if front > 0.0 => {
+                let front = front.max(2.0 * (p.fit.cage + SNAP) + ROUND);
+                (p.build.plate + p.build.collar_depth + BAND + front, Vec::new(), Front::Blank)
             }
+            Some(_) => (p.build.plate, Vec::new(), Front::Blank),
             None => {
                 let (front, flush) = looks(tris, p, -face, face, 0.0);
                 if margin(&flush(&mut front.clone(), 0.0).1).max_element() < MIN_RETENTION {
                     let (front, behind) = looks(tris, p, LIP_DEPTH - face, face, LIP);
-                    (LIP_DEPTH - face, nest(front, behind, p.build.plate), Front::Lip, Vec::new())
+                    (LIP_DEPTH - face, nest(front, behind, p.build.plate), Front::Lip)
                 } else {
-                    (-face, nest(front, flush, p.build.plate), Front::Flush, Vec::new())
+                    (-face, nest(front, flush, p.build.plate), Front::Flush)
                 }
             }
         };
         let retention = nest.first().map_or(DVec2::ZERO, |(_, opening)| margin(opening)).to_array();
-        let (cavity, struts, gussets, z_struts) = cavity(profile, p, -size.z - recess);
+        let (cavity, struts, gussets, shoulders, z_struts) =
+            cavity(profile, p, -size.z - recess, room.unwrap_or_default());
         let z_back = z_struts - p.build.back.max(p.build.wall);
         let outer = poly::rounded(&poly::offset(&cavity, p.build.wall), ROUND);
         let latch = Latch::new(&cavity, size.y, p)?;
@@ -186,8 +191,6 @@ impl DeviceFit {
             retention,
             recess,
             front,
-            face,
-            stops,
             nest,
             cavity,
             build: p.build,
@@ -195,16 +198,18 @@ impl DeviceFit {
             outer,
             struts,
             gussets,
+            shoulders,
             z_struts,
             z_back,
             latch,
         })
     }
 
-    /// Half the width the device takes behind the panel, collar included.
-    pub fn half_width(&self) -> f64 {
+    /// How far the device's mount reaches behind the panel, collar included, left and right of the device's middle:
+    /// with room for cables on one side, further on that one.
+    pub fn reach(&self) -> [f64; 2] {
         let (lo, hi) = poly::bounds(&self.outer).expect("a fit has an outline");
-        (hi[0] - lo[0]) / 2.0 + self.fit.collar + self.build.wall
+        [-lo[0], hi[0]].map(|x| x + self.fit.collar + self.build.wall)
     }
 
     /// Where the cavity reaches to, low and high.
@@ -254,7 +259,7 @@ impl DeviceFit {
             Solid::prism_z(poly::translate(&open, 0.0, shift.y), self.z_back - 1.0, self.z_struts + EPS)
                 .labeled("back struts"),
         ];
-        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: mut collar, outline } = if latched {
+        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: collar, outline } = if latched {
             self.latch(&ts, depth, shift)
         } else {
             latch::Parts { outline: self.outer.clone(), ..Default::default() }
@@ -273,12 +278,6 @@ impl DeviceFit {
         let inside_x = poly::bounds(&inside).map_or([0.0; 2], |(lo, hi)| [lo[0], hi[0]]);
         let hollow = Solid::prism_z(poly::translate(&inside, 0.0, shift.y), z_collar - 1.0, -t + 1.0).labeled("collar");
         let outside = poly::union_polygons(poly::translate(&outer, 0.0, shift.y));
-        // Behind a blank faceplate, pillars from halfway into the plate to the device's face hold it.
-        let z_face = -self.recess - self.face;
-        let stops = self.stops.iter().map(|s| poly::translate(&vec![vec![s.clone()]], 0.0, shift.y));
-        collar.extend(stops.map(|s| Solid::prism_z(s, z_face, -t / 2.0).labeled("stops")));
-
-        let end = self.z_struts;
         let ilo = clo[1] + shift.y;
         let behind = if latched { latch::behind(z_collar) } else { z_collar };
         let stops = [0, 1].map(|w| latched.then(|| ts.stops(w)));
@@ -344,10 +343,11 @@ impl DeviceFit {
             let z1 = if under { behind } else { -t };
             cage.extend(rib.into_iter().map(|r| Solid::prism_z(r, self.z_back, z1).labeled("floor ridges")));
         }
-        for (shape, face, s, h) in &self.gussets {
-            let shape: Contour = shape.iter().map(|q| [q[0], q[1] + shift.y]).collect();
-            let tips = [(end - EPS, *h), (end, *h), (end + h, 0.0)];
-            cage.push(rise(&shape, face + shift.y, *s, &tips).labeled("strut gussets"));
+        for (name, rises) in [("strut gussets", &self.gussets), ("device shoulders", &self.shoulders)] {
+            for (shape, face, s, tips) in rises {
+                let shape: Contour = shape.iter().map(|q| [q[0], q[1] + shift.y]).collect();
+                cage.push(rise(&shape, face + shift.y, *s, tips).labeled(name));
+            }
         }
 
         let (holds, nest) = (Solid::union(collar), pocket(&nest, -t - 1.0).labeled("nest"));
@@ -401,7 +401,7 @@ fn flat(open: &Shapes, (x0, x1): (f64, f64), y: f64) -> bool {
 
 /// A device's mount, in its own frame (see [`DeviceFit::module`]).
 pub struct Module {
-    /// What holds the cage in the collar, and a device behind a blank faceplate: the latch's nubs, and the stops.
+    /// What holds the cage in the collar: the latch's nubs.
     pub holds: Solid,
     /// The collar's outside, which what stands next to it on the faceplate joins, and what's cut from it: its
     /// inside, the slot in its rim over the middle of the cage's top, and its label.
@@ -445,52 +445,60 @@ fn face(start: &Sweep) -> f64 {
     hi
 }
 
-/// Where [`STOP`] pillars meet the device's face: one at each of its corners, a millimeter inside its outline there, so
-/// they rest on the face and leave the middle, where plugs go, to the cables.
-fn stops(tris: &[Tri], face: f64) -> Vec<Contour> {
-    let r = STOP / 2.0;
-    let inside: Vec<P2> =
-        poly::offset(&front_silhouettes(tris, &[face])[0], -(r + 1.0)).into_iter().flatten().flatten().collect();
-    let corner = |(sx, sy): (f64, f64)| {
-        inside.iter().copied().max_by(|a, b| (sx * a[0] + sy * a[1]).total_cmp(&(sx * b[0] + sy * b[1])))
-    };
-    let mut at: Vec<P2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().filter_map(corner).collect();
-    // On a face hardly bigger than a pillar, corners fall together.
-    at.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < STOP);
-    at.iter().map(|c| poly::rounded_rect(c[0] - r, c[1] - r, c[0] + r, c[1] + r, r)).collect()
-}
-
 /// The cavity: the device's outline plus clearance, from the plate to its back face. The device's rearmost point is at
-/// z = `rear`. Below it, air under all but the device's sides. Returns the outline, where the struts in the open back
-/// stand, clear of whatever stands out behind the device's back face, the gussets in front of them, and the z where the
-/// cavity ends.
-fn cavity(profile: &Profile, p: &Project, rear: f64) -> (Shapes, Shapes, Vec<Gusset>, f64) {
+/// z = `rear`. Below it, air under all but the device's sides. Round it, `room` for its cables: in front, behind, left
+/// and right. Returns the outline, where the struts in the open back stand, clear of whatever stands out behind the
+/// device's back face, the gussets in front of them, the shoulders that keep the device where it has room in front or
+/// behind, and the z where the cavity ends.
+fn cavity(profile: &Profile, p: &Project, rear: f64, room: [f64; 4]) -> (Shapes, Shapes, Vec<Rise>, Vec<Rise>, f64) {
     let c = p.fit.cage;
+    let [front, behind, sides @ ..] = room.map(|r| r.max(0.0));
+    // Where the cavity ends: behind the device's back face, and its room there.
+    let back = rear + profile.back - c;
+    let end = back - behind;
     let mut outline = clean(&profile.outline, c);
+    let device = poly::bounds(&outline);
     // With air under the device, the floor drops away between ledges along its sides, which it
     // rests on, their inner edges chamfered at 45 degrees. The channel reaches up into the outline,
     // so that wherever the underside lies, nothing is left between it and the air.
     let air = p.build.air;
-    if let Some((lo, hi)) = poly::bounds(&outline).filter(|(lo, hi)| air > 0.0 && hi[0] - lo[0] > 2.0 * (LEDGE + air)) {
+    if let Some((lo, hi)) = device.filter(|(lo, hi)| air > 0.0 && hi[0] - lo[0] > 2.0 * (LEDGE + air)) {
         let (x0, x1, floor, mid) = (lo[0] + LEDGE, hi[0] - LEDGE, lo[1] - air, (lo[1] + hi[1]) / 2.0);
         let channel = vec![[x0 + air, floor], [x1 - air, floor], [x1, lo[1]], [x1, mid], [x0, mid], [x0, lo[1]]];
         outline = poly::union(&outline, &poly::rounded(&vec![vec![channel]], ROUND));
     }
+    // Room for cables is more of the same outline, so one tube holds both: out past the device's end, lower than the
+    // device at floor and ceiling, which leaves steps its end stands against. It starts half the device's height in,
+    // as far as a round end reaches, and is as tall as the device is from there on, less the steps: one that's
+    // lower at that end has no hollow over it.
+    if let Some((lo, hi)) = device {
+        let (height, half) = (hi[1] - lo[1], (hi[0] - lo[0]) / 2.0);
+        let (step, inset) = (STEP.min(height / 4.0), (height / 2.0).min(half));
+        let rooms = [(lo[0] + inset, lo[0] - sides[0]), (hi[0] - inset, hi[0] + sides[1])];
+        for ((from, to), _) in rooms.into_iter().zip(sides).filter(|(_, room)| *room > 0.0) {
+            let (x0, x1) = span(from, to);
+            let nose = poly::intersection(&outline, &poly::rect(x0, lo[1] + step, x1, hi[1] - step));
+            if let Some((a, b)) = poly::bounds(&nose) {
+                outline = poly::union(&outline, &poly::rect(x0, a[1], x1, b[1]));
+            }
+        }
+    }
     // Its inside corners rounded too, the only way that leaves the device all its room: by growing.
     let outline = poly::tidy(&poly::closed(&outline, ROUND));
-    // Struts evenly across the width, in the middle of equal shares of it, from floor to ceiling,
+    // Struts evenly across the device's width, in the middle of equal shares of it, from floor to ceiling,
     // meeting both in fillets FILLET big. Where a port or plug stands out behind the device, a strut
     // moves aside, a millimeter at a time and at most a quarter of its share, to where it's least in the
-    // way, and is cut back around it, clear by at least ROUND, so the corners that leaves are round.
+    // way, and is cut back around it, clear by at least ROUND, so the corners that leaves are round. Behind the room
+    // for cables there are none: they leave through there.
     let ports = poly::offset(&profile.behind, c.max(ROUND));
     let (mut struts, mut gussets) = (Shapes::new(), Vec::new());
-    if let Some((lo, hi)) = poly::bounds(&outline) {
-        let width = hi[0] - lo[0];
+    if let (Some((lo, hi)), Some((left, right))) = (poly::bounds(&outline), device) {
+        let width = right[0] - left[0];
         let bar = |x: f64| poly::rect(x - STRUT / 2.0, lo[1] - EPS, x + STRUT / 2.0, hi[1] + EPS);
         let blocked = |x: f64| poly::intersection(&bar(x), &ports).area();
         let n = 2.0 * (width / SPACING / 2.0).round().max(1.0);
         for i in 0..n as usize {
-            let mid = lo[0] + (i as f64 + 0.5) * width / n;
+            let mid = left[0] + (i as f64 + 0.5) * width / n;
             let tries = (0..=(width / n / 4.0) as i32).flat_map(|d| [d, -d]).map(|d| mid + d as f64);
             let x = tries.min_by(|a, b| blocked(*a).total_cmp(&blocked(*b))).unwrap_or(mid);
             let (a, b) = (x - STRUT / 2.0, x + STRUT / 2.0);
@@ -522,12 +530,37 @@ fn cavity(profile: &Profile, p: &Project, rear: f64) -> (Shapes, Shapes, Vec<Gus
                     h = h.min(room(k) + (k - 1) as f64);
                 }
                 if h >= 0.5 {
-                    gussets.push((bump(a, b, face, s, h, [(ROUND, FILLET); 2]), face, s, h));
+                    let tips = vec![(end - EPS, h), (end, h), (end + h, 0.0)];
+                    gussets.push((bump(a, b, face, s, h, [(ROUND, FILLET); 2]), face, s, tips));
                 }
             }
         }
     }
-    (outline, struts, gussets, rear + profile.back - c)
+    // With room behind the device, or in front, neither the struts nor the plate holds it there: the walls do,
+    // thicker by a chamfer where its room starts, at each end of its floor and of its ceiling, on the columns the
+    // openings leave there (see `vents`). Behind, shoulders it stands on, which as the cage prints lean out to their
+    // full height: half the room at most, so they start in front of the struts, and none lower than a gusset may be,
+    // where the struts are that near anyway. In front, ridges low enough to push it in over, which lean both ways.
+    // Each stands a rail's half in from the device's end, clear of the corner, and ends short of the openings.
+    let mut shoulders = Vec::new();
+    if let Some((lo, hi)) = device {
+        let (step, snap) = (STEP.min((hi[1] - lo[1]) / 4.0).min(behind / 2.0), c + SNAP);
+        let face = rear + profile.size.z - profile.face;
+        let behind = (step >= 0.5).then(|| (step, vec![(back - step, 0.0), (back, step)]));
+        let ahead = (front > 0.0).then(|| (snap, vec![(face, 0.0), (face + snap, snap), (face + 2.0 * snap, 0.0)]));
+        let (near, far) = (RAIL / 2.0, (COLUMN - RAIL / 2.0 - 2.0 * ROUND).min((hi[0] - lo[0]) / 2.0 - 2.0 * ROUND));
+        let bars = [(lo[0] + near, lo[0] + far), (hi[0] - far, hi[0] - near)];
+        for (x0, x1) in bars.into_iter().filter(|_| far - near >= 2.0 * ROUND) {
+            let bar = poly::rect(x0, lo[1] - p.build.air - EPS, x1, hi[1] + EPS);
+            let Some((blo, bhi)) = poly::bounds(&poly::intersection(&outline, &bar)) else { continue };
+            for (s, wall) in [(1.0, blo[1]), (-1.0, bhi[1])] {
+                for (h, tips) in [&behind, &ahead].into_iter().flatten() {
+                    shoulders.push((bump(x0, x1, wall, s, *h, [(ROUND, ROUND); 2]), wall, s, tips.clone()));
+                }
+            }
+        }
+    }
+    (outline, struts, gussets, shoulders, end)
 }
 
 /// Depths from 0 to `depth`, `step` apart, both ends included.

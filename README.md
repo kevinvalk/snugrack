@@ -15,8 +15,9 @@ just its size, and lays out a whole rack of them at once.
 1. **Lay out your rack.** Add panels (one rack unit each, or taller) and put devices in them: pick one from the library,
    import its model (GLB or STL), or describe it as a box. With Set front, click the side of it that goes against the
    faceplate. If it comes in the wrong size, measure a feature you know in the view and type its real length. A power
-   supply, or anything else whose cables come out of its front, can sit behind a blank faceplate, with room in front of
-   it for its plugs and cables.
+   supply goes in as a box too (New power supply): it lies behind a blank faceplate, in a cage with room for its plugs
+   and spare cable wherever you give it some: at either end, in front and behind. Any device can sit behind a blank
+   faceplate that way.
 2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why.
 3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
    Fit after a test print: each part says the SnugRack version and its clearances where it's out of sight once

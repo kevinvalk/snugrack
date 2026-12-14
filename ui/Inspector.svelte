@@ -254,12 +254,17 @@
           <p class="text-muted">—</p>
         {/if}
         {#if !row.racked && id}
-          <label class={field} title="For a device whose cables come out of its front, such as a power supply: it sits behind a plain faceplate, past the collar, and its front cables bend out through the cage's openings">
+          <label class={field} title="For a device with nothing to show, such as a power supply: it sits behind a plain faceplate, in a cage with room for its cables">
             Blank faceplate
-            <input class={knob} type="checkbox" checked={!!blank} onchange={(e) => studio.setBlank(id, e.currentTarget.checked)} />
+            <input class={knob} type="checkbox" checked={!!blank} onchange={(e) => (e.currentTarget.checked = studio.setBlank(id, e.currentTarget.checked))} />
           </label>
           {#if blank}
-            {@render num('Cable room', blank, 'room', 5, { hint: 'Open all round, between the collar and the device’s front: for its plugs, the cables bending out, and any spare cable' })}
+            <p class="text-muted">Room in the cage for its plugs, the cables bending away and what’s spare of them, round the device as seen from the front; 0 for none. The cage’s back is open: cables leave there.</p>
+            {@render num('Room in front', blank, 'front', 5, { hint: 'The device sits this far past the collar and the cage’s band behind it, pushed in until it clicks past low ridges in the cage’s walls; with 0, against the faceplate itself' })}
+            {@render num('Room behind', blank, 'back', 5, { hint: 'The cage is this much deeper, and the device stands on shoulders in its walls; with 0, on the struts in the cage’s back' })}
+            {#each [['Room left', 'left'], ['Room right', 'right']] as const as [label, key] (key)}
+              {@render num(label, blank, key, 5, { hint: 'The cage is this much wider here, and lower than the device by steps at its floor and ceiling, which keep the device where it is' })}
+            {/each}
           {/if}
         {/if}
       </section>

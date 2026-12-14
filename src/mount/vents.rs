@@ -2,11 +2,11 @@
 
 use glam::{DVec2, DVec3};
 
-use super::{BAND, COLUMN, DeviceFit, RAIL, ROUND, STRAIGHT, span};
+use super::{BAND, COLUMN, DeviceFit, RAIL, ROUND, STEP, STRAIGHT, span};
 use crate::csg::Solid;
 use crate::poly::{self, Contour, P2};
 
-/// The share of the device's depth, from its back, that the cage's side walls hold closed.
+/// The share of the device's depth that the cage's side walls hold closed, from the cage's back.
 const CLOSED: f64 = 0.2;
 /// The longest an opening's top edge may bridge when the cage prints standing on its back.
 const BRIDGE: f64 = 30.0;
@@ -70,20 +70,29 @@ impl DeviceFit {
             let rise = (0..t0).find(|&i| at(i).y < ledges && at(i + 1).y >= ledges).map(cross);
             let fall = (t1..m).rev().find(|&i| at(i).y >= ledges && at(i + 1).y < ledges).map(cross);
             let s = |i: usize| corners[i].0;
-            // Each wall: its name, where its openings may go, which of the latch's walls it is, and from where they
-            // open.
-            let floor = level(0) && (at(0).y - ilo).abs() <= STRAIGHT;
-            let bottom = [
-                (s(0) + ROUND).max(fall.map_or(f64::MIN, |f| f - s(m) + COLUMN)),
-                (s(1) - ROUND).min(rise.map_or(f64::MAX, |r| r - COLUMN)),
-            ];
-            let top = [s(t0) + COLUMN - RAIL / 2.0, s(t1) - COLUMN + RAIL / 2.0];
             // The sides' run round convex corners only: round a concave one, as at the foot of a bump in the top,
             // the wall's outside doesn't follow its inside, which loses what's smaller than the wall.
             let concave = |i: &usize| {
                 let (u, v) = (at(*i) - at(*i - 1), at(*i + 1) - at(*i));
                 u.perp_dot(v) < -BEND * u.length() * v.length()
             };
+            // Where that climb is the step up into the room for cables beside the device, they start past its nose,
+            // on the room's floor, and so run round the room.
+            let nose = |u: f64| (1..m).filter(concave).map(s).filter(move |c| (c - u).abs() < STEP);
+            let rise = rise.map(|r| nose(r).fold(r, |r, c| r.max(c + ROUND)));
+            let fall = fall.map(|f| nose(f).fold(f, |f, c| f.min(c - ROUND)));
+            // Each wall: its name, where its openings may go, which of the latch's walls it is, and from where they
+            // open.
+            let floor = level(0) && (at(0).y - ilo).abs() <= STRAIGHT;
+            // Top and bottom leave as much wall at the device's ends, which is where the shoulders stand that keep
+            // one with room in front of it or behind (see `cavity`).
+            let column = COLUMN - RAIL / 2.0;
+            let ends = self.size.x / 2.0 + self.fit.cage - column;
+            let bottom = [
+                (s(0) + ROUND).max(fall.map_or(f64::MIN, |f| f - s(m) + COLUMN)).max(s(0) - ends - at(0).x),
+                (s(1) - ROUND).min(rise.map_or(f64::MAX, |r| r - COLUMN)).min(s(1) + ends - at(1).x),
+            ];
+            let top = [s(t0) + column, s(t1) - column];
             let up_to =
                 |r: f64| (1..m).filter(concave).map(|i| s(i) - ROUND).filter(|&u| u > r).fold(f64::MAX, f64::min);
             let down_to =

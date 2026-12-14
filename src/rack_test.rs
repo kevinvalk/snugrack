@@ -700,11 +700,15 @@ fn a_collar_sits_right_by_the_rail() {
         rows: vec![Row { devices: vec!["box".into()], left: Side::Ear, align: Align::Left, ..Row::default() }],
         ..Project::default()
     };
-    let edge = device.fit(&p, None).unwrap().half_width();
+    let edge = device.fit(&p, None).unwrap().reach()[0];
     let models = HashMap::from([("box".to_string(), device)]);
-    let center = generate(&p, &models).rows[0].devices[0].as_ref().unwrap().matrix[12];
+    let center = |p: &Project| generate(p, &models).rows[0].devices[0].as_ref().unwrap().matrix[12];
     let rails = RackWidth::Inch19.dimensions().rail_opening;
-    assert!((center - edge - (-rails / 2.0 + RAIL_GAP)).abs() < 1e-6, "{}", center - edge);
+    assert!((center(&p) - edge - (-rails / 2.0 + RAIL_GAP)).abs() < 1e-6, "{}", center(&p) - edge);
+    // With room for cables on its left, the cage's end is there still, and the device that much further in.
+    let blanks = vec![Blank { model: "box".into(), front: 0.0, back: 0.0, left: 40.0, right: 0.0 }];
+    let roomy = center(&Project { blanks, ..p.clone() });
+    assert!((roomy - center(&p) - 40.0).abs() < 1e-3, "{roomy} after {}", center(&p));
 }
 
 /// An ear that's part of the row makes the end pieces reach the panel's edge, with no joint.
@@ -811,7 +815,18 @@ fn random_racks_always_design() {
                 })
                 .collect(),
             blanks: (0..3)
-                .map(|i| (rand(0.0, 1.0), Blank { model: format!("m{i}"), room: rand(-5.0, 80.0) }))
+                .map(|i| {
+                    (
+                        rand(0.0, 1.0),
+                        Blank {
+                            model: format!("m{i}"),
+                            front: rand(-5.0, 80.0),
+                            back: rand(-5.0, 60.0),
+                            left: rand(-5.0, 60.0),
+                            right: rand(-5.0, 60.0),
+                        },
+                    )
+                })
                 .filter(|(chance, _)| *chance < 0.3)
                 .map(|(_, blank)| blank)
                 .collect(),

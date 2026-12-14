@@ -19,7 +19,7 @@ pub struct Project {
     pub build: Build,
     /// Round holes for cables, straight through the faceplate, each with the device it's for.
     pub holes: Vec<Hole>,
-    /// Devices behind a blank faceplate, such as power supplies, whose cables come out of their front.
+    /// Devices behind a blank faceplate, such as power supplies, with room in their cages for their cables.
     pub blanks: Vec<Blank>,
     /// Devices' own settings, over the project's.
     pub overrides: Vec<Override>,
@@ -91,14 +91,29 @@ pub struct Hole {
     pub diameter: f64,
 }
 
-/// A device behind a blank faceplate, set back past the collar and its band by `room`, where its front cables bend
-/// out through the cage's openings, and its spare cable goes. Pillars on the faceplate's back hold it there.
+/// A device behind a blank faceplate, such as a power supply, with room in its cage for its cables: their plugs,
+/// their bends and what's spare of them. They leave through the cage's openings and its open back.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct Blank {
     /// The device's model, by id.
     pub model: String,
-    pub room: f64,
+    /// In front of the device, which then sits that far past the collar and its band, pushed in over ridges in the
+    /// cage's walls, and no less far than those are long; with none, against the faceplate itself.
+    pub front: f64,
+    /// Behind the device, which then stands on shoulders in the cage's walls; with none, on the struts in its back.
+    pub back: f64,
+    /// Beside the device, left and right as the rack shows from its front: the cage is that much wider there, and
+    /// lower than the device, which so stays where it is.
+    pub left: f64,
+    pub right: f64,
+}
+
+impl Blank {
+    /// Its room in front, behind, left and right.
+    pub fn room(&self) -> [f64; 4] {
+        [self.front, self.back, self.left, self.right]
+    }
 }
 
 /// A device's own settings, for those that suit one device and not the next: each it has is used

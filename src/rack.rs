@@ -13,7 +13,7 @@ use crate::Device;
 use crate::csg::Solid;
 use crate::mount::{DeviceFit, EPS, Module, ROUND};
 use crate::poly;
-use crate::project::{Align, Panel, Project, RackWidth, Row, Side, U};
+use crate::project::{Align, Blank, Panel, Project, RackWidth, Row, Side, U};
 
 /// Between neighboring rows' panels, half at each edge, so stacked rows don't bind.
 const PANEL_GAP: f64 = 0.8;
@@ -212,7 +212,8 @@ pub enum Front {
     Flush,
     /// The nest, set back behind a lip because the device is box-shaped at the front.
     Lip,
-    /// Pillars on the back of a blank faceplate (see [`crate::project::Blank`]).
+    /// The back of a blank faceplate, or ridges in its cage where there's room for cables in front (see
+    /// [`crate::project::Blank`]).
     Blank,
 }
 
@@ -298,7 +299,7 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
     let (half, hole_x, rails) = (panel.width / 2.0, panel.hole_spacing / 2.0, panel.rail_opening);
     let (mut parts, mut warnings, mut rows) = (Vec::new(), Vec::new(), Vec::new());
     let mut top = 0.0;
-    let room = |id: &String| p.blanks.iter().find(|b| &b.model == id).map(|b| b.room);
+    let room = |id: &String| p.blanks.iter().find(|b| &b.model == id).map(Blank::room);
     for (r, row) in p.rows.iter().enumerate() {
         let mut warn = |device, issue| warnings.push(Warning { row: r, device, issue });
         let report = |device: &Device, size: DVec3, retention, front, latch, shift: DVec3| DeviceReport {
@@ -373,11 +374,11 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         // Where devices may go: up to 2 mm short of the ear's slots on an ear's side, to the panel's
         // edge otherwise, and with everything behind the panel between the rails, a clipped-on ear's
         // rib and clip included.
-        let reach = |side: Side| {
+        let limit = |side: Side| {
             let panel = if ear(side) { hole_x - EAR_HOLE / 2.0 - EAR_SLOT / 2.0 - 2.0 } else { half };
             panel.min(rails / 2.0 - inset(side, p.build.wall))
         };
-        let (lo, hi) = (-reach(row.left), reach(row.right));
+        let (lo, hi) = (-limit(row.left), limit(row.right));
         // Each device's room left and right of its collar. An ear that's part of the piece needs none: the collar may
         // come right up to the rail.
         let joint = joint_room(p.build.wall);
@@ -387,7 +388,11 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             (0..n).map(|k| (left(k), if rib_r(k, n) { joint } else { end(row.right, k + 1 == n) })).collect()
         };
         let width = |fitted: &[(usize, &Device, Rc<DeviceFit>)]| -> f64 {
-            fitted.iter().zip(rooms(fitted.len())).map(|((_, _, f), (l, r))| l + 2.0 * f.half_width() + r).sum()
+            fitted
+                .iter()
+                .zip(rooms(fitted.len()))
+                .map(|((_, _, f), (l, r))| l + f.reach().iter().sum::<f64>() + r)
+                .sum()
         };
         // Devices go in in order, as long as they fit. A device's width counts the room beside its collar, not just
         // its cage.
@@ -421,8 +426,9 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             if let Some(issue) = m.issue.clone() {
                 warn(Some(*i), issue);
             }
-            modules.push((*i, x0 + l + f.half_width(), m));
-            edges.push(x0 + l + 2.0 * f.half_width() + r);
+            let [left, right] = f.reach();
+            modules.push((*i, x0 + l + left, m));
+            edges.push(x0 + l + left + right + r);
         }
 
         let (first, last) = (edges[0], *edges.last().unwrap());

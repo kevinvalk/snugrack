@@ -34,7 +34,7 @@ pub struct Device {
     fitted: RefCell<Option<Fitted>>,
 }
 
-type Fitted = ((Fit, Build, Option<f64>), Option<Rc<DeviceFit>>);
+type Fitted = ((Fit, Build, Option<[f64; 4]>), Option<Rc<DeviceFit>>);
 
 impl Device {
     /// `positions`: flat triangle list in meters, glTF's unit.
@@ -50,8 +50,8 @@ impl Device {
     }
 
     /// None for a device with nothing to fit, as a model scaled to nothing has. Behind a blank faceplate, with `room`
-    /// for its cables (see [`project::Blank`]).
-    fn fit(&self, p: &Project, room: Option<f64>) -> Option<Rc<DeviceFit>> {
+    /// for its cables in front, behind, left and right (see [`project::Blank`]).
+    fn fit(&self, p: &Project, room: Option<[f64; 4]>) -> Option<Rc<DeviceFit>> {
         // Whether edges are rounded and plates split is nothing to a fit.
         let settings = (p.fit, Build { round: true, split: true, ..p.build }, room);
         let mut last = self.fitted.borrow_mut();

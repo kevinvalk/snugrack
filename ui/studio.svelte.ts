@@ -10,7 +10,7 @@ import type { Object3D } from 'three';
 import { engine } from './engine/engine.ts';
 import type { Design, Issue, PartMesh } from './engine/engine.ts';
 import { boxScene, download, loadModel, slug, stl } from './files.ts';
-import type { Direction, Hole, Orientation, Override, PartKind, Project, Row } from './wasm/snugrack.js';
+import type { Blank, Direction, Hole, Orientation, Override, PartKind, Project, Row } from './wasm/snugrack.js';
 
 export type Size = [number, number, number];
 
@@ -90,6 +90,8 @@ class Studio {
       rows: p.rows.map((row) => ({ ...project.rows[0], ...given(row) })),
       fit: known(project.fit, p.fit),
       build: known(project.build, p.build),
+      // A blank faceplate's room was in front only, as `room`.
+      blanks: (p.blanks ?? []).map(({ room = 0, ...b }: Partial<Blank> & { model: string; room?: number }) => ({ front: room, back: 0, left: 0, right: 0, ...b })),
     });
     const doc: Doc = saved ? { ...saved, project: filled(saved.project) } : { name: 'My rack', project, models: {} };
     // A model that fails to load shouldn't keep the rest from opening; the core reports it missing.
@@ -189,10 +191,14 @@ class Studio {
     this.place(id, into);
   }
 
-  /** A plain box, for a device without a 3D model, put as `place` does: its size is set in the Inspector. */
-  addBox(into: number | null) {
+  /**
+   * A plain box, for a device without a 3D model, put as `place` does: its size is set in the Inspector. As a power
+   * `supply`, one lying across behind a blank faceplate, with room for the cables at its ends.
+   */
+  addBox(into: number | null, supply = false) {
     const id = crypto.randomUUID();
-    const model: Model = { name: 'Box', front: 'posZ', up: 'posY', scale: 1, box: [200, 30, 120] };
+    const model: Model = { name: supply ? 'Power supply' : 'Box', front: 'posZ', up: 'posY', scale: 1, box: supply ? [150, 30, 60] : [200, 30, 120] };
+    if (supply) this.doc!.project.blanks.push({ model: id, front: 0, back: 0, left: 40, right: 40 });
     // What the core doesn't get to know, the design reports missing.
     void this.register(id, model).catch(() => {});
     this.doc!.models[id] = model;
@@ -250,11 +256,15 @@ class Studio {
     this.selection = { ...at, hole: this.holes(at).length - 1 };
   }
 
-  /** Put a device behind a blank faceplate, with room in front of it for its cables, or back in a nest. */
+  /**
+   * Put a device behind a blank faceplate, with room in front of it for its cables to start with, or back in a nest,
+   * which forgets its room, so asks first. Returns whether it's behind one then.
+   */
   setBlank(id: string, blank: boolean) {
     const blanks = this.doc!.project.blanks;
-    if (blank) blanks.push({ model: id, room: 30 });
-    else blanks.splice(blanks.findIndex((b) => b.model === id), 1);
+    if (blank) blanks.push({ model: id, front: 30, back: 0, left: 0, right: 0 });
+    else if (confirm('Give this device an open faceplate again? Its room for cables is forgotten.')) blanks.splice(blanks.findIndex((b) => b.model === id), 1);
+    return blanks.some((b) => b.model === id);
   }
 
   /**

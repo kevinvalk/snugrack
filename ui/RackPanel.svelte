@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Box, Circle, HardDrive, LibraryBig, Plus, Rows3, Server, Trash2, TriangleAlert, Upload } from '@lucide/svelte';
+  import { Box, Circle, HardDrive, LibraryBig, Plug, Plus, Rows3, Server, Trash2, TriangleAlert, Upload } from '@lucide/svelte';
   import Library from './Library.svelte';
   import { MODEL_FILES } from './files.ts';
   import { describe, rowNumber, studio, type Place, type Selection } from './studio.svelte.ts';
@@ -188,6 +188,9 @@
     </label>
     <button class="btn btn-quiet" commandfor="library" command="show-modal" data-row={r}><LibraryBig size={16} /> From library…</button>
     <button class="btn btn-quiet" popovertarget={menu} popovertargetaction="hide" title="A plain box, for a device without a 3D model: set its size on the right" onclick={() => studio.addBox(r)}><Box size={16} /> New box</button>
+    {#if r !== null}
+      <button class="btn btn-quiet" popovertarget={menu} popovertargetaction="hide" title="A power supply, lying behind a blank faceplate with room for its cables: set its size and the room on the right" onclick={() => studio.addBox(r, true)}><Plug size={16} /> New power supply</button>
+    {/if}
   </div>
 {/snippet}
 
