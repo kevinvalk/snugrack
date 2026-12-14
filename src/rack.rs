@@ -61,7 +61,7 @@ const TONGUE_GAP: f64 = 0.2;
 const MARGIN: f64 = 8.0;
 /// How far from the rack, and from each other, devices left out of their row show.
 const ASIDE: f64 = 20.0;
-/// How much taller than its units a device with its own ears may be: models have feet, and makers round.
+/// How much taller than its units a device standing on its own may be: models have feet, and makers round.
 const UNIT_SLACK: f64 = 1.0;
 /// The webs that bridge from a collar to what's beside it: how thick, how high off the plate, and how far their
 /// middles are in from the row's top and bottom.
@@ -150,7 +150,7 @@ pub enum Issue {
         row: f64,
     },
     /// The device, with the room around its collar, is wider than what's left of its row between the ears and the
-    /// rails, or with its own ears, wider than the panel, so it's left out.
+    /// rails, or standing on its own, wider than the rail opening, so it's left out.
     TooWide {
         width: f64,
         room: f64,
@@ -177,11 +177,11 @@ pub struct RowReport {
     /// rack, at its row, its front at the panel's, so that it can be set right.
     pub aside: Vec<Option<[f64; 16]>>,
     /// The width its devices take, room for collars and joints included, and the width it has
-    /// between the ears or the rails; with a device with its own ears, its width and the panel's.
+    /// between the ears or the rails; with a device standing on its own, its width and the rail opening.
     pub width: f64,
     pub room: f64,
     /// What's left of the room, from left to right: before the first device, between each two, and
-    /// after the last. Empty for an empty row, and one with a device with its own ears.
+    /// after the last. Empty for an empty row, and one with a device standing on its own.
     pub gaps: Vec<f64>,
     /// The units it takes.
     pub units: u32,
@@ -271,31 +271,25 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
     if p.rack != RackWidth::Fit {
         return layout(p.rack);
     }
-    // Devices with their own ears fit only the racks they're made for: the smallest standard one
-    // that holds the rest too.
-    if p.rows.iter().any(|r| r.racked) {
-        let ten = layout(RackWidth::Inch10);
-        let wide = ten.warnings.iter().any(|w| matches!(w.issue, Issue::TooWide { .. }));
-        return if wide { layout(RackWidth::Inch19) } else { ten };
-    }
-    // What each row needs, laid out in a rack too wide to matter, with its ends' room each side; the
-    // ears' holes and edges sit as on a 19" rack.
-    let inch19 = RackWidth::Inch19.dimensions();
-    let opening = |rail_opening: f64| RackWidth::Custom {
-        panel_width: rail_opening + inch19.width - inch19.rail_opening,
-        hole_spacing: rail_opening + inch19.hole_spacing - inch19.rail_opening,
-        rail_opening,
-    };
-    let roomy = layout(opening(1e5));
+    // What each row needs, laid out between rails too far apart to matter: a panel its devices and its ends' room
+    // either side, a device standing on its own its width.
+    let roomy = layout(RackWidth::Custom { rail_opening: 1e5 });
     if roomy.rows.iter().all(|r| r.width == 0.0) {
         return layout(RackWidth::Inch10);
     }
-    let need = roomy
-        .rows
-        .iter()
-        .zip(&p.rows)
-        .map(|(r, row)| r.width + inset(row.left, p.build.wall) + inset(row.right, p.build.wall));
-    layout(opening(need.fold(0.0, f64::max) + 0.01))
+    let need = roomy.rows.iter().zip(&p.rows).map(|(r, row)| match row.racked {
+        true => r.width,
+        false => r.width + inset(row.left, p.build.wall) + inset(row.right, p.build.wall),
+    });
+    let need = need.fold(0.0, f64::max) + 0.01;
+    // Rails up to a centimeter narrower than a 19" rack's are a 19" rack: a few millimeters off standard buys nothing
+    // and makes a rack that a millimeter off in the build or the measuring won't take.
+    let inch19 = RackWidth::Inch19.dimensions().rail_opening;
+    layout(if (inch19 - 10.0..=inch19).contains(&need) {
+        RackWidth::Inch19
+    } else {
+        RackWidth::Custom { rail_opening: need }
+    })
 }
 
 /// The design in a rack this wide, from the models by id.
@@ -315,8 +309,8 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             front,
             latch,
         };
-        // A device with its own ears takes as many whole units as it's tall: centered, on its units'
-        // bottom, with its front at the panel's. Nothing is printed for it.
+        // A device standing on its own takes as many whole units as it's tall: centered, on its units' bottom, with
+        // its front at the panel's. Nothing is printed for it.
         if row.racked {
             let device = row.devices.first().map(|id| (id, models.get(id)));
             let size = device.and_then(|(_, d)| d).map_or(DVec3::ZERO, |d| d.profile.size);
@@ -325,14 +319,14 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             let mut devices = vec![None; row.devices.len()];
             match device {
                 Some((id, None)) => warn(Some(0), Issue::MissingModel { id: id.clone() }),
-                Some(_) if size.x > panel.width => warn(Some(0), Issue::TooWide { width: size.x, room: panel.width }),
+                Some(_) if size.x > rails => warn(Some(0), Issue::TooWide { width: size.x, room: rails }),
                 Some((_, Some(d))) => {
                     devices[0] = Some(report(d, size, [0.0; 2], Front::Flush, None, DVec3::new(0.0, top, 0.0)))
                 }
                 None => {}
             }
             let aside = vec![None; row.devices.len()];
-            rows.push(RowReport { devices, aside, width: size.x, room: panel.width, gaps: Vec::new(), units });
+            rows.push(RowReport { devices, aside, width: size.x, room: rails, gaps: Vec::new(), units });
             continue;
         }
         // The row's parts are built in frames of their own, up from the middle of its panel, which is this tall

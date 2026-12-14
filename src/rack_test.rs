@@ -581,14 +581,16 @@ fn a_rack_that_fits_its_devices() {
     assert!((a.panel.rail_opening - need).abs() < 1e-6, "{} for {need}", a.panel.rail_opening);
 }
 
-/// A device with its own ears takes as many whole units as it's tall, give or take UNIT_SLACK, so a switch on
+/// A device standing on its own takes as many whole units as it's tall, give or take UNIT_SLACK, so a switch on
 /// its feet is 1U still: centered, on the bottom of its units, its front at the panel's, and nothing is printed
-/// for it. It needs the panel's width. Fitted, it gets the standard rack it's made for.
+/// for it. Its width goes between the rails, so a fitted rack is as wide as that or its widest panel needs, and a 19"
+/// rack when that's up to a centimeter narrower than one.
 #[test]
 fn a_device_with_its_own_ears_takes_its_units() {
     let mut models = models();
     models.insert("switch".into(), Device::boxed([442.4, 44.9, 285.6]));
     models.insert("2u".into(), Device::boxed([442.4, 88.0, 285.6]));
+    models.insert("small".into(), Device::boxed([325.0, 43.7, 200.0]));
     let row = |id: &str, racked| Row { devices: vec![id.into()], racked, ..Row::default() };
     let mut p = Project {
         rows: vec![row("box", false), row("2u", true), row("switch", true), row("box", false)],
@@ -606,10 +608,17 @@ fn a_device_with_its_own_ears_takes_its_units() {
     assert!(a.parts.iter().all(|p| p.row != 1 && p.row != 2), "{:?}", kinds(&a));
     p.rows = vec![row("switch", true)];
     p.rack = RackWidth::Inch10;
-    let wide = Issue::TooWide { width: 442.4, room: RackWidth::Inch10.dimensions().width };
+    let wide = Issue::TooWide { width: 442.4, room: RackWidth::Inch10.dimensions().rail_opening };
     assert_eq!(generate(&p, &models).warnings, [Warning { row: 0, device: Some(0), issue: wide }]);
     p.rack = RackWidth::Fit;
-    assert_eq!(generate(&p, &models).panel.width, RackWidth::Inch19.dimensions().width);
+    let fitted = |p: &Project| generate(p, &models).panel.rail_opening;
+    assert_eq!(fitted(&p), RackWidth::Inch19.dimensions().rail_opening);
+    p.rows = vec![row("small", true)];
+    assert!((fitted(&p) - 325.01).abs() < 1e-9, "{}", fitted(&p));
+    let four = Row { devices: vec!["box".into(); 4], ..Row::default() };
+    let panel = fitted(&Project { rows: vec![four.clone()], ..p.clone() });
+    p.rows = vec![row("switch", true), four];
+    assert!(panel > 442.41 && fitted(&p) == panel, "{} for {panel}", fitted(&p));
     // With its model gone, it takes a unit.
     p.rows = vec![Row { units: 3, ..row("gone", true) }];
     assert_eq!(generate(&p, &models).rows[0].units, 1);

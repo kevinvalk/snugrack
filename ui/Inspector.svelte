@@ -18,9 +18,7 @@
 
   function setRack(kind: RackWidth['kind']) {
     // A custom rack starts from the one we had.
-    const panel = studio.design!.panel;
-    studio.doc!.project.rack =
-      kind === 'custom' ? { kind, panelWidth: panel.width, holeSpacing: panel.holeSpacing, railOpening: panel.railOpening } : { kind };
+    studio.doc!.project.rack = kind === 'custom' ? { kind, railOpening: studio.design!.panel.railOpening } : { kind };
   }
 
   /** A Build or Fit setting's default, where it differs from it, for its field to say so; otherwise undefined. */
@@ -347,18 +345,19 @@
         <h2 class={heading}>Rack</h2>
         <label class={field}>
           Width
-          <select class="input" value={project.rack.kind} disabled={!studio.design} onchange={(e) => setRack(e.currentTarget.value as RackWidth['kind'])}>
-            {#each Object.entries(RACKS) as [value, label] (value)}<option {value}>{label}</option>{/each}
+          <!-- Selected per option: a value on the select, set before its options are there, showed the first. -->
+          <select class="input" disabled={!studio.design} onchange={(e) => setRack(e.currentTarget.value as RackWidth['kind'])}>
+            {#each Object.entries(RACKS) as [value, label] (value)}<option {value} selected={value === project.rack.kind}>{label}</option>{/each}
           </select>
         </label>
         {#if project.rack.kind === 'fit' && studio.design}
-          {@render fact('Panel', studio.design.panel.width.toFixed(1), 'mm', 'As wide as the widest panel needs, with ears like a 19″ rack’s; a standard rack for devices on their own rack ears')}
-          {@render fact('Rail opening', studio.design.panel.railOpening.toFixed(1), 'mm')}
+          {@render fact('Rail opening', studio.design.panel.railOpening.toFixed(1), 'mm', 'As wide as the widest panel, or device on its own, needs')}
         {/if}
         {#if project.rack.kind === 'custom'}
-          {@render num('Panel width', project.rack, 'panelWidth', 0.1)}
-          {@render num('Hole spacing', project.rack, 'holeSpacing', 0.1, { hint: 'Between the left and right hole centers' })}
           {@render num('Rail opening', project.rack, 'railOpening', 0.1, { hint: 'Clear width between the rails' })}
+        {/if}
+        {#if (project.rack.kind === 'fit' || project.rack.kind === 'custom') && studio.design}
+          {@render fact('Panel', studio.design.panel.width.toFixed(1), 'mm', 'With ears and their holes as far past the rails as on a 19″ rack')}
         {/if}
         {@render toggle('Separate pieces', project.build, 'split', 'Print each device’s share of a panel on its own, clipped to its neighbors, for smaller printer beds. Ears join the end pieces or clip on, per panel.')}
         {@render fact('Parts', String(studio.design?.meshes.length ?? 0))}

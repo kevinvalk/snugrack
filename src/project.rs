@@ -34,17 +34,18 @@ pub enum RackWidth {
     /// As wide as the widest row needs, narrower than 10" or wider than 19", with ears like a 19"
     /// rack's either side.
     Fit,
+    /// Rails a measured width apart, with the ears and their holes as far past them as on a 19" rack's: the one
+    /// width that differs between homemade racks, and the easiest to measure.
     Custom {
-        /// Overall panel width including the ears.
-        panel_width: f64,
-        /// Between the left and right mounting hole centers.
-        hole_spacing: f64,
         /// Clear opening between the rails; everything behind the panel must fit.
         rail_opening: f64,
     },
 }
 
-/// A rack's panel width, hole spacing and rail opening, as for [`RackWidth::Custom`].
+/// A 19" rack's panel width, hole spacing and rail opening.
+const INCH19: [f64; 3] = [482.6, 465.1, 450.85];
+
+/// A rack's panel width (the ears included), the spacing of its left and right holes, and its rail opening.
 #[derive(Clone, Copy, Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
@@ -56,9 +57,9 @@ pub struct Panel {
 impl RackWidth {
     pub fn dimensions(self) -> Panel {
         let [width, hole_spacing, rail_opening] = match self {
-            RackWidth::Inch19 | RackWidth::Fit => [482.6, 465.1, 450.85],
+            RackWidth::Inch19 | RackWidth::Fit => INCH19,
             RackWidth::Inch10 => [254.0, 236.525, 222.25],
-            RackWidth::Custom { panel_width, hole_spacing, rail_opening } => [panel_width, hole_spacing, rail_opening],
+            RackWidth::Custom { rail_opening } => INCH19.map(|d| d - INCH19[2] + rail_opening),
         };
         Panel { width, hole_spacing, rail_opening }
     }
@@ -74,8 +75,8 @@ pub struct Row {
     pub align: Align,
     /// Model ids, left to right.
     pub devices: Vec<String>,
-    /// Its one device comes with its own rack ears: it takes as many units as it's tall, and nothing is printed. The
-    /// row's other settings mean nothing then, and stay as they were.
+    /// Its one device stands in the rack on its own, between the rails: it takes as many units as it's tall, and
+    /// nothing is printed. The row's other settings mean nothing then, and stay as they were.
     pub racked: bool,
 }
 
