@@ -63,13 +63,18 @@ export async function create(note: Omit<Note, 'id' | 'status'>, pngs: Buffer[]):
   return stored;
 }
 
-export type Change = { say?: Omit<Turn, 'at'>; text?: string; status?: Note['status'] };
+export type Change = { say?: Omit<Turn, 'at'>; text?: string; spots?: Spot[]; status?: Note['status'] };
 
-/** Add to a note's thread, rewrite what the user said, or open or resolve it. */
-export async function update(id: string, change: Change): Promise<Note> {
+/** Add to a note's thread, rewrite what the user said, pin it to more spots, with a screenshot of each, or open or
+ *  resolve it. */
+export async function update(id: string, change: Change, pngs: Buffer[] = []): Promise<Note> {
   const note = await get(id);
   if (change.say) note.thread.push({ ...change.say, at: new Date().toISOString() });
   if (change.text) note.thread[0].text = change.text;
+  if (change.spots) {
+    await Promise.all(pngs.map((png, n) => writeFile(shot(id, note.spots.length + n), png)));
+    note.spots.push(...change.spots);
+  }
   if (change.status) note.status = change.status;
   await save(note);
   return note;

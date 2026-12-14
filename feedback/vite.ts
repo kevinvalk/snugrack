@@ -42,7 +42,10 @@ export default function feedback(): Plugin {
             return send(res, await store.create(note, pngs.map((png) => Buffer.from(png, 'base64'))));
           }
           const id = path.match(/^\/notes\/(\d+)$/)?.[1];
-          if (id && req.method === 'POST') return send(res, await store.update(id, (await json(req)) as store.Change));
+          if (id && req.method === 'POST') {
+            const { pngs = [], ...change } = (await json(req)) as store.Change & { pngs?: string[] };
+            return send(res, await store.update(id, change, pngs.map((png) => Buffer.from(png, 'base64'))));
+          }
           if (id && req.method === 'DELETE') return send(res, await store.remove(id));
           if (req.method === 'GET' && path === '/models') return send(res, await store.models());
           const model = path.match(/^\/models\/([\w-]+)$/)?.[1];

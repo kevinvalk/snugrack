@@ -129,10 +129,10 @@ pub enum Align {
 pub enum Side {
     /// Extend to the rail with mounting holes, as part of the piece at that end.
     Ear,
-    /// The same, as a piece of its own bolted on: smaller pieces print on smaller beds, and a long
+    /// The same, as a piece of its own clipped on: smaller pieces print on smaller beds, and a long
     /// ear can make way for a device later.
     BoltedEar,
-    /// End at the last device with a joint to bolt a neighboring piece to.
+    /// End at the last device with a joint to clip a neighboring piece to.
     Joiner,
     /// End at the last device.
     Plain,
@@ -171,10 +171,10 @@ pub struct Build {
     /// Air under the device, for vents in its bottom: it rests on ledges along the cage's sides.
     pub air: f64,
     /// How far from vertical, in degrees, what overhangs as a part prints may lean: an opening's top, the tab and the
-    /// tie posts as the cage prints; the two halves of the point the latch's nubs catch with, the screw holes' points
-    /// and the seam's tongue as the faceplate does.
+    /// tie posts as the cage prints; the two halves of the point the latch's nubs catch with and the seam's tongue as
+    /// the faceplate does.
     pub overhang: f64,
-    /// Print each device's share of a row as its own piece, bolted to its neighbors.
+    /// Print each device's share of a row as its own piece, clipped to its neighbors.
     pub split: bool,
     /// Round the edges that run straight up as a part prints, the corners its layers have; without, those stay as
     /// built, sharp: easier to see what made what. Corners the core rounds in its outlines stay round either way.

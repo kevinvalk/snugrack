@@ -67,12 +67,15 @@ const DENSITY = 1.25;
 /** A part stretched by less than this is sound: about the core's resolution, and far more than a curve's loose box
  *  has over its precise one. */
 const SOUND = 0.01;
-/** How much each corner is rounded. */
-const RADIUS = 0.5;
-/** How much of its length an edge must rise, as the part prints, to count as running straight up. */
-const UPRIGHT = 0.99;
-/** Corners are rounded this many at a time, the longest first. Past this many tries that fail without the kernel
- *  saying which corner is at fault, the ones left, the shortest, stay as built: the same ones on any machine. */
+/** How much a corner is rounded: SHARE of the narrower face beside it, so two rounds of a thin wall leave a flat
+ *  between them, without which the kernel fails; up to a millimeter, down to the nearest of these. The kernel rounds
+ *  well one radius at a time, and few radii take few tries. */
+const [SHARE, RADII] = [0.45, [1, 0.75, 0.5, 0.25]];
+/** How much of its length an edge must rise, as the part prints, to count as running up: leaning 15°, as a joint's
+ *  dovetail does, still. */
+const UPRIGHT = Math.cos((15 * Math.PI) / 180);
+/** Corners are rounded this many at a time. Past this many tries that fail without the kernel saying which corner is
+ *  at fault, the ones left, the smallest and shortest, stay as built: the same ones on any machine. */
 const [BATCH, FAILS] = [16, 12];
 /** How far a sketch's lines and arcs may lie from the outline they're fitted to: about the core's resolution, to
  *  which its curves are chords. */
@@ -123,24 +126,32 @@ function build(job: Job): Built | Why {
       [solid] = solids;
     }
     // Turned bed down and centered in the kernel's doubles: the mesh we hand out is float32, and moving it after
-    // that would round vertices onto each other. The back faces -z already; the front turns over about X. Where
-    // the part as built goes, the finished one does too: rounding takes nothing off its ends that matters.
-    const s = job.bed === 'front' ? -1 : 1;
+    // that would round vertices onto each other. Where the part as built goes, the finished one does too: rounding
+    // takes nothing off its ends that matters.
+    const r = TURN[job.bed];
     const box = k.getBoundingBox(solid);
     // Pieces that should meet and don't quite, the kernel joins all the same, by taking whatever lies that near
     // for one, and such a part rounds no more. Its loose box is the precise one and as much again all round.
     const loose = k.getBoundingBox(solid, { precise: false });
     const stretched = (loose.xmax - loose.xmin - (box.xmax - box.xmin)) / 2;
-    const t = [-(box.xmin + box.xmax) / 2, (-s * (box.ymin + box.ymax)) / 2, s > 0 ? -box.zmin : box.zmax];
-    const placed = k.transform(solid, [1, 0, 0, t[0], 0, s, 0, t[1], 0, 0, s, t[2]]);
+    // Each row of the turn picks one axis, maybe reversed, so the turned box is the box's sides rearranged.
+    const [lo, hi] = [[box.xmin, box.ymin, box.zmin], [box.xmax, box.ymax, box.zmax]];
+    const turned = r.map((row) => {
+      const [i, sign] = [row.findIndex((c) => c !== 0), row.find((c) => c !== 0)!];
+      return sign > 0 ? [lo[i], hi[i]] : [-hi[i], -lo[i]];
+    });
+    const t = [-(turned[0][0] + turned[0][1]) / 2, -(turned[1][0] + turned[1][1]) / 2, -turned[2][0]];
+    const placed = k.transform(solid, r.flatMap((row, i) => [...row, t[i]]));
     if ('at' in job) {
       // The point comes off a mesh, whose edges lie a few microns off ours.
       const [edge] = edges(placed, []).sort((p, q) => off(job.at, p) - off(job.at, q));
       return { why: edge && off(job.at, edge) < 0.05 ? (edge.why ?? null) : 'no straight edge of the part as built runs here' };
     }
-    // Undo the translation, then the half turn about X if there was one (it is its own inverse).
-    const placement = [1, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, -t[0], -s * t[1], -s * t[2], 1];
-    const size: Built['size'] = [box.xmax - box.xmin, box.ymax - box.ymin, box.zmax - box.zmin];
+    // Undo the translation, then the turn: its inverse is its transpose, whose columns, as placement lists them, are
+    // its rows.
+    const back = [0, 1, 2].map((j) => -r.reduce((sum, row, i) => sum + row[j] * t[i], 0));
+    const placement = [...r.flatMap((row) => [...row, 0]), ...back, 1];
+    const size = turned.map(([a, b]) => b - a) as Built['size'];
     const sharp = { solid: placed, mesh: welded(k.meshShape(placed, TESSELLATION)) };
     const fine = 'round' in job && job.round ? rounded(sharp, size, job.skip) : sharp;
     return {
@@ -217,7 +228,7 @@ function welded({ positions, indices }: { positions: Float32Array; indices: Uint
     }
     // Three edges are round a triangle that's missing, whatever its size; more could be round anything, unless small.
     const across = [0, 1, 2].map((c) => hole.map((n) => points[3 * n + c])).map((xs) => Math.max(...xs) - Math.min(...xs));
-    if (hole.length > 3 && Math.hypot(...across) > 2 * RADIUS) throw open;
+    if (hole.length > 3 && Math.hypot(...across) > 2 * RADII[0]) throw open;
     hole.forEach((n) => round.delete(n));
     corners.push(...hole.slice(2).flatMap((n, i) => [hole[0], hole[i + 1], n]));
   }
@@ -246,6 +257,12 @@ function evaluate(s: Solid): ShapeHandle[] {
 }
 
 // Prism profiles use cyclic axes: X -> (y, z), Y -> (z, x). Row-major, three by four.
+/** How each face is turned onto the bed, row by row: the back faces -z already; the front turns over about X. */
+const TURN: Record<Part['bed'], number[][]> = {
+  back: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  front: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+};
+
 const AXIS = { x: [0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0], y: [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0] };
 
 function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>): ShapeHandle[] {
@@ -382,7 +399,7 @@ function closed(faces: ShapeHandle[]): ShapeHandle {
   return k.getVolume(solid) < 0 ? k.reverseShape(solid) : solid;
 }
 
-type Corner = Span & { edge: ShapeHandle };
+type Corner = Span & { edge: ShapeHandle; radius: number };
 
 const cross = (a: Vec3, b: Vec3) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
 const dot = (a: Vec3, b: Vec3) => a.x * b.x + a.y * b.y + a.z * b.z;
@@ -397,13 +414,13 @@ function off(p: Vec3, { a, b, length }: Span): number {
 
 /**
  * A solid's straight edges, each a corner to round, or with why it's none. We round the sharp ones that stand out
- * and run straight up, the corners a layer has printed along z, with faces either side that reach past a round:
- * those the kernel rounds every time. One that leans it mostly can't, try after try, and has looped on for good.
- * Nor what's left of the `failed` ones, which a round next to them may have shortened: those whose middle lies on
- * one. What rules an edge out goes on doing so for as long as it runs where it did, and finding it out is most of
- * the work, on a part with a label most of all: `ruled` keeps it from one look at a part to the next.
+ * and run about straight up, the corners a layer has printed along z, with faces either side that reach past a
+ * round: those the kernel rounds every time. One that leans further it mostly can't, try after try, and has looped
+ * on for good. Nor what's left of the `failed` ones, which a round next to them may have shortened: those whose
+ * middle lies on one. What rules an edge out goes on doing so for as long as it runs where it did, and finding it out
+ * is most of the work, on a part with a label most of all: `ruled` keeps it from one look at a part to the next.
  */
-function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, string>()): (Corner & { why?: string })[] {
+function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, string | number>()): (Corner & { why?: string })[] {
   // Each edge with the faces it's between, by its hash, which two edges can share.
   const sides = new Map<number, { edge: ShapeHandle; faces: ShapeHandle[] }[]>();
   for (const f of k.getSubShapes(solid, 'face')) {
@@ -429,11 +446,11 @@ function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, strin
     const [a, m, b] = [at(0), at(0.5), at(1)];
     const d = add(b, a, -1);
     const length = Math.hypot(d.x, d.y, d.z);
-    const why = () => {
-      if (length < 2 * RADIUS) return 'it’s shorter than a round is wide';
+    // Its round, or why it has none.
+    const look = (): string | number => {
+      if (length < 2 * RADII.at(-1)!) return 'it’s shorter than a round is wide';
       if (Math.abs(d.z) < 0.2 * length) return 'it lies flat: a layer has no corner along it';
-      if (Math.abs(d.z) < UPRIGHT * length) return 'it leans: we only round edges that run straight up as the part prints';
-      if (failed.some((gone) => off(m, gone) < 1e-3)) return 'the kernel couldn’t round it';
+      if (Math.abs(d.z) < UPRIGHT * length) return 'it leans too far: we only round edges that run about straight up as the part prints';
       const [f, g] = faces;
       const [n1, n2] = [normal(f, m), normal(g, m)];
       if (dot(n1, n2) > Math.cos(Math.PI / 6)) return 'its faces meet almost flat';
@@ -445,42 +462,47 @@ function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, strin
       };
       const [c1, c2] = [into(f, n1), into(g, n2)];
       if (dot(c1, n2) >= 0) return 'it’s an inside corner: we round the ones that stand out';
-      const wide = [0.1, 0.5, 0.9].every((q) => on(f, add(at(q), c1, 1.2 * RADIUS)) && on(g, add(at(q), c2, 1.2 * RADIUS)));
-      return wide ? undefined : 'a face beside it is narrower than the round';
+      const wide = (r: number) =>
+        length >= 2 * r && [0.1, 0.5, 0.9].every((q) => on(f, add(at(q), c1, r / SHARE)) && on(g, add(at(q), c2, r / SHARE)));
+      return RADII.find(wide) ?? 'a face beside it is too narrow for a round';
     };
+    // Its round is the one it has as built: once the edge next to it on a thin wall is rounded, the wall's end is
+    // narrower.
     const where = [a, b].map(({ x, y, z }) => `${x.toFixed(4)} ${y.toFixed(4)} ${z.toFixed(4)}`).join();
-    const said = ruled.get(where) ?? why();
-    if (said) ruled.set(where, said);
-    out.push({ edge, a, b, length, why: said });
+    const said = ruled.get(where) ?? look();
+    ruled.set(where, said);
+    const gone = typeof said === 'number' && failed.some((f) => off(m, f) < 1e-3);
+    const why = typeof said === 'string' ? said : gone ? 'the kernel couldn’t round it' : undefined;
+    out.push({ edge, a, b, length, radius: typeof said === 'number' ? said : 0, why });
   }
   return out;
 }
 
-/** The corners of a solid to round, the longest first. */
-const corners = (solid: ShapeHandle, failed: Span[], ruled: Map<string, string>): Corner[] =>
+/** The corners of a solid to round, the biggest rounds first and of those the longest. */
+const corners = (solid: ShapeHandle, failed: Span[], ruled: Map<string, string | number>): Corner[] =>
   edges(solid, failed, ruled)
     .filter((e) => !e.why)
-    .sort((p, q) => q.length - p.length);
+    .sort((p, q) => q.radius - p.radius || q.length - p.length);
 
 /**
- * A part, as it prints and `size` big, with its corners rounded, the longest first, a batch at a time: without the
- * ones the kernel names as faulty, or half as many where it names none, down to the one it can't round, which stays
- * as built, as those to `skip` do. A round runs on along whatever its edge runs into smoothly, so there's no telling
- * how much it takes: a little, of a closed part that stays where it was, or it's no round. Whether the solid is sound
- * too is the kernel's to say, which costs about as much as a round and seldom differs: we ask it of the part with
- * all its rounds, and only where it says no, all over again, `careful`, of every round.
+ * A part, as it prints and `size` big, with its corners rounded in that order, a batch of one round at a time:
+ * without the ones the kernel names as faulty, or half as many where it names none, down to the one it can't round,
+ * which stays as built, as those to `skip` do. A round runs on along whatever its edge runs into smoothly, so there's
+ * no telling how much it takes: a little, of a closed part that stays where it was, or it's no round. Whether the
+ * solid is sound too is the kernel's to say, which costs about as much as a round and seldom differs: we ask it of the
+ * part with all its rounds, and only where it says no, all over again, `careful`, of every round.
  */
 function rounded(sharp: { solid: ShapeHandle; mesh: Mesh }, size: Built['size'], skip: Span[], careful = false): { solid: ShapeHandle; mesh: Mesh } {
-  const [failed, ruled] = [[...skip], new Map<string, string>()];
+  const [failed, ruled] = [[...skip], new Map<string, string | number>()];
   let [part, todo, batch] = [sharp, corners(sharp.solid, failed, ruled), BATCH];
   for (let fails = 0; todo.length && fails < FAILS; ) {
-    const some = todo.slice(0, batch);
+    const some = todo.slice(0, batch).filter((c) => c.radius === todo[0].radius);
     let next: typeof part | undefined;
     let faulty: Corner[] = [];
     try {
       // The kernel can loop on a round for good, and only whoever started us can stop that: we say what we're on.
       self.postMessage({ trying: some.map(({ a, b, length }) => ({ a, b, length })) });
-      const solid = k.fillet(part.solid, some.map((e) => e.edge), RADIUS);
+      const solid = k.fillet(part.solid, some.map((e) => e.edge), some[0].radius);
       // Before meshing it: one that went wrong can reach out to no end, and take the mesher with it.
       const box = k.getBoundingBox(solid, { precise: false });
       const within = [box.xmax - box.xmin, box.ymax - box.ymin, box.zmax - box.zmin].every((across, i) => across < size[i] + 1);

@@ -4,7 +4,7 @@
   import type { Align, Front, RackWidth, Side } from './wasm/snugrack.js';
 
   const FRONTS: Record<Front, string> = { flush: 'Flush', lip: 'Behind a lip', blank: 'Behind a blank faceplate' };
-  const SIDES: Record<Side, string> = { ear: 'Rack ear', boltedEar: 'Rack ear, bolted on', joiner: 'Joiner', plain: 'Plain' };
+  const SIDES: Record<Side, string> = { ear: 'Rack ear', boltedEar: 'Rack ear, clipped on', joiner: 'Joiner', plain: 'Plain' };
   // Each pictured by the CSS that places its devices the same way.
   const ALIGNS: Record<Align, [string, string, string]> = {
     left: ['Left', 'Packed against the left end', 'justify-start'],
@@ -360,7 +360,7 @@
           {@render num('Hole spacing', project.rack, 'holeSpacing', 0.1, { hint: 'Between the left and right hole centers' })}
           {@render num('Rail opening', project.rack, 'railOpening', 0.1, { hint: 'Clear width between the rails' })}
         {/if}
-        {@render toggle('Separate pieces', project.build, 'split', 'Print each device’s share of a panel on its own, bolted to its neighbors with M3 screws, for smaller printer beds. Ears join the end pieces or bolt on, per panel.')}
+        {@render toggle('Separate pieces', project.build, 'split', 'Print each device’s share of a panel on its own, clipped to its neighbors, for smaller printer beds. Ears join the end pieces or clip on, per panel.')}
         {@render fact('Parts', String(studio.design?.meshes.length ?? 0))}
         {@render fact('Filament', studio.grams.toFixed(0), 'g')}
       </section>
@@ -372,7 +372,7 @@
         {@render num('Cage back', project.build, 'back', 0.5, { hint: 'How deep the cage’s back is: the struts the device’s back rests on, and the walls round them' })}
         {@render toggle('Open cage walls', project.build, 'vents', 'Big openings: less filament, more air')}
         {@render toggle('Round edges', project.build, 'round', 'Round the edges that run straight up as a part prints by 0.5 mm, as each part is finished. Off, every edge stays as built, sharp: easier to see what made what')}
-        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical anything that overhangs as it prints may lean: the tops of the cage’s openings, its tab and the posts its tongues’ ties land on; the point the latch’s nubs catch with, the screw holes’ points and the seam’s tongue on the faceplate. 45° prints anywhere, most printers manage 60°' })}
+        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical anything that overhangs as it prints may lean: the tops of the cage’s openings, its tab and the posts its tongues’ ties land on; the point the latch’s nubs catch with and the seam’s tongue on the faceplate. 45° prints anywhere, most printers manage 60°' })}
         {@render num('Air under device', project.build, 'air', 0.5, { hint: 'For vents in its bottom: the device rests on ledges along the cage sides; 0 lays it on the floor' })}
       </section>
       <section class={section}>

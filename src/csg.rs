@@ -58,6 +58,11 @@ impl Solid {
         Solid::prism(Axis::X, contours, x0, x1)
     }
 
+    /// Prism along Y with a (z, x) profile.
+    pub fn prism_y(contours: Vec<Contour>, y0: f64, y1: f64) -> Solid {
+        Solid::prism(Axis::Y, contours, y0, y1)
+    }
+
     /// No outlines make nothing: an empty union, which the kernel handles, rather than an empty
     /// cross-section, which it doesn't.
     fn prism(axis: Axis, contours: Vec<Contour>, a: f64, b: f64) -> Solid {

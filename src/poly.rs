@@ -452,6 +452,24 @@ pub fn teardrop(u: f64, v: f64, r: f64, lean: f64) -> Contour {
     c
 }
 
+/// A counterclockwise outline with each edge moved in by `by`, its corners mitered: exact, where [`offset`] rounds
+/// to a grid.
+pub fn inset(c: &[P2], by: f64) -> Contour {
+    let n = c.len();
+    let normal = |a: P2, b: P2| {
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+        [(a[1] - b[1]) / l, (b[0] - a[0]) / l]
+    };
+    (0..n)
+        .map(|i| {
+            let (a, p, b) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
+            let (u, v) = (normal(a, p), normal(p, b));
+            let k = by / (1.0 + u[0] * v[0] + u[1] * v[1]);
+            [p[0] + k * (u[0] + v[0]), p[1] + k * (u[1] + v[1])]
+        })
+        .collect()
+}
+
 /// Each corner rounded by up to `r`, as far as half of each edge beside it allows.
 pub fn fillet(c: &[P2], r: f64) -> Contour {
     let n = c.len();

@@ -2,7 +2,7 @@
   // Feedback for the agent, in development: pin a note to spots on parts or to an element of the
   // interface, or write a free one. Each goes to .feedback/ with what it points at, the code that
   // made it, the app as it was and a screenshot of each spot; the agent's answers come back here.
-  import { MessageSquarePlus, Box, MousePointerClick, X } from '@lucide/svelte';
+  import { MessageSquarePlus, Box, MousePointerClick, Plus, X } from '@lucide/svelte';
   import { get, set } from 'idb-keyval';
   import { domToPng } from 'modern-screenshot';
   import { onMount, tick } from 'svelte';
@@ -15,6 +15,8 @@
   import { sources } from './trace.ts';
 
   type Draft = Omit<Note, 'id' | 'status' | 'thread'>;
+  /** Spots pinned to a note and not saved yet, each with its screenshot as it was pinned. */
+  type Pinned = { spots: Spot[]; pngs: string[] };
 
   type Work = {
     open: boolean;
@@ -23,8 +25,8 @@
      * none.
      */
     draft: { note: Draft; pngs: string[]; text: string } | null;
-    /** Notes being edited, with what they say so far, and replies being written. */
-    editing: Record<string, string>;
+    /** Notes being edited, with what they say so far and the spots added to them, and replies being written. */
+    editing: Record<string, Pinned & { text: string }>;
     replies: Record<string, string>;
     /** Resolved notes stay out of sight, list and pins, unless the user asks for the archive. */
     archive: boolean;
@@ -37,6 +39,8 @@
 
   let notes = $state<Note[]>([]);
   let mode = $state<'' | 'model' | 'ui'>('');
+  /** The note being edited that the next spot goes to, rather than to the one being written or a new one. */
+  let adding = $state<string | null>(null);
   let hovered = $state<DOMRect | null>(null);
   let root: HTMLElement;
   let panel: HTMLElement;
@@ -71,10 +75,13 @@
   load();
   import.meta.hot?.on('feedback:changed', load);
 
-  // Pins on the model, orange while open, green once resolved, red for the one being written.
+  /** The spots of the note being written. */
+  const writing = $derived<Pinned | undefined>(work.draft ? { spots: work.draft.note.spots, pngs: work.draft.pngs } : undefined);
+  // Pins on the model, orange while open, green once resolved, red for the ones not saved yet.
+  const unsaved = $derived([...(work.draft ? [work.draft.note] : []), ...Object.values(work.editing)].map(({ spots }) => ({ spots, status: 'new' as const })));
   $effect(() =>
     viewer?.setMarkers(
-      [...shown, ...(work.draft ? [{ ...work.draft.note, status: 'new' as const }] : [])].flatMap((n) =>
+      [...shown, ...unsaved].flatMap((n) =>
         n.spots.map((spot) => ({ point: spot.point, part: spot.part, color: { open: 0xf5a524, resolved: 0x22c55e, new: 0xef4444 }[n.status] })),
       ),
     ),
@@ -82,7 +89,7 @@
 
   // What a note was last pinned to stays lit while it's being written, so that spot's screenshot shows it.
   $effect(() => {
-    if (mode !== 'model' && !work.draft?.note.spots.length) viewer?.probe();
+    if (mode !== 'model' && !unsaved.some((n) => n.spots.length)) viewer?.probe();
   });
 
   /** The view as it is. */
@@ -101,15 +108,16 @@
     return (await domToPng(document.documentElement, { scale: 1, filter: (node) => node !== root })).split(',')[1];
   }
 
-  /** Take a spot off the note being written, its screenshot with it. */
-  function unpin(i: number) {
-    work.draft!.note.spots.splice(i, 1);
-    work.draft!.pngs.splice(i, 1);
+  /** Take a spot off a note, its screenshot with it. */
+  function unpin(from: Pinned, i: number) {
+    from.spots.splice(i, 1);
+    from.pngs.splice(i, 1);
   }
 
-  /** Start pinning, or stop. */
-  function pin(kind: typeof mode) {
+  /** Start pinning, to the note being edited `to` if given, or stop. */
+  function pin(kind: typeof mode, to: string | null = null) {
     mode = kind;
+    adding = to;
     hovered = null;
   }
 
@@ -121,15 +129,14 @@
     const page = { doc: $state.snapshot(studio.doc)!, selection: studio.selection, view: seen(), status: studio.status };
     work.draft = { note: { ...about, page }, pngs: [], text: '' };
     tick().then(() => text?.focus());
-    await shoot();
+    await shoot(writing!);
   }
 
-  /** A screenshot for the note being written: of its latest spot, pin and all, or of the page. */
-  async function shoot() {
-    const [mine, n] = [work.draft!, Math.max(work.draft!.note.spots.length - 1, 0)];
-    const png = await screenshot();
-    // The user may have cancelled or started another note meanwhile, which takes screenshots of its own.
-    if (work.draft === mine) mine.pngs[n] = png;
+  /** A screenshot for a note: of its latest spot, pin and all, or of the page. Of one cancelled meanwhile, it's lost
+   *  with it. */
+  async function shoot(to: Pinned) {
+    const n = Math.max(to.spots.length - 1, 0);
+    to.pngs[n] = await screenshot();
   }
 
   // While pinning, clicks go to us, not to the app, and one that misses the parts leaves us pinning. One that ended a
@@ -141,13 +148,14 @@
     const hit = mode === 'model' ? viewer?.probe(e) : null;
     const mesh = hit && studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device);
     if (mode === 'model' && !mesh) return;
+    const to = adding;
     pin('');
-    if (mesh) pinModel(hit!, mesh);
+    if (mesh) pinModel(hit!, mesh, to);
     else pinUi(e.target as HTMLElement);
   }
 
-  /** A spot for a new note, or one more for the note being written. */
-  async function pinModel(hit: Probe, mesh: PartMesh) {
+  /** A spot for a new note, or one more for the note being written, or for the one being edited `to`. */
+  async function pinModel(hit: Probe, mesh: PartMesh, to: string | null) {
     // What the pin is on: an edge's middle lies on both faces it's between, a face is only sure to be where it was
     // clicked.
     const f = hit.feature;
@@ -156,13 +164,14 @@
     const made = sources(engine.trees(mesh), [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]);
     const spot: Spot = { ...hit, part: { ...hit.part, name: partName(mesh) }, sources: made, finished: mesh.step !== undefined, view: seen() };
     const why = f.kind === 'edge' ? sharp(mesh, on) : undefined;
-    if (work.draft) {
-      work.draft.note.spots.push(spot);
-      await shoot();
+    const into = to !== null ? work.editing[to] : writing;
+    if (into) {
+      into.spots.push(spot);
+      await shoot(into);
     } else await begin({ spots: [spot] });
     // The answer goes to its spot, if that's still there.
     const said = await why;
-    const mine = work.draft?.note.spots.find((other) => String(other.point) === String(spot.point));
+    const mine = (to !== null ? work.editing[to] : writing)?.spots.find((other) => String(other.point) === String(spot.point));
     if (said && mine) mine.why = said;
   }
 
@@ -241,12 +250,20 @@
     return sent;
   }
 
-  const update = (n: Note, change: Change) => send(() => fetch(`/__feedback/notes/${n.id}`, { method: 'POST', body: JSON.stringify(change) }));
+  const update = (n: Note, change: Change, pngs: string[] = []) =>
+    send(() => fetch(`/__feedback/notes/${n.id}`, { method: 'POST', body: JSON.stringify({ ...change, pngs }) }));
 
   async function edit(n: Note) {
-    work.editing[n.id] = n.thread[0].text;
+    work.editing[n.id] = { text: n.thread[0].text, spots: [], pngs: [] };
     await tick();
     editors[n.id]?.focus();
+  }
+
+  /** Save what the user changed of a note: what they wrote, and the spots they added, once each has its screenshot. */
+  async function amend(n: Note) {
+    const { text, spots, pngs } = work.editing[n.id];
+    if (!text.trim() || pngs.filter(Boolean).length < spots.length) return;
+    if (await update(n, { text: text.trim(), spots, status: 'open' }, pngs)) delete work.editing[n.id];
   }
 
   const remove = (n: Note) => confirm(`Delete note #${n.id} and its screenshot?`) && send(() => fetch(`/__feedback/notes/${n.id}`, { method: 'DELETE' }));
@@ -351,12 +368,12 @@
   >
     <header class="flex items-center gap-1">
       <h2 class="mr-auto font-semibold">Feedback</h2>
-      <button class="btn btn-quiet" aria-pressed={mode === 'model'} disabled={!!work.draft && !work.draft.note.spots.length} title="Click a spot on a part: for a new note, or one more for the note being written" onclick={() => pin(mode === 'model' ? '' : 'model')}><Box size={16} /> Model</button>
+      <button class="btn btn-quiet" aria-pressed={mode === 'model' && !work.draft} disabled={!!work.draft} title="Click a spot on a part for a new note" onclick={() => pin(mode === 'model' ? '' : 'model')}><Box size={16} /> Model</button>
       <button class="btn btn-quiet" aria-pressed={mode === 'ui'} disabled={!!work.draft} title="Click an element of the interface" onclick={() => pin(mode === 'ui' ? '' : 'ui')}><MousePointerClick size={16} /> UI</button>
       <button class="btn btn-quiet" disabled={!!work.draft} title="A note about anything else" onclick={() => begin({ spots: [] })}><MessageSquarePlus size={16} /> Note</button>
     </header>
     {#if mode}
-      <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part' : 'an element'} to pin a note to it. Esc cancels.</p>
+      <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part' : 'an element'} {work.draft || adding ? `to add it to ${adding ? `note #${adding}` : 'this note'}` : 'to pin a note to it'}. Esc cancels.</p>
     {/if}
     {#if work.draft}
       <form class="flex flex-col gap-2 rounded-lg bg-raised p-2" onsubmit={(e) => (e.preventDefault(), send(save))}>
@@ -364,12 +381,15 @@
           <p class="flex items-start gap-1 text-muted">
             <span class="grow">{at(spot)}{#if spot.why}<br />Sharp: {spot.why}{/if}</span>
             {#if work.draft.note.spots.length > 1}
-              <button type="button" class="btn btn-quiet" aria-label="Take this spot off the note" title="Take this spot off the note" onclick={() => unpin(i)}><X size={14} /></button>
+              <button type="button" class="btn btn-quiet" aria-label="Take this spot off the note" title="Take this spot off the note" onclick={() => unpin(writing!, i)}><X size={14} /></button>
             {/if}
           </p>
         {:else}
           <p class="text-muted">{where(work.draft.note)}</p>
         {/each}
+        {#if work.draft.note.spots.length}
+          <button type="button" class="btn btn-quiet self-start" aria-pressed={mode === 'model' && !adding} title="Click one more spot on a part for this note" onclick={() => pin(mode === 'model' && !adding ? '' : 'model')}><Plus size={16} /> Add another spot</button>
+        {/if}
         <textarea class="input h-24 py-1" placeholder="What should change, and why?" bind:this={text} bind:value={work.draft.text}></textarea>
         <footer class="flex justify-end gap-2">
           <button type="button" class="btn" onclick={() => discard(!!work.draft!.text.trim()) && (work.draft = null)}>Cancel</button>
@@ -390,11 +410,21 @@
           </button>
         {/each}
         {#if work.editing[n.id] !== undefined}
-          <form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), work.editing[n.id].trim() && update(n, { text: work.editing[n.id].trim(), status: 'open' }).then((sent) => sent && delete work.editing[n.id]))}>
-            <textarea class="input h-24 py-1" aria-label="Note" bind:this={editors[n.id]} bind:value={work.editing[n.id]}></textarea>
+          {@const edited = work.editing[n.id]}
+          <form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), amend(n))}>
+            {#each edited.spots as spot, i}
+              <p class="flex items-start gap-1 text-muted">
+                <span class="grow">New: {at(spot)}{#if spot.why}<br />Sharp: {spot.why}{/if}</span>
+                <button type="button" class="btn btn-quiet" aria-label="Take this spot off the note" title="Take this spot off the note" onclick={() => unpin(edited, i)}><X size={14} /></button>
+              </p>
+            {/each}
+            {#if n.spots.length}
+              <button type="button" class="btn btn-quiet self-start" aria-pressed={mode === 'model' && adding === n.id} title="Click one more spot on a part for this note" onclick={() => pin(mode === 'model' && adding === n.id ? '' : 'model', n.id)}><Plus size={16} /> Add another spot</button>
+            {/if}
+            <textarea class="input h-24 py-1" aria-label="Note" bind:this={editors[n.id]} bind:value={edited.text}></textarea>
             <footer class="flex justify-end gap-2">
-              <button type="button" class="btn" onclick={() => discard(work.editing[n.id] !== n.thread[0].text) && delete work.editing[n.id]}>Cancel</button>
-              <button class="btn border-accent bg-accent text-white" disabled={sending}>Save</button>
+              <button type="button" class="btn" onclick={() => discard(edited.text !== n.thread[0].text || edited.spots.length > 0) && delete work.editing[n.id]}>Cancel</button>
+              <button class="btn border-accent bg-accent text-white" disabled={sending || edited.pngs.filter(Boolean).length < edited.spots.length}>Save</button>
             </footer>
           </form>
         {:else}

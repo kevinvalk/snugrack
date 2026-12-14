@@ -1,6 +1,7 @@
 use super::*;
 use crate::mesh;
 use crate::project::{Blank, Build, Fit, Hole, Override, Row};
+use std::array::from_fn;
 
 /// A 150 x 30 x 100 box, one 50 tall, and one 100 x 20 x 60 with its upright edges chamfered
 /// 5 mm at 45 degrees, front and back.
@@ -89,142 +90,260 @@ fn rounded_front_sits_flush_and_box_gets_a_lip() {
     assert!(square.front == Front::Lip && (square.retention[0] - (1.5 - nest)).abs() < 0.06, "{square:?}");
 }
 
-#[test]
-fn split_rows_give_a_piece_per_device_and_ear() {
-    use PartKind::*;
-    let a = rack(&[&["box", "box"]], true);
-    let expect = [
-        (Faceplate, Some(0)),
-        (Faceplate, Some(1)),
-        (LeftEar, None),
-        (RightEar, None),
-        (Cage, Some(0)),
-        (Cage, Some(1)),
-    ];
-    assert_eq!(kinds(&a), expect);
-    let whole = [(Faceplate, None), (LeftEar, None), (RightEar, None), (Cage, Some(0)), (Cage, Some(1))];
-    assert_eq!(kinds(&rack(&[&["box", "box"]], false)), whole);
-}
-
 /// The prisms labeled `name`: from, to, their outlines and the outlines' bounds.
 fn prisms(s: &Solid, name: &str) -> Vec<(f64, f64, poly::Contour, (poly::P2, poly::P2))> {
     let each = s.prisms(name).into_iter().flat_map(|(lo, hi, cs)| cs.iter().map(move |c| (lo, hi, c.clone())));
     each.map(|(lo, hi, c)| (lo, hi, c.clone(), poly::bounds(&vec![vec![c]]).unwrap())).collect()
 }
 
-/// The highest point of an outline at `u`, if it reaches there.
-fn top(c: &[poly::P2], u: f64) -> Option<f64> {
-    let edges = c.iter().zip(c.iter().cycle().skip(1));
-    edges
-        .filter_map(|(a, b)| {
-            let s = (u - a[0]) / (b[0] - a[0]);
-            (0.0..=1.0).contains(&s).then(|| a[1] + s * (b[1] - a[1]))
-        })
-        .reduce(f64::max)
-}
-
-/// Nuts sit in device pieces: on their right, and on their left next to a bolted-on ear. Each
-/// side is one block from the joint face on into the collar, with a trap per nut that opens at
-/// the block's back end. Square nuts (DIN 562) and hex nuts (DIN 934) alike land on a screw's
-/// axis there, and M3x8, M3x10 and M3x12 screws all reach through the nut and stop short of
-/// where the cage slides.
+/// Every joint is two ribs, one either side of the seam, meeting at it, DEPTH deep and a wall thick, chamfered into
+/// the plate, each with a keeper beside it, from the panel's bottom to its top, where a stop closes the slots between
+/// them; and a clip left of them, lying on its back, which slides up them to SLIDE short of the stop. Its channel is
+/// SQUEEZE narrower than the ribs, its arms each its slot less SLIDE all round but on the rib's face, down to the
+/// plate, leaning as the keepers do: the clip can't rock back two millimeters, let alone come off. Its lower end is
+/// closed ARM tall, and the ribs start on it. Home, a catch on each rib sits in a groove in each arm, SLIDE off it but
+/// where it holds, on its upper face, so both pieces are held down on the clip's end; both meet their faces in
+/// nothing but rounds. The ribs' lower ends are narrower than the channel, so the clip slides on. All of it leans in
+/// DRAFT at the panel's top and bottom, from the plate's back on.
 #[test]
-fn nuts_sit_in_traps_in_blocks_that_run_into_the_collar() {
-    // Thickness and outline across the trap, flats against its walls: a hex nut stands on a corner.
-    let (f, c) = (5.5 / 2.0, 6.35 / 2.0);
-    let nuts = [
-        (1.8, vec![[-f, -f], [f, -f], [f, f], [-f, f]]),
-        (2.4, vec![[0.0, -c], [f, -c / 2.0], [f, c / 2.0], [0.0, c], [-f, c / 2.0], [-f, -c / 2.0]]),
-    ];
-    let a = rack(&[&["box", "box"]], true);
-    let plates: Vec<&Part> = a.parts.iter().filter(|p| p.kind != PartKind::Cage).collect();
-    let found: Vec<(PartKind, usize)> = plates.iter().map(|p| (p.kind, p.solid.find("joint block").len())).collect();
+fn joints_are_two_ribs_and_a_clip_that_squeezes_them() {
     use PartKind::*;
-    assert_eq!(found, [(Faceplate, 2), (Faceplate, 1), (LeftEar, 0), (RightEar, 0)]);
-    let t = Project::default().build.plate;
-    for part in plates {
-        // The cuts that hollow the collars reach past both their ends.
-        let hollows = prisms(&part.solid, "collar").into_iter().filter(|(_, z1, ..)| *z1 > -t);
-        let insides: Vec<f64> = hollows.flat_map(|(.., (lo, hi))| [lo[0], hi[0]]).collect();
-        let (traps, holes) = (prisms(&part.solid, "nut traps"), prisms(&part.solid, "screw holes"));
-        for (.., (lo, hi)) in prisms(&part.solid, "joint block") {
-            // The block runs from the joint face to the collar's inside, with nothing between.
-            let (inside, face) = if insides.contains(&lo[0]) { (lo[0], hi[0]) } else { (hi[0], lo[0]) };
-            assert!(insides.contains(&inside), "the block stops short of the collar");
-            // To the thousandth of a millimeter a piece's contents are placed to.
-            assert!(((face - inside).abs() - BLOCK).abs() < 1e-3, "{} mm thick", (face - inside).abs());
-            let within = |(x0, x1, ..): &&(f64, f64, _, _)| x0.max(lo[0]) < x1.min(hi[0]);
-            let (traps, holes): (Vec<_>, Vec<_>) =
-                (traps.iter().filter(within).collect(), holes.iter().filter(within).collect());
-            assert_eq!((traps.len(), holes.len()), (3, 3));
-            for &&(x0, x1, ref trap, (tlo, thi)) in &traps {
-                assert!(tlo[1] < -t - RIB_DEPTH, "a trap stops at z = {}, short of the back end", tlo[1]);
-                let y = (tlo[0] + thi[0]) / 2.0;
-                let screw = holes.iter().find(|(.., (hlo, hhi))| ((hlo[0] + hhi[0]) / 2.0 - y).abs() < 1e-9);
-                let &&(h0, h1, _, (_, hhi)) = screw.unwrap_or_else(|| panic!("no screw through the trap at {y}"));
-                let axis = hhi[1] - BOLT / 2.0;
-                // Pushed down to the trap's floor, either nut ends up on the screw's axis.
-                for (_, nut) in &nuts {
-                    let gaps = (-300..=300).filter_map(|i| {
-                        let u = i as f64 / 100.0;
-                        Some(top(trap, y + u)? - top(nut, u)?)
-                    });
-                    let center = gaps.fold(f64::INFINITY, f64::min);
-                    assert!((center - axis).abs() < 0.01, "a nut lands {} mm off the axis", center - axis);
-                }
-                // The wall toward the joint face takes the clamp; either nut fits behind it.
-                let (near, far) = ((x0 - face).abs().min((x1 - face).abs()), (x0 - face).abs().max((x1 - face).abs()));
-                assert!(near > 1.2 - 1e-6 && far - near > 2.4, "a trap {near} to {far} mm from the joint face");
-                // Past the head side's rib, each screw's tip reaches through either nut, and its
-                // hole runs on past it, but stops short of where the cage slides.
-                let end = if inside < face { h0 } else { h1 };
-                let (depth, wall) = ((end - face).abs(), (inside - end).abs());
-                assert!(wall > 0.8 - 1e-3, "a hole {wall} mm from the cage");
-                for screw in [8.0, 10.0, 12.0] {
-                    let tip = screw - RIB;
-                    for (thick, _) in &nuts {
-                        assert!(tip >= near + thick, "an M3x{screw} stops short of a nut's far face");
-                    }
-                    assert!(tip < depth, "an M3x{screw} in a hole {depth} mm deep");
-                }
+    let a = rack(&[&["box", "box"]], true);
+    let b = Project::default().build;
+    let expect = [
+        (Faceplate, Some(0)),
+        (Clip, Some(1)),
+        (Faceplate, Some(1)),
+        (Clip, None),
+        (LeftEar, None),
+        (Clip, Some(0)),
+        (RightEar, None),
+        (Cage, Some(0)),
+        (Cage, Some(1)),
+    ];
+    assert_eq!(kinds(&a), expect);
+    let whole = [
+        (Faceplate, None),
+        (Clip, None),
+        (LeftEar, None),
+        (Clip, Some(0)),
+        (RightEar, None),
+        (Cage, Some(0)),
+        (Cage, Some(1)),
+    ];
+    assert_eq!(kinds(&rack(&[&["box", "box"]], false)), whole);
+    // What a joint is made of, in the rack's frame, about a seam: each outline of the prisms labeled `name` that has x
+    // as its coordinate `x` (0 or 1), with where it runs from and to, sorted left to right.
+    let found = |name: &str, x: usize, seam: f64| -> Vec<(f64, f64, poly::Contour)> {
+        let each = a.parts.iter().filter(|p| p.kind != Clip);
+        let moved = each.flat_map(|p| {
+            let moved = move |c: &poly::Contour| {
+                c.iter().map(|&q| from_fn(|i| q[i] + if i == x { p.origin[0] } else { 0.0 })).collect()
+            };
+            let prisms = p.solid.prisms(name).into_iter();
+            prisms.flat_map(move |(lo, hi, cs)| cs.iter().map(move |c| (lo, hi, moved(c))))
+        });
+        let middle = |c: &poly::Contour| c.iter().map(|q| q[x]).sum::<f64>() / c.len() as f64;
+        let mut near: Vec<_> = moved.filter(|(.., c)| (middle(c) - seam).abs() < 12.0).collect();
+        near.sort_by(|a, b| middle(&a.2).total_cmp(&middle(&b.2)));
+        near
+    };
+    // Where an outline crosses a height z, sideways.
+    let at = |c: &poly::Contour, z: f64| -> Vec<f64> {
+        let mut xs: Vec<f64> = poly::crossings(std::slice::from_ref(c), 1, z).into_iter().map(|(x, _)| x).collect();
+        xs.sort_by(f64::total_cmp);
+        xs
+    };
+    let back = -b.plate - DEPTH;
+    let root = -b.plate - ROOT;
+    let nub_end = -b.plate - DEPTH / 2.0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let [(.., (plo, phi))] = prisms(&a.parts[0].solid, "panel")[..] else { panic!("one panel") };
+    for clip in a.parts.iter().filter(|p| p.kind == Clip) {
+        assert_eq!(clip.bed, Face::Back);
+        let seam = clip.origin[0];
+        let [(y0, y1, left), (_, _, right)] = &found("joint rib", 1, seam)[..] else { panic!("two ribs at {seam}") };
+        assert!(
+            *y0 == plo[1] + ARM && *y1 == phi[1],
+            "ribs from {y0} to {y1}, the panel from {} to {}",
+            plo[1],
+            phi[1]
+        );
+        let y0 = &plo[1];
+        // Each rib's thickness from the seam, at a height.
+        let thick = |z: f64| [left, right].map(|c| at(c, z)).map(|xs| xs[xs.len() - 1] - xs[0]);
+        for z in [back + 0.01, root - 0.01] {
+            assert!(thick(z).iter().all(|&w| near(w, b.wall)), "ribs {:?} thick at {z}", thick(z));
+            assert!(near(at(left, z)[1], seam) && near(at(right, z)[0], seam), "the ribs don't meet at the seam");
+        }
+        assert!(near(left.iter().map(|q| q[0]).fold(0.0, f64::min), back), "ribs to {back}");
+        assert!(thick(-b.plate + 0.01)[0] > b.wall + ROOT - 0.05, "no chamfer at the rib's root");
+        // The stop closes the slots at the top, as tall as STOP, over both keepers.
+        let keepers = found("joint keeper", 1, seam);
+        let [(k0, k1, kl), (.., kr)] = &keepers[..] else { panic!("{} keepers", keepers.len()) };
+        assert!(k0 == y0 && k1 == y1, "keepers from {k0} to {k1}");
+        let stops = found("joint stop", 0, seam);
+        let (lo, hi) = poly::bounds(&stops.iter().map(|(.., c)| vec![c.clone()]).collect()).unwrap();
+        let far = |c: &poly::Contour| c.iter().map(|q| (q[1] - seam).abs()).fold(0.0, f64::max);
+        assert!(lo[1] == y1 - STOP && hi[1] == *y1, "a stop from {} to {}", lo[1], hi[1]);
+        assert!(
+            seam - lo[0] >= far(kl) - b.wall / 2.0 && hi[0] - seam >= far(kr) - b.wall / 2.0,
+            "a stop short of the keepers"
+        );
+        // Its profile is (z, x), about the seam: arms either side of its channel, and its back behind the ribs'.
+        let [(c0, c1, ref u, (lo, hi))] = prisms(&clip.solid, "clip")[..] else { panic!("one clip") };
+        assert!(c0 == *y0 && c1 == y1 - STOP - SLIDE, "a clip from {c0} to {c1}, the panel from {y0} to {y1}");
+        // Its closed end reaches across both ribs, from behind their backs to as near the plate as the arms, up to
+        // where the ribs start.
+        let [(e0, e1, _, (elo, ehi))] = prisms(&clip.solid, "clip end")[..] else { panic!("one closed end") };
+        assert!(e0 == *y0 && e1 == y0 + ARM, "an end from {e0} to {e1}");
+        assert!(
+            elo[0] < back
+                && near(ehi[0], -b.plate - SLIDE)
+                && near(ehi[0], hi[0])
+                && -elo[1] > b.wall
+                && ehi[1] > b.wall,
+            "an end {elo:?} to {ehi:?}"
+        );
+        // The joint's ends lean in DRAFT from the plate's front at the panel's top and bottom, the clip's as the ribs'.
+        for solid in [&clip.solid, &a.parts.iter().find(|p| p.kind == Faceplate).unwrap().solid] {
+            let ends = solid.prisms("joint draft");
+            assert!(!ends.is_empty(), "no draft");
+            for (.., ends) in ends {
+                let [low, high] = ends else { panic!("{} draft ends", ends.len()) };
+                let lean = |c: &poly::Contour, y: f64, z: f64| c.iter().any(|q| near(q[0], y) && near(q[1], z));
+                let far = low.iter().map(|q| q[1]).fold(0.0, f64::min);
+                let (y0, y1) = (*y0, *y1);
+                assert!(
+                    far < lo[0] && lean(low, y0 - DRAFT, 1.0) && lean(high, y1 + DRAFT, 1.0),
+                    "a draft from elsewhere"
+                );
+                assert!(lean(low, y0 - DRAFT * far, far), "a draft leaning otherwise");
+                assert!(lean(high, y1 + DRAFT * far, far), "a draft leaning otherwise");
             }
+        }
+        assert!(near(lo[0], back - PLAY - ARM), "its back ends at {}", lo[0]);
+        // How far from the seam the keepers' faces are, at a height; and how far an arm is off its keeper, pushed out by
+        // the ribs.
+        let face = |z: f64| (seam - at(kl, z)[1]).min(at(kr, z)[0] - seam);
+        let gap = |z: f64| face(z) - (-at(u, z)[0] + SQUEEZE / 2.0);
+        for z in [back + 0.5, root - 0.5] {
+            let [outer, inner, ..] = at(u, z)[..] else { panic!("{:?} at {z}", at(u, z)) };
+            assert!(near(-2.0 * inner, 2.0 * b.wall - SQUEEZE), "a channel {} wide", -2.0 * inner);
+            // SLIDE off the leaning keeper, square to it, is a little more across.
+            let across = SLIDE * (SLANT / DEPTH).hypot(1.0);
+            let arm = ARM + SLANT * (z - back) / (-b.plate - back) - (across - SLIDE);
+            assert!(
+                near(inner - outer, arm) && near(gap(z), across),
+                "an arm {} thick, {} off at {z}",
+                inner - outer,
+                gap(z)
+            );
+        }
+        // Each arm follows its slot down to the plate, SLIDE off it, the keeper and the rib's chamfer, and lies on the
+        // rib's face; its channel's floor is PLAY behind the ribs' backs.
+        assert!((hi[0] + b.plate + SLIDE).abs() < 0.01, "arms end at {}", hi[0]);
+        let floor =
+            poly::crossings(std::slice::from_ref(u), 0, 0.0).into_iter().map(|(z, _)| z).fold(f64::MIN, f64::max);
+        assert!(near(floor, back - PLAY), "a channel's floor at {floor}");
+        use i_overlay::i_shape::float::area::Area;
+        let area = |s: poly::Shapes| s.concat().iter().map(|c| c.area().abs()).sum::<f64>();
+        for (side, rib, keeper) in [(-1.0, left, kl), (1.0, right, kr)] {
+            let shape = |c: &poly::Contour| vec![vec![c.clone()]];
+            let arm: poly::Contour =
+                u.iter().filter(|q| side * q[1] > 0.0).map(|&[z, x]| [z, x + seam + side * SQUEEZE / 2.0]).collect();
+            let beyond = poly::rect(
+                -100.0,
+                (seam + side * b.wall).min(seam + side * 100.0),
+                0.0,
+                (seam + side * b.wall).max(seam + side * 100.0),
+            );
+            let chamfer = poly::intersection(&shape(rib), &beyond);
+            for (what, near_by) in [
+                ("keeper", poly::offset(&shape(keeper), SLIDE - 0.01)),
+                ("chamfer", poly::offset(&chamfer, SLIDE - 0.01)),
+            ] {
+                let into = area(poly::intersection(&shape(&poly::counterclockwise(arm.clone())), &near_by));
+                assert!(into < 1e-4, "an arm {into} mm² into its {what}'s SLIDE");
+            }
+            // The slot: between the rib's face and the keeper's far side, from the ribs' back to the plate.
+            let (x0, x1) = (seam + side * b.wall, seam + side * far(keeper));
+            let around = poly::rect(back, x0.min(x1), -b.plate, x0.max(x1));
+            let slot = poly::difference(&poly::difference(&around, &shape(rib)), &shape(keeper));
+            let left_over = area(poly::difference(
+                &slot,
+                &poly::offset(&shape(&poly::counterclockwise(arm.clone())), SLIDE + 0.02),
+            ));
+            assert!(left_over < 0.01, "{left_over} mm² of the slot not filled");
+        }
+        // Rocked back two millimeters, an arm would be in its keeper where that ends.
+        assert!(-at(u, back + 2.01)[0] + SQUEEZE / 2.0 > face(back + 0.01), "the clip rocks back");
+        // Home, each catch sits in a groove, which opens at the arm's end; both stand out of their faces in nothing
+        // but rounds.
+        let grooves = prisms(&clip.solid, "clip grooves");
+        let nubs = found("joint nub", 0, seam);
+        assert_eq!((grooves.len(), nubs.len()), (2, 2));
+        let nub_y = y1 - STOP - 3.0;
+        // Where the outlines round a nub turn sharply from one segment to the next.
+        let kinks = |s: poly::Shapes| {
+            let turns = s.concat().into_iter().flat_map(|c| {
+                let n = c.len();
+                (0..n).map(move |i| {
+                    let (a, q, b) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
+                    let (u, v) = ([q[0] - a[0], q[1] - a[1]], [b[0] - q[0], b[1] - q[1]]);
+                    (q, (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).to_degrees().abs())
+                })
+            });
+            turns.filter(|(q, turn)| (q[1] - nub_y).abs() < 2.0 && *turn > 45.0).map(|(q, _)| q).collect::<Vec<_>>()
+        };
+        for ((g0, g1, groove, _), (n0, n1, nub)) in grooves.iter().zip(&nubs) {
+            let out = (nub.iter().map(|q| q[0]).sum::<f64>() / nub.len() as f64 - seam).signum();
+            let home: poly::Contour = groove.iter().map(|q| [q[0] + seam + out * SQUEEZE / 2.0, q[1]]).collect();
+            // The faces the nub and the groove stand on, each where its part has it: pieces are placed to 1/1024 mm.
+            let face = if out < 0.0 { at(left, back + 0.01)[0] } else { *at(right, back + 0.01).last().unwrap() };
+            let arm_face = seam + out * b.wall;
+            // How far each point of the catch that stands out of its rib is from the arm about it: in the groove,
+            // nowhere in the arm, and below its tip, where the clip comes from, well off it; on its upper face, which
+            // holds the clip, it lies on the arm.
+            let home = vec![vec![home]];
+            let tip = nub.iter().copied().max_by(|p, q| (out * p[0]).total_cmp(&(out * q[0]))).unwrap();
+            let high = out * (tip[0] - face);
+            assert!((tip[1] - nub_y).abs() < 0.2 && high > NUB / 2.0 && high < NUB + 1e-9, "a catch {high} high");
+            let mut holds = false;
+            for &q in nub.iter().filter(|q| out * (q[0] - face) > 0.01) {
+                let off = poly::distance(&home, q);
+                assert!(poly::inside(&home[0], q) || off < 1e-6, "a catch {off} into the arm at {q:?}");
+                assert!(q[1] >= tip[1] || off > SLIDE / 2.0, "a catch only {off} off at {q:?}");
+                holds |= q[1] > tip[1] && off < 1e-3;
+            }
+            assert!(holds, "a catch that doesn't hold the clip");
+            assert!(
+                *g0 < *n0 && *g1 > -b.plate && near(*n0, nub_end) && *n1 > -b.plate,
+                "a groove from {g0} to {g1}, a nub from {n0} to {n1}"
+            );
+            let beside = |f: f64, d: f64| poly::rect(f.min(f + d), nub_y - 3.0, f.max(f + d), nub_y + 3.0);
+            let rib = poly::union(&vec![vec![nub.clone()]], &beside(face, -out));
+            let arm = poly::difference(&beside(arm_face, out * 2.0), &home);
+            assert_eq!((kinks(rib), kinks(arm)), (vec![], vec![]), "sharp where a nub meets its face");
+        }
+        // At their lower ends the ribs' faces are chamfered narrower than the channel, so it slides on.
+        let leads: Vec<_> = found("joint lead", 0, seam).into_iter().map(|(.., c)| c).collect();
+        let from: Vec<f64> = poly::crossings(&leads, 0, y0 + ARM + 0.01).into_iter().map(|(x, _)| x - seam).collect();
+        for side in [-1.0, 1.0] {
+            let lead = from.iter().any(|x| side * x > 0.0 && side * x < b.wall - SQUEEZE / 2.0 - 0.5);
+            assert!(lead, "no lead on the {side} side: {from:?}");
         }
     }
 }
 
-/// The middle screw goes in through the gusset: a flanged button head (ISO 7380-2, 6.9 mm
-/// across) passes its hole with half a millimeter to spare all round, and the hole is a tunnel
-/// with its point 2 mm under the gusset's top, so it prints as an arch and leaves the gusset
-/// whole above it, and 1 mm clear of the plate below.
-#[test]
-fn the_middle_screw_gets_through_its_gusset() {
-    let a = rack(&[&["box", "box"]], true);
-    let part = a.parts.iter().find(|p| !p.solid.find("middle screw clearance").is_empty()).unwrap();
-    let [(.., (lo, hi))] = prisms(&part.solid, "middle screw clearance")[..] else { panic!("one hole") };
-    let [Solid::Loft { rings }] = part.solid.find("joint rib")[..] else { panic!("one rib") };
-    let mut levels: Vec<f64> = rings.iter().flatten().map(|v| v[2]).collect();
-    levels.sort_by(f64::total_cmp);
-    levels.dedup();
-    let (plate, top) = (-Project::default().build.plate, levels[1]);
-    assert!(hi[0] - lo[0] >= 6.9 + 1.0, "{} mm across", hi[0] - lo[0]);
-    assert!(
-        lo[1] - top >= 2.0 && plate - hi[1] >= 1.0,
-        "a hole from {} to {} mm in a gusset {} mm high",
-        plate - hi[1],
-        plate - lo[1],
-        plate - top
-    );
-}
-
-/// Webs bridge from each collar's sides to what's beside them, either side of the middle screw, their middles
-/// WEB_IN in from the row's top and bottom, or both in by as much as a collar that doesn't reach that far needs to
-/// keep their fillets on its wall: to the rib of a joint whose screws go in there, out of the key's way to the
-/// middle screw; the next collar; or bare plate, as far as a device may go, short of the ear's slots. A side a
-/// joint's block runs into has none, nor one right by the rail.
+/// Webs bridge from each collar's sides to what's beside them, their middles WEB_IN in from the row's top and bottom,
+/// or both in by as much as a collar that doesn't reach that far needs to keep their fillets on its wall: to bare
+/// plate, out of a joint's clip's way or as far as a device may go, short of the ear's slots; or the next collar. A
+/// side with no room for them has none, as beside a joint the row isn't spread out at, or right by the rail.
 #[test]
 fn collars_are_webbed_to_what_is_beside_them() {
     let b = Project::default().build;
-    // Its only sharp corners are buried: in a collar's wall, or at its ends, in the rib or on bare plate.
+    // Its only sharp corners are buried: in a collar's wall, or at its ends, on bare plate.
     let buried = |solid: &Solid, ring: &poly::Contour, (x0, x1): (f64, f64)| {
         let rings = solid.prisms("collar").into_iter().filter(|(_, hi, _)| *hi == -b.plate);
         let collars: Vec<poly::Contour> = rings.flat_map(|(.., c)| c.to_vec()).collect();
@@ -232,12 +351,12 @@ fn collars_are_webbed_to_what_is_beside_them() {
             .into_iter()
             .all(|q| poly::inside(&collars, q) || (q[0] - x0).min(x1 - q[0]) < 1.0)
     };
-    // Beside a rib, on collars whose sides run straight or round, in a row they reach past them in and a taller one.
+    // Beside a joint, on collars whose sides run straight or round, in a row they reach past them in and a taller one.
     let side = poly::rounded_rect(-75.0, 0.0, 75.0, 30.0, 15.0);
     let round = Device::from(mesh::loft(&[(0.0, side.clone()), (-100.0, side)]));
     let models: HashMap<String, Device> = models().into_iter().chain([("round".to_string(), round)]).collect();
     for (id, units) in [("box", 1), ("round", 1), ("box", 2), ("round", 2)] {
-        let row = Row { units, devices: vec![id.into(), id.into()], ..Row::default() };
+        let row = Row { units, devices: vec![id.into(), id.into()], align: Align::Spread, ..Row::default() };
         let a = generate(&Project { rows: vec![row], ..Project::default() }, &models);
         let faceplates: Vec<_> = a.parts.iter().filter(|p| p.kind == PartKind::Faceplate).collect();
         let webs: Vec<_> = faceplates.iter().map(|p| prisms(&p.solid, "collar web")).collect();
@@ -247,13 +366,13 @@ fn collars_are_webbed_to_what_is_beside_them() {
         let rings: Vec<_> = prisms(piece, "collar").into_iter().filter(|(_, hi, ..)| *hi == -b.plate).collect();
         let [(z_collar, _, ref collar, (face, far))] = rings[..] else { panic!("one collar") };
         let middle = (edge[1] + top[1]) / 2.0;
-        // The collar's half towards the rib.
+        // The collar's half towards the joint.
         let half = poly::rect(face[0], -100.0, (face[0] + far[0]) / 2.0, 100.0);
         let (lo, hi) = poly::bounds(&poly::intersection(&vec![vec![collar.clone()]], &half)).unwrap();
         let mut ys = Vec::new();
         for (z0, z1, ring, ([x0, _], [x1, _])) in &webs[1] {
-            // WEB thick, halfway between the rib and the collar.
-            let x = (edge[0] + RIB + face[0]) / 2.0;
+            // WEB thick, halfway between the clip's way and the collar.
+            let x = (edge[0] + joint_room(b.wall) + face[0]) / 2.0;
             let across = poly::intersection(&vec![vec![ring.clone()]], &poly::rect(x - 0.01, -100.0, x + 0.01, 100.0));
             let (lo, hi) = poly::bounds(&across).unwrap();
             assert!((hi[1] - lo[1] - WEB).abs() < 2.0 * poly::RESOLUTION, "{id}: {} thick", hi[1] - lo[1]);
@@ -268,11 +387,14 @@ fn collars_are_webbed_to_what_is_beside_them() {
             let fillets = off(&vec![vec![ring.clone()]]) - off(&strip);
             assert!(fillets > 0.2 * ROUND * ROUND, "{id}: {fillets} mm² of fillets");
             assert!(buried(piece, ring, (*x0, *x1)), "{id}: {:?}", poly::sharp_corners(std::slice::from_ref(ring)));
-            // Into the plate, the collar's wall and the rib, and WEB_HEIGHT off the plate, short of the collar's end.
-            assert!(*z1 > -b.plate && *x1 > face[0] && *x0 < edge[0] + RIB, "one with plate, wall and rib");
+            // Into the plate and the collar's wall, clear of the clip, and WEB_HEIGHT off the plate, short of the
+            // collar's end.
+            assert!(
+                *z1 > -b.plate && *x1 > face[0] && *x0 > edge[0] + joint_room(b.wall) - poly::RESOLUTION,
+                "from {x0}, {} past the clip",
+                *x0 - edge[0]
+            );
             assert!(*z0 == -b.plate - WEB_HEIGHT && *z0 > z_collar, "{z0} deep");
-            // Out of the key's way to the middle screw.
-            assert!(hi[1] + ROUND <= middle - CLEAR / 2.0 || lo[1] - ROUND >= middle + CLEAR / 2.0, "{id}: {ys:?}");
         }
         ys.sort_by(f64::total_cmp);
         let [low, high] = ys[..] else { unreachable!() };
@@ -284,12 +406,6 @@ fn collars_are_webbed_to_what_is_beside_them() {
         assert!(near(high, top[1] - WEB_IN) == reaches, "{id}: {high} from {}", top[1]);
         assert!(reaches || near(high - middle, room), "{id}: {} from the middle, room for {room}", high - middle);
     }
-    // A collar too short for them to clear the key's way to the middle screw has none there.
-    let models = HashMap::from(["a", "b"].map(|id| (id.to_string(), Device::boxed([150.0, 4.0, 100.0]))));
-    let row = Row { units: 2, devices: vec!["a".into(), "b".into()], ..Row::default() };
-    let a = generate(&Project { rows: vec![row], ..Project::default() }, &models);
-    let second = a.parts.iter().find(|p| p.kind == PartKind::Faceplate && p.device == Some(1)).unwrap();
-    assert!(prisms(&second.solid, "collar web").is_empty());
     // One piece with ears: beside each ear, where the row leaves room, and between the collars.
     // A collar that's nearly as tall as the panel, its sides leaning a few steps of the grid, takes them too.
     let models =
@@ -348,29 +464,8 @@ fn the_seams_tongue_leans_as_far_as_it_may() {
     }
 }
 
-/// Where a joint's block runs into the collar, the collar's outline has a shoulder round the block, a little
-/// taller than it, and meets that in fillets: it has no sharp corners.
-#[test]
-fn the_joint_blocks_meet_the_collars_in_fillets() {
-    let a = rack(&[&["box", "box"]], true);
-    let t = Project::default().build.plate;
-    for part in a.parts.iter().filter(|p| p.kind == PartKind::Faceplate) {
-        let rings: Vec<_> = part.solid.prisms("collar").into_iter().filter(|(_, hi, _)| *hi == -t).collect();
-        let [(.., ring)] = rings[..] else { panic!("one collar") };
-        let blocks = part.solid.profiles("joint block");
-        let sharp = poly::sharp_corners(ring);
-        assert!(sharp.is_empty() && !blocks.is_empty(), "{sharp:?}");
-        for block in blocks {
-            let (lo, hi) = poly::bounds(&vec![vec![block]]).unwrap();
-            let over = poly::rect(lo[0], hi[1], hi[0], hi[1] + 0.05);
-            assert!(poly::bounds(&poly::intersection(&over, &vec![ring.to_vec()])).is_some(), "no shoulder");
-        }
-    }
-}
-
-/// Where the nuts sit, a joint takes only its block, which the collar's wall is part of: a
-/// split row of two with bolted-on ears is its collars, three blocks less their collars' walls,
-/// and a rib with 20 mm of room for an M3x12 with its head, or a 2.5 mm L-key's short leg.
+/// A split row of two with clipped-on ears is its collars and, either side of each of its three joints but the ears',
+/// its rib, the clip's arm and a millimeter.
 #[test]
 fn a_row_is_its_collars_and_joints() {
     let a = rack(&[&["box", "box"]], true);
@@ -384,7 +479,7 @@ fn a_row_is_its_collars_and_joints() {
         .sum();
     // Each collar is as wide as the cut that hollows it, which reaches past its ends, and a wall either side.
     let collars = collars + 4.0 * Project::default().build.wall;
-    let joints = 3.0 * (BLOCK - Project::default().build.wall) + 20.0 + RIB;
+    let joints = 4.0 * joint_room(Project::default().build.wall);
     // To the hair an offset outline lands off its grid.
     assert!((a.rows[0].width - collars - joints).abs() < 1e-3, "{} mm", a.rows[0].width - collars);
 }
@@ -480,7 +575,8 @@ fn a_rack_that_fits_its_devices() {
     assert!(four.rows[0].devices.iter().all(Option::is_some));
     let rows = vec![Row { left: Side::Plain, right: Side::Plain, ..box_row(2) }, box_row(1)];
     let a = fit(rows.clone());
-    let need = a.rows.iter().zip(&rows).map(|(r, row)| r.width + inset(row.left) + inset(row.right));
+    let wall = Project::default().build.wall;
+    let need = a.rows.iter().zip(&rows).map(|(r, row)| r.width + inset(row.left, wall) + inset(row.right, wall));
     let need = need.fold(0.0, f64::max) + 0.01;
     assert!((a.panel.rail_opening - need).abs() < 1e-6, "{} for {need}", a.panel.rail_opening);
 }
@@ -536,6 +632,7 @@ fn holes_cut_straight_through() {
     let a = generate(&p, &models());
     let holes = |part: &Part| part.holes.as_ref().map_or(Vec::new(), |holes| prisms(holes, "cable holes"));
     let cut: Vec<_> = a.parts.iter().map(|part| (part.kind, holes(part))).collect();
+    let cut: Vec<_> = cut.into_iter().filter(|(kind, _)| *kind != PartKind::Clip).collect();
     let [(PartKind::Faceplate, ref mine), (PartKind::LeftEar, ref ear), (PartKind::RightEar, ref none), _] = cut[..]
     else {
         panic!("{:?}", kinds(&a))
@@ -548,7 +645,7 @@ fn holes_cut_straight_through() {
         near(x + lo[0], -5.0) && near(x + hi[0], 5.0) && near(y + lo[1], 15.0 - U) && near(y + hi[1], 25.0 - U),
         "{lo:?} {hi:?} from {x}, {y}"
     );
-    assert!(*z0 < -Project::default().build.plate - RIB_DEPTH && *z1 > 0.0, "{z0} to {z1}");
+    assert!(*z0 < Project::default().build.z_collar() && *z1 > 0.0, "{z0} to {z1}");
     for part in &a.parts {
         well_formed(&part.solid).and(traced(&part.solid, false)).unwrap();
         part.holes.iter().for_each(|holes| well_formed(holes).and(traced(holes, false)).unwrap());
@@ -563,11 +660,11 @@ fn holes_cut_straight_through() {
     let left = generate(&p, &models());
     let shift = left.rows[0].devices[0].as_ref().unwrap().origin[0] - o[0];
     assert!(shift < -10.0);
-    for (was, is) in [(&a.parts[0], &left.parts[0]), (&a.parts[3], &left.parts[3])] {
+    for (was, is) in [(&a.parts[0], &left.parts[0]), (&a.parts[5], &left.parts[5])] {
         assert!(same(was, is) && near(is.origin[0], was.origin[0] + shift), "{:?} moved to {:?}", was.kind, is.origin);
     }
     // The ears make up for it.
-    assert!(!same(&a.parts[1], &left.parts[1]) && !same(&a.parts[2], &left.parts[2]));
+    assert!(!same(&a.parts[2], &left.parts[2]) && !same(&a.parts[4], &left.parts[4]));
 }
 
 /// A model with nothing to fit, scaled to nothing or a box with no width, is left out, and says
@@ -603,11 +700,14 @@ fn a_collar_sits_right_by_the_rail() {
 
 /// An ear that's part of the row makes the end pieces reach the panel's edge, with no joint.
 #[test]
-fn ears_join_the_row_or_bolt_on() {
+fn ears_join_the_row_or_clip_on() {
     use PartKind::*;
     let mut p = Project { rows: vec![Row { devices: vec!["box".into()], ..Row::default() }], ..Project::default() };
     p.rows[0].left = Side::Ear;
-    assert_eq!(kinds(&generate(&p, &models())), [(Faceplate, Some(0)), (RightEar, None), (Cage, Some(0))]);
+    assert_eq!(
+        kinds(&generate(&p, &models())),
+        [(Faceplate, Some(0)), (Clip, None), (RightEar, None), (Cage, Some(0))]
+    );
 }
 
 /// Spread out, the spare width goes equally into every gap, the ends included; one device sits
@@ -770,5 +870,52 @@ fn traced(s: &Solid, labeled: bool) -> Result<(), String> {
         Solid::Union { children } => children.iter().try_for_each(|c| traced(c, labeled)),
         Solid::Difference { base, cut } => traced(base, labeled).and(cut.iter().try_for_each(|c| traced(c, labeled))),
         _ => Ok(()),
+    }
+}
+
+/// Where a keeper comes out of the wall of a collar beside it, they meet in rounds, joined in 2D: off both, the rounds
+/// are more than the strip of keeper they start from, and their own corners are all buried in one or the other.
+#[test]
+fn keepers_come_out_of_collars_in_rounds() {
+    let b = Project::default().build;
+    let side = poly::rounded_rect(-75.0, 0.0, 75.0, 30.0, 15.0);
+    let round = Device::from(mesh::loft(&[(0.0, side.clone()), (-100.0, side)]));
+    let models: HashMap<String, Device> = models().into_iter().chain([("round".to_string(), round)]).collect();
+    let far = 2.0 * b.wall + ARM + SLANT + SLIDE;
+    for id in ["box", "round"] {
+        let row = Row { devices: vec![id.into(), id.into()], align: Align::Left, ..Row::default() };
+        let a = generate(&Project { rows: vec![row], ..Project::default() }, &models);
+        for piece in a.parts.iter().filter(|p| p.kind == PartKind::Faceplate) {
+            let [(.., (lo, hi))] = prisms(&piece.solid, "panel")[..] else { panic!("one panel") };
+            let rings = piece.solid.prisms("collar").into_iter().filter(|(_, hi, _)| *hi == -b.plate);
+            let collars: Vec<poly::Contour> = rings.flat_map(|(.., c)| c.to_vec()).collect();
+            let rounds = prisms(&piece.solid, "keeper rounds");
+            assert!(!rounds.is_empty(), "{id}: no rounds");
+            for (z0, z1, ring, (rlo, _)) in &rounds {
+                assert!(*z0 == -b.plate - DEPTH && *z1 > -b.plate, "{id}: from {z0} to {z1}");
+                // The keeper beside the seam nearest.
+                let seam = if rlo[0] - lo[0] < hi[0] - rlo[0] { lo[0] } else { hi[0] };
+                let (k0, k1) = ((seam - far).min(seam + far), (seam - far).max(seam + far));
+                let keeper = poly::difference(
+                    &poly::rect(k0, lo[1], k1, hi[1]),
+                    &poly::rect(seam - far + b.wall, lo[1], seam + far - b.wall, hi[1]),
+                );
+                let both = poly::union(&keeper, &vec![collars.clone()]);
+                let off = poly::difference(&vec![vec![ring.clone()]], &both);
+                let area: f64 = off
+                    .iter()
+                    .flatten()
+                    .map(|c| {
+                        c.iter().zip(c.iter().cycle().skip(1)).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>()
+                            / 2.0
+                    })
+                    .sum();
+                assert!(area > 0.2 * ROUND * ROUND, "{id}: {area} mm² of rounds");
+                let buried = |q: poly::P2| poly::inside(&both.concat(), q) || poly::distance(&both, q) < 1e-3;
+                let sharp = poly::sharp_corners(std::slice::from_ref(ring));
+                let bare: Vec<_> = sharp.into_iter().filter(|&q| !buried(q)).collect();
+                assert!(bare.is_empty(), "{id}: {bare:?}");
+            }
+        }
     }
 }

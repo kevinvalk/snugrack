@@ -19,7 +19,7 @@ export type Tool = 'measure' | 'hole' | 'front' | null;
  */
 type Hole = Place & { hole: number; x: number; y: number; diameter: number; origin: number[] };
 
-const LAYER: Record<PartKind, Layer> = { faceplate: 'faceplate', leftEar: 'faceplate', rightEar: 'faceplate', cage: 'cage' };
+const LAYER: Record<PartKind, Layer> = { faceplate: 'faceplate', leftEar: 'faceplate', rightEar: 'faceplate', cage: 'cage', clip: 'faceplate' };
 /** Where each view looks from, towards the rack. */
 const VIEWS: Record<ViewName, [number, number, number]> = { iso: [0.55, 0.4, 0.75], front: [0, 0, 1], top: [0, 1, 0.0001], side: [1, 0, 0], back: [-0.45, 0.35, -0.85] };
 /** Every printed part in one color, as a slicer shows one filament. */
@@ -245,10 +245,11 @@ export class Viewer {
     for (const p of meshes) {
       const part = old.get(p) ?? this.part(p);
       this.parts.add(part);
-      if (part.userData.layer === 'faceplate') rows.set(p.row, [...(rows.get(p.row) ?? []), part.userData.box]);
+      if (part.userData.layer === 'faceplate' && p.kind !== 'clip') rows.set(p.row, [...(rows.get(p.row) ?? []), part.userData.box]);
     }
     // A seam halfway between neighbors: a tongue reaches past it, the groove it goes into starts before it. Each part
-    // moves apart with the seams to its left, less half of them, so a row spreads out from its middle.
+    // moves apart with the seams to its left, less half of them, so a row spreads out from its middle. A clip's middle
+    // is where its left piece ends, just short of its seam: it stays halfway between the two.
     const seams = new Map(
       [...rows].map(([row, boxes]) => {
         boxes.sort((a, b) => a.min.x + a.max.x - b.min.x - b.max.x);
@@ -258,7 +259,7 @@ export class Viewer {
     for (const part of this.parts.children) {
       const at = seams.get(part.userData.row) ?? [];
       const x = part.userData.box.getCenter(new THREE.Vector3()).x;
-      part.userData.spread = at.filter((s) => x > s).length - at.length / 2;
+      part.userData.spread = at.filter((s) => x > s).length - at.length / 2 + (part.userData.kind === 'clip' ? 0.5 : 0);
     }
     // Place the parts before measuring them; they arrive in print orientation.
     this.apply();
@@ -372,7 +373,9 @@ export class Viewer {
     for (const part of this.parts.children) {
       const { layer, kind, row, device, base, spread, offset } = part.userData as Part & { layer: Layer; base: THREE.Matrix4; spread: number; offset: THREE.Vector3 };
       part.visible = !hidden.has(layer);
-      offset.set(spread * SPREAD * apart, 0, (layer === 'faceplate' ? forward : -back) * out);
+      // A clip slides down off its seam, the way it goes on.
+      const down = kind === 'clip' ? (part.userData.box.max.y - part.userData.box.min.y + CLEAR) * apart : 0;
+      offset.set(spread * SPREAD * apart, -down, (layer === 'faceplate' ? forward : -back) * out);
       part.matrix.makeTranslation(offset).multiply(base);
       const isSelected = selected?.row === row && selected.hole === undefined && (selected.device === null || selected.device === device);
       const surface = (part.getObjectByName('surface') as THREE.Mesh).material as THREE.MeshStandardMaterial;
@@ -421,7 +424,7 @@ export class Viewer {
    */
   private plate({ row, x }: Hole): THREE.Vector3 {
     const inside = (p: THREE.Object3D) => Math.min(x - p.userData.box.min.x, p.userData.box.max.x - x);
-    const pieces = this.parts.children.filter((p) => p.userData.row === row && p.userData.layer === 'faceplate');
+    const pieces = this.parts.children.filter((p) => p.userData.row === row && p.userData.layer === 'faceplate' && p.userData.kind !== 'clip');
     const piece = pieces.reduce<THREE.Object3D | undefined>((best, p) => (!best || inside(p) > inside(best) ? p : best), undefined);
     return piece?.userData.offset.clone() ?? new THREE.Vector3();
   }

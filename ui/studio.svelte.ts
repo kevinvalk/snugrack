@@ -486,7 +486,7 @@ function turned({ front, up }: Model): (v: Size) => Direction {
   };
 }
 
-const KINDS: Record<PartKind, string> = { faceplate: 'Faceplate', leftEar: 'Left ear', rightEar: 'Right ear', cage: 'Cage' };
+const KINDS: Record<PartKind, string> = { faceplate: 'Faceplate', leftEar: 'Left ear', rightEar: 'Right ear', cage: 'Cage', clip: 'Clip' };
 
 /** Unique in the rack: where two devices in a row share a name, their place in it tells them apart. */
 export function partName(m: PartMesh): string {

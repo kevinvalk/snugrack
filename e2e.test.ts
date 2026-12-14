@@ -134,8 +134,8 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   await measure(page, 'measure');
 
   const files = await exportParts(page);
-  // Per device a faceplate piece and a cage, per panel two ears.
-  assert.equal(Object.keys(files).filter((name) => name.endsWith('.stl')).length, 10, Object.keys(files).join(', '));
+  // Per device a faceplate piece and a cage, per panel two ears, and a clip per joint: three in panel 1, two in panel 2.
+  assert.equal(Object.keys(files).filter((name) => name.endsWith('.stl')).length, 15, Object.keys(files).join(', '));
 
   // Views a human should look at: the latch from behind, the parts slid off their devices and then
   // the joints between the pieces of a panel apart, and sections through the nest and cage.
@@ -500,7 +500,7 @@ async function exportParts(page: Page, item = /^All parts/, says = /"cage": [\d.
     console.log(`${name}: ${grams.toFixed(1)} g, ${overhang.toFixed(0)} mm² overhang, ${sharp.toFixed(0)} mm sharp${slice(`test-results/parts/${name}`)}`);
     assert.equal(leaks, 0, `${name} is not watertight`);
     // What's left are bridges: the tops of the cage's openings (30 mm at most; at the open sides
-    // they span the ledges the device rests on too), the latch holes and the nut pockets.
+    // they span the ledges the device rests on too), and the latch holes.
     assert.ok(overhang < 1200, `${name} has ${overhang.toFixed(0)} mm² of overhang`);
   }
   return files;
