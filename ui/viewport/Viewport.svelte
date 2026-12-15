@@ -37,7 +37,7 @@
       report.devices.flatMap((placed, d) => {
         const id = studio.designed(r, d) ?? '';
         const [object, matrix] = [scenes[id], placed?.matrix ?? report.aside[d]];
-        return matrix && object ? [{ model: object, matrix, place: { row: r, device: d }, box: !!studio.doc?.models[id]?.box }] : [];
+        return matrix && object ? [{ model: object, matrix, place: { row: r, device: d } }] : [];
       }),
     );
   });

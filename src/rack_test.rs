@@ -16,9 +16,14 @@ fn models() -> HashMap<String, Device> {
 }
 
 fn rack(rows: &[&[&str]], split: bool) -> Assembly {
+    rack_on(rows, split, Build::default().bed)
+}
+
+/// As [`rack`], on a printer's bed of `bed`.
+fn rack_on(rows: &[&[&str]], split: bool, bed: [f64; 3]) -> Assembly {
     let models = models();
     let mut p = Project::default();
-    p.build.split = split;
+    (p.build.split, p.build.bed) = (split, bed);
     p.rows =
         rows.iter().map(|ids| Row { devices: ids.iter().map(|s| s.to_string()).collect(), ..Row::default() }).collect();
     generate(&p, &models)
@@ -131,7 +136,7 @@ fn joints_are_two_ribs_and_a_clip_that_squeezes_them() {
         (Cage, Some(0)),
         (Cage, Some(1)),
     ];
-    assert_eq!(kinds(&rack(&[&["box", "box"]], false)), whole);
+    assert_eq!(kinds(&rack_on(&[&["box", "box"]], false, [1000.0; 3])), whole);
     // What a joint is made of, in the rack's frame, about a seam: each outline of the prisms labeled `name` that has x
     // as its coordinate `x` (0 or 1), with where it runs from and to, sorted left to right.
     let found = |name: &str, x: usize, seam: f64| -> Vec<(f64, f64, poly::Contour)> {
@@ -415,7 +420,7 @@ fn collars_are_webbed_to_what_is_beside_them() {
     {
         let devices = ids.map(String::from).to_vec();
         let row = Row { devices, left: Side::Ear, right: Side::Ear, align, ..Row::default() };
-        let p = Project { rows: vec![row], build: Build { split: false, ..b }, ..Project::default() };
+        let p = Project { rows: vec![row], build: Build { split: false, bed: [1000.0; 3], ..b }, ..Project::default() };
         let a = generate(&p, &models);
         let [plate] = &a.parts.iter().filter(|p| p.kind == PartKind::Faceplate).collect::<Vec<_>>()[..] else {
             panic!("one piece")
@@ -786,6 +791,7 @@ fn random_racks_always_design() {
             rack: [RackWidth::Inch19, RackWidth::Inch10, RackWidth::Fit][rand(0.0, 3.0) as usize % 3],
             build: Build {
                 split: rand(0.0, 1.0) < 0.5,
+                bed: [rand(50.0, 400.0), rand(50.0, 400.0), rand(10.0, 400.0)],
                 vents: rand(0.0, 1.0) < 0.7,
                 plate: rand(0.5, 8.0),
                 wall: rand(0.4, 4.0),
@@ -942,4 +948,102 @@ fn keepers_come_out_of_collars_in_rounds() {
             }
         }
     }
+}
+
+/// A part fits the bed as it is, turned, or across it at an angle, and not when it's taller than the bed.
+#[test]
+fn parts_fit_the_bed_turned_or_across_it() {
+    let bed = [256.0; 3];
+    assert!(fits([256.0, 256.0, 256.0], bed) && fits([250.0, 100.0, 10.0], [200.0, 256.0, 20.0]));
+    // Along the diagonal, a 300 mm stick 20 wide has its corners 241 mm out, a 350 mm one 278.
+    assert!(fits([300.0, 20.0, 10.0], bed) && !fits([350.0, 20.0, 10.0], bed));
+    // A 120 by 10 stick fits a 100 mm square across, its corners at 96 mm; 140 by 10, at 103, doesn't.
+    assert!(fits([10.0, 120.0, 1.0], [100.0; 3]) && !fits([10.0, 140.0, 1.0], [100.0; 3]));
+    // A square no way fits a smaller one, and nothing fits a bed lower than it is.
+    assert!(!fits([101.0, 101.0, 1.0], [100.0; 3]) && !fits([10.0, 10.0, 257.0], bed));
+}
+
+/// Split, every device's share is a piece of its own, whatever the bed. Otherwise neighbors share one, with no
+/// joint between them, as long as it fits the bed, and get a joint where it doesn't. The devices sit where they do
+/// either way.
+#[test]
+fn faceplates_are_as_few_pieces_as_fit_the_bed() {
+    let count = |a: &Assembly, kind: PartKind| a.parts.iter().filter(|p| p.kind == kind).count();
+    let pieces = |split: bool, bed: [f64; 3]| {
+        let a = rack_on(&[&["chamfered", "chamfered"]], split, bed);
+        assert_eq!(a.warnings, [], "{split} on {bed:?}");
+        // A clip per joint: one for each clipped-on ear, and one between pieces.
+        assert_eq!(count(&a, PartKind::Clip), count(&a, PartKind::Faceplate) + 1, "{split} on {bed:?}");
+        let at: Vec<_> = a.rows[0].devices.iter().map(|d| d.as_ref().unwrap().origin).collect();
+        (count(&a, PartKind::Faceplate), at)
+    };
+    let (big, small) = ([1000.0; 3], [200.0, 200.0, 256.0]);
+    let all = [pieces(false, big), pieces(false, small), pieces(true, big), pieces(true, small)];
+    assert_eq!(all.each_ref().map(|(n, _)| *n), [1, 2, 2, 2]);
+    assert!(all.iter().all(|(_, at)| *at == all[0].1), "{all:?}");
+}
+
+/// A part bigger than the bed, here a cage longer than the bed is high, and a faceplate piece too wide for it even
+/// across, is a problem of its device's, with its size as it prints; when everything fits, there's none. A new rack's
+/// empty row is one plate, which isn't checked.
+#[test]
+fn a_part_bigger_than_the_bed_says_so() {
+    assert_eq!(generate(&Project::default(), &HashMap::new()).warnings, []);
+    assert_eq!(rack_on(&[&["box"]], true, [400.0, 400.0, 200.0]).warnings, []);
+    let a = rack_on(&[&["box"]], true, [400.0, 400.0, 60.0]);
+    let [Warning { row: 0, device: Some(0), issue: Issue::TooBig { part: PartKind::Cage, size, bed, .. } }] =
+        a.warnings[..]
+    else {
+        panic!("{:?}", a.warnings)
+    };
+    assert!(size[2] > 100.0 && size[2] < 120.0 && bed == [400.0, 400.0, 60.0], "{size:?}");
+    let a = rack_on(&[&["box"]], true, [150.0, 150.0, 256.0]);
+    let wide = a.warnings.iter().find_map(|w| match w.issue {
+        Issue::TooBig { part: PartKind::Faceplate, size, .. } if w.device == Some(0) => Some(size),
+        _ => None,
+    });
+    let b = Build::default();
+    assert!(
+        wide.is_some_and(|s| s[0] > 150.0 && s[1] == U - PANEL_GAP && s[2] == b.plate + b.collar_depth),
+        "{wide:?}"
+    );
+    // A row's clips are all alike, and say so once.
+    let a = rack_on(&[&["box", "box"]], true, [400.0, 400.0, 10.0]);
+    let clips = a.warnings.iter().filter(|w| matches!(w.issue, Issue::TooBig { part: PartKind::Clip, .. }));
+    assert_eq!(clips.count(), 1, "{:?}", a.warnings);
+}
+
+/// A piece too big for the bed says what of it could go: the ends that run on to the panel's edge as rack ears, and
+/// the room beside its device, spread out or for cables; of an ear, the room between it and the devices.
+#[test]
+fn a_part_too_big_says_what_could_go() {
+    let models = models();
+    let too_big = |left: Side, right: Side, blanks: Vec<Blank>, bed: [f64; 3]| {
+        let devices = vec!["box".to_string(), "box".to_string()];
+        let rows = vec![Row { devices, left, right, ..Row::default() }];
+        let p = Project { rows, blanks, build: Build { bed, ..Build::default() }, ..Project::default() };
+        let a = generate(&p, &models);
+        let gaps = a.rows[0].gaps.clone();
+        let issues = a.warnings.into_iter().filter_map(|w| match w.issue {
+            Issue::TooBig { part, ears, room, .. } => Some((part, w.device, ears, room)),
+            _ => None,
+        });
+        (issues.collect::<Vec<_>>(), gaps)
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // Rack ears that are part of the end pieces. Spread out, the second device's piece takes its share of the spare
+    // width too.
+    let (issues, gaps) = too_big(Side::Ear, Side::Ear, vec![], [150.0, 150.0, 256.0]);
+    let [(PartKind::Faceplate, Some(0), [true, false], first), (PartKind::Faceplate, Some(1), [false, true], second)] =
+        issues[..]
+    else {
+        panic!("{issues:?}")
+    };
+    assert!(first == 0.0 && near(second, gaps[1]) && gaps[1] > 0.0, "{issues:?} {gaps:?}");
+    // With room for cables, ears clipped on: only the second device's piece, wider by its share of the spare width,
+    // is too big.
+    let blanks = vec![Blank { model: "box".into(), front: 0.0, back: 0.0, left: 5.0, right: 10.0 }];
+    let (issues, gaps) = too_big(Side::BoltedEar, Side::BoltedEar, blanks, [195.0, 50.0, 256.0]);
+    let [(PartKind::Faceplate, Some(1), [false, false], room)] = issues[..] else { panic!("{issues:?}") };
+    assert!(near(room, gaps[1] + 15.0), "{issues:?} {gaps:?}");
 }

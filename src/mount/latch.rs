@@ -396,11 +396,7 @@ impl Latch {
     /// Its tongues for nubs `depth` deep. Past the root, the wall stands as thick as it is to the stretch's end. Each
     /// tongue's pad runs from the stretch's end to halfway into the slit past its free end.
     pub(super) fn tongues(&self, depth: f64, fit: &Fit, b: &Build) -> Tongues {
-        // From the root to the middle of the nub, which bends the tongue in from its preload to the nub's depth, and
-        // at most `play` more: no more strained than that bent straight from the root.
-        let bend = fit.preload.max(0.0) + depth + fit.play;
-        let length =
-            EDGE + fit.collar + NUB / 2.0 + (1.5 * bend * b.wall / (fit.strain.max(0.5) / 100.0)).sqrt().ceil();
+        let length = length(depth, fit, b);
         let at = [0, 1].map(|w| {
             let (x0, x1) = self.stretches[w];
             let (left, right) = (x0 + b.wall, x1 - b.wall);
@@ -408,8 +404,27 @@ impl Latch {
         });
         let pads = self.room.map(|room| (depth + fit.play - FLEX - room).max(0.0));
         let deep = b.plate + b.collar_depth + REACH + SLIT;
-        Tongues { at, pads, need: 2.0 * (b.wall + SLIT + length + TAB + 1.0), deep }
+        Tongues { at, pads, need: need(depth, fit, b), deep }
     }
+}
+
+/// How long a tongue is for a nub `depth` deep: from the root to the middle of the nub, which bends the tongue in from
+/// its preload to the nub's depth, and at most `play` more: no more strained than that bent straight from the root.
+fn length(depth: f64, fit: &Fit, b: &Build) -> f64 {
+    let bend = fit.preload.max(0.0) + depth + fit.play;
+    EDGE + fit.collar + NUB / 2.0 + (1.5 * bend * b.wall / (fit.strain.max(0.5) / 100.0)).sqrt().ceil()
+}
+
+/// How wide a flat stretch the top's two tongues need for nubs `depth` deep, the tab between them.
+fn need(depth: f64, fit: &Fit, b: &Build) -> f64 {
+    2.0 * (b.wall + SLIT + length(depth, fit, b) + TAB + 1.0)
+}
+
+/// How wide a flat stretch the latch needs at the very least, in the bottom and in the top, whose tongues have the
+/// tab between them (see `latch_room`), and how wide for nubs through its tongues, in either.
+pub(super) fn flats(fit: &Fit, b: &Build) -> ([f64; 2], f64) {
+    let least = need(HOOK.min(b.wall), fit, b);
+    ([least - 2.0 * (TAB + 1.0), least], need(b.wall, fit, b))
 }
 
 impl Tongues {

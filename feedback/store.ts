@@ -18,18 +18,18 @@ type Turn = { who: 'user' | 'agent'; text: string; at: string };
 export type View = { camera: Camera; hidden: Layer[]; explode: number; cut: '' | Section['axis']; at: number };
 
 /**
- * A spot on a part (see `Probe`): which part, named; what it's made of there, nearest first; whether the part showed
- * finished, or as built still, every edge sharp; on an edge, why the finisher left it sharp, if it's one it leaves;
- * and the view it was pinned in.
+ * A spot on a part or a device (see `Probe`): which, named, and the view it was pinned in. On a part also what it's
+ * made of there, nearest first; whether the part showed finished, or as built still, every edge sharp; and on an
+ * edge, why the finisher left it sharp, if it's one it leaves. A device is only where it is: it has none of those.
  */
-export type Spot = Probe & { part: Probe['part'] & { name: string }; sources: Source[]; finished: boolean; why?: string; view: View };
+export type Spot = Probe & { part: Probe['part'] & { name: string }; sources?: Source[]; finished?: boolean; why?: string; view: View };
 
 export type Note = {
   id: string;
   status: 'open' | 'resolved';
   /** The user's note first, then replies either way. */
   thread: Turn[];
-  /** The spots on parts it's about: none for a note on the interface, or on nothing in particular. */
+  /** The spots on parts and devices it's about: none for a note on the interface, or on nothing in particular. */
   spots: Spot[];
   /** An element of the interface: the component and line that rendered it, and what it says. */
   ui?: { file?: string; line?: number; column?: number; selector: string; text: string };

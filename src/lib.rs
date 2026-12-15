@@ -52,8 +52,8 @@ impl Device {
     /// None for a device with nothing to fit, as a model scaled to nothing has. Behind a blank faceplate, with `room`
     /// for its cables in front, behind, left and right (see [`project::Blank`]).
     fn fit(&self, p: &Project, room: Option<[f64; 4]>) -> Option<Rc<DeviceFit>> {
-        // Whether edges are rounded and plates split is nothing to a fit.
-        let settings = (p.fit, Build { round: true, split: true, ..p.build }, room);
+        // Whether edges are rounded, and how plates split for what bed, is nothing to a fit.
+        let settings = (p.fit, Build { round: true, split: true, bed: [0.0; 3], ..p.build }, room);
         let mut last = self.fitted.borrow_mut();
         match &*last {
             Some((made, fit)) if *made == settings => fit.clone(),

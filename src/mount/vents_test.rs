@@ -2,10 +2,36 @@ use i_overlay::i_shape::float::area::Area;
 
 use super::*;
 use crate::csg::Axis;
-use crate::mount::tests::{extruded, vents};
+use crate::mount::tests::{along, extruded, vents};
 use crate::mount::{EPS, RIDGE};
 use crate::poly::Shapes;
 use crate::project::Project;
+
+/// A deep device with room behind it has a long cage: its side openings run its length, behind where the device
+/// rests too, closed only round the shoulders it rests on and over its back corners, and where they'd be taller than
+/// TALL, braces a rail wide split them, as evenly as they go. The top and bottom ones stay whole.
+#[test]
+fn long_side_openings_are_braced() {
+    let p = Project::default();
+    let fit = crate::Device::boxed([60.0, 30.0, 200.0]).fit(&p, Some([0.0, 100.0, 0.0, 0.0])).unwrap();
+    let m = fit.module(43.65);
+    let held = [fit.z_rest - SHOULDER - LAND - RAIL, fit.z_rest + CLOSED * 200.0];
+    assert_eq!(vents(&m, "side openings").count(), 2);
+    for vent in vents(&m, "side openings") {
+        let mut runs: Vec<[f64; 2]> = vent.openings.iter().map(along).collect();
+        runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        runs.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
+        let (behind, ahead): (Vec<[f64; 2]>, Vec<_>) = runs.iter().partition(|r| r[1] <= held[0]);
+        assert!(behind.len() == 1 && ahead.len() >= 2 && ahead.iter().all(|r| r[0] >= held[1]), "{runs:?}");
+        assert!(runs.iter().all(|[lo, hi]| hi - lo <= TALL + 1e-6), "{runs:?}");
+        assert!(ahead.windows(2).all(|w| (w[1][0] - w[0][1] - RAIL).abs() < 1e-6), "{runs:?}");
+    }
+    for name in ["top openings", "bottom openings"] {
+        let vent = vents(&m, name).next().unwrap();
+        let first = along(&vent.openings[0]);
+        assert!(vent.openings.iter().all(|o| (along(o)[0] - first[0]).abs() < 1e-6), "{name}");
+    }
+}
 
 /// The device's back corners rest on the cage's side walls: over the back fifth of a 100 mm deep
 /// device, give or take the clearance, the side openings leave them closed.

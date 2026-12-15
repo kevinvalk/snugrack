@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Box, Circle, HardDrive, LibraryBig, Plug, Plus, Rows3, Server, Trash2, TriangleAlert, Upload } from '@lucide/svelte';
+  import { BookOpen, Box, Circle, FilePlus, HardDrive, LibraryBig, Plug, Plus, Rows3, Server, Trash2, TriangleAlert, Upload } from '@lucide/svelte';
   import Library from './Library.svelte';
   import { MODEL_FILES } from './files.ts';
   import { describe, rowNumber, studio, type Place, type Selection } from './studio.svelte.ts';
@@ -14,6 +14,7 @@
     return now?.row === s?.row && now?.device === s?.device && now?.hole === s?.hole;
   };
   const item = 'btn btn-quiet w-full justify-start aria-[current=true]:bg-raised aria-[current=true]:font-medium aria-[current=true]:text-accent';
+  const action = 'btn btn-quiet hidden shrink-0 px-2 group-focus-within:inline-flex group-hover:inline-flex';
 
   /**
    * Drag and drop: a device goes into a panel, before one of its devices or at its end, or into the rack between
@@ -110,8 +111,8 @@
   {/if}
 {/snippet}
 
-<!-- A button that selects what it names, marked while it is; and but for the rack, one that removes it, shown on hover
-     and focus, as the Delete key does. -->
+<!-- A button that selects what it names, marked while it is; and beside it, one that removes it, as the Delete key
+     does, or for the rack, ones that put another in its place. -->
 {#snippet node(select: Selection, body: import('svelte').Snippet, attributes: Record<string, unknown> = {})}
   <div class="group flex">
     <button
@@ -123,12 +124,12 @@
       {...attributes}>{@render body()}</button
     >
     {#if select}
-      <button
-        class="btn btn-quiet hidden shrink-0 px-2 group-focus-within:inline-flex group-hover:inline-flex"
-        aria-label="Remove {name(select)}"
-        title="Remove (Delete)"
-        onclick={() => studio.remove(select)}><Trash2 size={16} /></button
-      >
+      <button class={action} aria-label="Remove {name(select)}" title="Remove (Delete)" onclick={() => studio.remove(select)}><Trash2 size={16} /></button>
+    {:else}
+      {#if studio.example}
+        <button class={action} aria-label="Open example" title="Open the example rack in place of this one" onclick={() => studio.replace(studio.example)}><BookOpen size={16} /></button>
+      {/if}
+      <button class={action} aria-label="New rack" title="Throw this rack away and start an empty one" onclick={() => studio.replace(null)}><FilePlus size={16} /></button>
     {/if}
   </div>
 {/snippet}
@@ -172,7 +173,7 @@
       </button>
     {/each}
     {#if Object.keys(models).length}<hr class="my-1 border-line" />{/if}
-    <label class="btn btn-quiet has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent">
+    <label class="btn btn-quiet">
       <Upload size={16} /> Import model…
       <input
         class="sr-only"

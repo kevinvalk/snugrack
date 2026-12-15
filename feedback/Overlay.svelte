@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Feedback for the agent, in development: pin a note to spots on parts or to an element of the
+  // Feedback for the agent, in development: pin a note to spots on parts and devices or to an element of the
   // interface, or write a free one. Each goes to .feedback/ with what it points at, the code that
   // made it, the app as it was and a screenshot of each spot; the agent's answers come back here.
   import { MessageSquarePlus, Box, MousePointerClick, Plus, X } from '@lucide/svelte';
@@ -139,31 +139,34 @@
     to.pngs[n] = await screenshot();
   }
 
-  // While pinning, clicks go to us, not to the app, and one that misses the parts leaves us pinning. One that ended a
-  // drag of the view pins nothing: a click, as in the viewer, is a press that moved less than 4 pixels.
+  // While pinning, clicks go to us, not to the app, and one that misses the parts and devices leaves us pinning. One
+  // that ended a drag of the view pins nothing: a click, as in the viewer, is a press that moved less than 4 pixels.
   function onClick(e: MouseEvent) {
     if (!mode || root.contains(e.target as Node) || !click(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const hit = mode === 'model' ? viewer?.probe(e) : null;
-    const mesh = hit && studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device);
-    if (mode === 'model' && !mesh) return;
+    const mesh = hit ? studio.design?.meshes.find((m) => m.row === hit.part.row && m.kind === hit.part.kind && m.device === hit.part.device) : undefined;
+    if (mode === 'model' && !mesh && hit?.part.kind !== 'device') return;
     const to = adding;
     pin('');
-    if (mesh) pinModel(hit!, mesh, to);
+    if (hit) pinModel(hit, mesh, to);
     else pinUi(e.target as HTMLElement);
   }
 
-  /** A spot for a new note, or one more for the note being written, or for the one being edited `to`. */
-  async function pinModel(hit: Probe, mesh: PartMesh, to: string | null) {
+  /**
+   * A spot for a new note, or one more for the note being written, or for the one being edited `to`: on a part, its
+   * `mesh`, or on a device.
+   */
+  async function pinModel(hit: Probe, mesh: PartMesh | undefined, to: string | null) {
     // What the pin is on: an edge's middle lies on both faces it's between, a face is only sure to be where it was
     // clicked.
     const f = hit.feature;
     const on = f.kind === 'edge' ? f.a.map((c, i) => (c + f.b[i]) / 2) : f.kind === 'point' ? f.at : hit.point;
     // A part's trees are in its own frame.
-    const made = sources(engine.trees(mesh), [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]);
-    const spot: Spot = { ...hit, part: { ...hit.part, name: partName(mesh) }, sources: made, finished: mesh.step !== undefined, view: seen() };
-    const why = f.kind === 'edge' ? sharp(mesh, on) : undefined;
+    const made = mesh && { sources: sources(engine.trees(mesh), [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]), finished: mesh.step !== undefined };
+    const spot: Spot = { ...hit, part: { ...hit.part, name: partName(hit.part) }, ...made, view: seen() };
+    const why = mesh && f.kind === 'edge' ? sharp(mesh, on) : undefined;
     const into = to !== null ? work.editing[to] : writing;
     if (into) {
       into.spots.push(spot);
@@ -368,12 +371,12 @@
   >
     <header class="flex items-center gap-1">
       <h2 class="mr-auto font-semibold">Feedback</h2>
-      <button class="btn btn-quiet" aria-pressed={mode === 'model' && !work.draft} disabled={!!work.draft} title="Click a spot on a part for a new note" onclick={() => pin(mode === 'model' ? '' : 'model')}><Box size={16} /> Model</button>
+      <button class="btn btn-quiet" aria-pressed={mode === 'model' && !work.draft} disabled={!!work.draft} title="Click a spot on a part or a device for a new note" onclick={() => pin(mode === 'model' ? '' : 'model')}><Box size={16} /> Model</button>
       <button class="btn btn-quiet" aria-pressed={mode === 'ui'} disabled={!!work.draft} title="Click an element of the interface" onclick={() => pin(mode === 'ui' ? '' : 'ui')}><MousePointerClick size={16} /> UI</button>
       <button class="btn btn-quiet" disabled={!!work.draft} title="A note about anything else" onclick={() => begin({ spots: [] })}><MessageSquarePlus size={16} /> Note</button>
     </header>
     {#if mode}
-      <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part' : 'an element'} {work.draft || adding ? `to add it to ${adding ? `note #${adding}` : 'this note'}` : 'to pin a note to it'}. Esc cancels.</p>
+      <p class="text-muted">Click {mode === 'model' ? 'a corner, an edge or a face of a part or a device' : 'an element'} {work.draft || adding ? `to add it to ${adding ? `note #${adding}` : 'this note'}` : 'to pin a note to it'}. Esc cancels.</p>
     {/if}
     {#if work.draft}
       <form class="flex flex-col gap-2 rounded-lg bg-raised p-2" onsubmit={(e) => (e.preventDefault(), send(save))}>
@@ -388,7 +391,7 @@
           <p class="text-muted">{where(work.draft.note)}</p>
         {/each}
         {#if work.draft.note.spots.length}
-          <button type="button" class="btn btn-quiet self-start" aria-pressed={mode === 'model' && !adding} title="Click one more spot on a part for this note" onclick={() => pin(mode === 'model' && !adding ? '' : 'model')}><Plus size={16} /> Add another spot</button>
+          <button type="button" class="btn btn-quiet self-start" aria-pressed={mode === 'model' && !adding} title="Click one more spot on a part or a device for this note" onclick={() => pin(mode === 'model' && !adding ? '' : 'model')}><Plus size={16} /> Add another spot</button>
         {/if}
         <textarea class="input h-24 py-1" placeholder="What should change, and why?" bind:this={text} bind:value={work.draft.text}></textarea>
         <footer class="flex justify-end gap-2">
@@ -419,7 +422,7 @@
               </p>
             {/each}
             {#if n.spots.length}
-              <button type="button" class="btn btn-quiet self-start" aria-pressed={mode === 'model' && adding === n.id} title="Click one more spot on a part for this note" onclick={() => pin(mode === 'model' && adding === n.id ? '' : 'model', n.id)}><Plus size={16} /> Add another spot</button>
+              <button type="button" class="btn btn-quiet self-start" aria-pressed={mode === 'model' && adding === n.id} title="Click one more spot on a part or a device for this note" onclick={() => pin(mode === 'model' && adding === n.id ? '' : 'model', n.id)}><Plus size={16} /> Add another spot</button>
             {/if}
             <textarea class="input h-24 py-1" aria-label="Note" bind:this={editors[n.id]} bind:value={edited.text}></textarea>
             <footer class="flex justify-end gap-2">

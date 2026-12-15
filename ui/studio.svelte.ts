@@ -1,6 +1,7 @@
 // The open document and everything the UI does to it. The project is the core's input; models
 // say where each device's shape comes from. Both are saved in localStorage as they change, and
-// imported model files in IndexedDB, since they are too big for localStorage.
+// imported model files in IndexedDB, since they are too big for localStorage. A rack also goes out as a file and
+// comes back in from one.
 
 import { get, set } from 'idb-keyval';
 import { tick, untrack } from 'svelte';
@@ -9,7 +10,7 @@ import { strToU8, zipSync } from 'fflate';
 import type { Object3D } from 'three';
 import { engine } from './engine/engine.ts';
 import type { Design, Issue, PartMesh } from './engine/engine.ts';
-import { boxScene, download, loadModel, slug, stl } from './files.ts';
+import { boxScene, download, fetchFile, loadModel, packRack, slug, stl, unpackRack, type Rack } from './files.ts';
 import type { Blank, Direction, Hole, Orientation, Override, PartKind, Project, Row } from './wasm/snugrack.js';
 
 export type Size = [number, number, number];
@@ -19,6 +20,8 @@ export interface Model extends Orientation {
   /** A plain box of this size, or the name of an imported file kept in IndexedDB under the model id. */
   box?: Size;
   file?: string;
+  /** Where a model from the library came from: a rack's file has only this of it, its maker's to pass on, not ours. */
+  link?: string;
 }
 
 export interface Doc {
@@ -35,6 +38,8 @@ export type Place = { row: number; device: number };
 type Status = { busy: true } | { busy: false; ms?: number; error?: string };
 
 const KEY = 'snugrack.doc';
+/** What a first visit opens, if there is one: a rack saved as a file. */
+const EXAMPLE = `${import.meta.env.BASE_URL}example.snugrack`;
 /** How long after a design we start finishing it, in ms: about the most a user takes between edits. */
 const PAUSE = 1000;
 /**
@@ -43,6 +48,8 @@ const PAUSE = 1000;
  */
 const SCHEME = 'snugrack.scheme';
 type Scheme = 'light' | 'dark';
+/** The Build settings that show under Rack: Faceplate pieces and Printer bed, which the Build section's reset leaves. */
+const UNDER_RACK = ['split', 'bed'] as const;
 
 class Studio {
   doc = $state<Doc | null>(null);
@@ -55,8 +62,18 @@ class Studio {
   saves = $state(0);
   /** The last distance measured on a device in the viewport, in mm, and which device. */
   measured = $state.raw<(Place & { mm: number }) | null>(null);
-  /** What went wrong with the last import or export, until the next import works or the user dismisses it. */
-  notice = $state<string | null>(null);
+  /**
+   * What went wrong with the last import, export or download, and how to try again where that can help, until the
+   * next import works, another rack opens or the user dismisses it.
+   */
+  notice = $state.raw<{ text: string; retry?: () => void } | null>(null);
+  /** How many models are downloading from their links. */
+  downloading = $state(0);
+  /** The example rack, once we know there is one. */
+  example = $state.raw<Rack | null>(null);
+  private opened = 0;
+  /** The open rack's downloads: aborted when another opens, so none of theirs ends up on it. */
+  private downloads = new AbortController();
   /** Whether the latch's test pieces are being made. */
   testing = $state(false);
   /** Each model's 3D scene for the viewer, by model id. */
@@ -75,8 +92,24 @@ class Studio {
   made = $state.raw<Project | null>(null);
   private asMade = $derived(JSON.stringify(this.made));
 
-  /** Open a document: the one saved here, or else a new one. */
-  async open(saved: Doc | null = JSON.parse(localStorage.getItem(KEY) ?? 'null')) {
+  /** Open the document saved here, or on a first visit, the example, if there is one, or else a new one. */
+  async start() {
+    // Where there's none, the server may answer with the app's page, which is no zip.
+    const example = fetchFile(EXAMPLE)
+      .then(async (file) => unpackRack(new Uint8Array(await file.arrayBuffer())))
+      .catch(() => null);
+    void example.then((rack) => (this.example = rack));
+    const saved = localStorage.getItem(KEY);
+    if (saved) return this.open(JSON.parse(saved));
+    const opened = this.opened;
+    const rack = await example;
+    // What opened while we waited, as the feedback overlay opens a note's rack, stays.
+    if (opened === this.opened) await this.load(rack);
+  }
+
+  /** Open a document, or with null, a new one. Opened again before it's done, the later one is what stays. */
+  async open(saved: Doc | null) {
+    const token = ++this.opened;
     const project = await engine.defaults();
     this.defaults = project;
     // A setting added since the document was saved takes its default, and so does one saved empty
@@ -96,7 +129,48 @@ class Studio {
     const doc: Doc = saved ? { ...saved, project: filled(saved.project) } : { name: 'My rack', project, models: {} };
     // A model that fails to load shouldn't keep the rest from opening; the core reports it missing.
     await Promise.allSettled(Object.entries(doc.models).map(([id, m]) => this.register(id, m)));
+    if (token !== this.opened) return;
     this.doc = doc;
+    [this.selection, this.measured] = [null, null];
+    this.downloads.abort();
+    this.downloads = new AbortController();
+    this.fetchLinks();
+  }
+
+  /**
+   * The rack as a file, with the files of the models the user imported. One from the library goes by its link: its
+   * maker's file isn't ours to pass on.
+   */
+  async saveFile() {
+    const doc = $state.snapshot(this.doc!);
+    const files: Record<string, Uint8Array> = {};
+    for (const [id, m] of Object.entries(doc.models)) {
+      const bytes = m.file && !m.link ? await get<Uint8Array>(id) : undefined;
+      if (bytes) files[id] = bytes;
+    }
+    download(`${slug(doc.name)}.snugrack`, packRack({ doc, files }));
+  }
+
+  async openFile(file: File) {
+    try {
+      await this.replace(unpackRack(new Uint8Array(await file.arrayBuffer())));
+    } catch (e) {
+      this.notice = { text: `Couldn’t open ${file.name}: ${message(e)}` };
+    }
+  }
+
+  /** Throw this rack away for another, or with null, an empty one, after asking: only a file of it brings it back. */
+  async replace(rack: Rack | null) {
+    if (confirm(`Throw away this rack and ${rack ? `open “${rack.doc.name}”` : 'start an empty one'}? This can’t be undone.`)) await this.load(rack);
+  }
+
+  /**
+   * A rack's model files can go in with the ids they have: those are made at random when a file is imported, so one
+   * already here is the same file.
+   */
+  private async load(rack: Rack | null) {
+    await Promise.all(Object.entries(rack?.files ?? {}).map(([id, bytes]) => set(id, bytes)));
+    await this.open(rack?.doc ?? null);
   }
 
   /** Whether the app shows dark, picked or the system's. */
@@ -171,19 +245,22 @@ class Studio {
     }
   }
 
-  /** Add a model file as `place` does, facing the way `known` says, or else the way its format usually does. */
-  async importModel(file: File, into: number | null, known: { front?: Direction; up?: Direction } = {}) {
+  /**
+   * Add a model file as `place` does, facing the way `known` says, or else the way its format usually does, and with
+   * the link it came from, if it's known.
+   */
+  async importModel(file: File, into: number | null, known: { front?: Direction; up?: Direction; link?: string } = {}) {
     const id = crypto.randomUUID();
     // glTF is Y-up; STLs come from CAD tools, which mostly put Z up and the front towards -Y.
     const stl = file.name.toLowerCase().endsWith('.stl');
     const [front, up] = [known.front ?? (stl ? 'negY' : 'posZ'), known.up ?? (stl ? 'posZ' : 'posY')];
-    const model: Model = { name: file.name.replace(/\.[^.]+$/, ''), front, up, scale: 1, file: file.name };
+    const model: Model = { name: file.name.replace(/\.[^.]+$/, ''), front, up, scale: 1, file: file.name, link: known.link };
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       await this.register(id, model, bytes);
       await set(id, bytes);
     } catch (e) {
-      this.notice = `Couldn’t read ${file.name}: ${message(e)}`;
+      this.notice = { text: `Couldn’t read ${file.name}: ${message(e)}` };
       return;
     }
     this.notice = null;
@@ -226,13 +303,18 @@ class Studio {
 
   /**
    * Put the side of a model that faces `side` in the rack as it shows (along an axis: x right, y up, z front) against
-   * its faceplate, turned the least it takes: its top or bottom tips forward, any other side turns round.
+   * its faceplate, turned the least it takes: its top or bottom tips forward, any other side turns round. A box, whose
+   * sizes say which way it faces, swaps that side's size with its depth: the same least turn.
    */
   face(id: string, side: Size) {
     const model = this.doc!.models[id];
-    if (side[2] === 1) return;
-    const own = turned(model);
-    [model.front, model.up] = [own(side), side[1] ? own([0, 0, -side[1]]) : model.up];
+    const axis = side.findIndex((c) => c !== 0);
+    if (axis === 2 && (side[2] === 1 || model.box)) return;
+    if (model.box) [model.box[axis], model.box[2]] = [model.box[2], model.box[axis]];
+    else {
+      const own = turned(model);
+      [model.front, model.up] = [own(side), side[1] ? own([0, 0, -side[1]]) : model.up];
+    }
     this.reshape(id);
   }
 
@@ -278,17 +360,17 @@ class Studio {
     if ([own.air, own.wall, own.vents, own.cage].every((v) => v === null)) overrides.splice(overrides.indexOf(own), 1);
   }
 
-  /** Whether the Build or Fit settings are their defaults: Separate pieces, which shows under Rack, aside. */
+  /** Whether the Build or Fit settings are their defaults, those that show under Rack aside. */
   atDefaults(section: 'build' | 'fit') {
     const now: Record<string, any> = this.doc!.project[section];
-    return Object.entries(this.defaults?.[section] ?? {}).every(([key, value]) => key === 'split' || now[key] === value);
+    return Object.entries(this.defaults?.[section] ?? {}).every(([key, value]) => UNDER_RACK.some((k) => k === key) || now[key] === value);
   }
 
   /** Put the Build or Fit settings back to their defaults, after asking: tuned values would be lost. */
   reset(section: 'build' | 'fit') {
     if (!confirm(`Put the ${section === 'build' ? 'Build' : 'Fit'} settings back to their defaults?`)) return;
     const project = this.doc!.project;
-    if (section === 'build') project.build = { ...this.defaults!.build, split: project.build.split };
+    if (section === 'build') project.build = { ...this.defaults!.build, ...Object.fromEntries(UNDER_RACK.map((key) => [key, project.build[key]])) };
     else project.fit = { ...this.defaults!.fit };
   }
 
@@ -432,7 +514,7 @@ class Studio {
       const settings = (key: string, value: unknown) => (key === '' ? { fit, build } : value);
       download(`${slug(name)}.zip`, zipped(name, meshes, (m) => `latch-test-${m.kind}`, made, settings));
     } catch (e) {
-      this.notice = `Couldn’t make the latch test: ${message(e)}`;
+      this.notice = { text: `Couldn’t make the latch test: ${message(e)}` };
     } finally {
       this.testing = false;
     }
@@ -448,7 +530,7 @@ class Studio {
   /** Parts to export, saying so of any the kernel couldn't finish: they go as built. */
   private unfinished(meshes: PartMesh[]): PartMesh[] {
     const sharp = meshes.filter((m) => !m.step).length;
-    if (sharp) this.notice = `Couldn’t finish ${sharp} of ${meshes.length} parts: they’re exported as built, sharp, with no STEP file.`;
+    if (sharp) this.notice = { text: `Couldn’t finish ${sharp} of ${meshes.length} parts: they’re exported as built, sharp, with no STEP file.` };
     return meshes;
   }
 
@@ -472,13 +554,40 @@ class Studio {
     }
     if (!this.positions.has(id)) {
       const data = bytes ?? (await get<Uint8Array>(id));
-      if (!data) return; // The file is gone; the core reports the device as missing.
+      // Gone, or still to download: the core reports the device as missing.
+      if (!data) return;
       const { scene, positions } = await loadModel(model.file ?? 'model.glb', data.slice().buffer);
       this.positions.set(id, positions);
       this.scenes = { ...this.scenes, [id]: scene };
     }
     const orientation = { front: model.front, up: model.up, scale: model.scale };
     await engine.mesh(id, this.positions.get(id)!, orientation);
+  }
+
+  /**
+   * Download the library's models the rack names by their link and this browser hasn't got, each designed in as it
+   * lands: a maker's server shouldn't keep the rack from showing. Only over https, as the library's are: a rack's file
+   * may be anyone's, and shouldn't make us fetch whatever it names. Another rack opened stops them, and what went
+   * wrong for this one is over: it's gone, or about to be tried again.
+   */
+  private fetchLinks() {
+    this.notice = null;
+    const { signal } = this.downloads;
+    Object.entries(this.doc!.models).forEach(async ([id, model]) => {
+      if (!model.link?.startsWith('https://') || this.positions.has(id)) return;
+      this.downloading++;
+      try {
+        const bytes = new Uint8Array(await (await fetchFile(model.link, undefined, signal)).arrayBuffer());
+        if (signal.aborted) return;
+        await set(id, bytes);
+        await this.register(id, model, bytes);
+        await this.generate();
+      } catch (e) {
+        if (!signal.aborted) this.notice = { text: `Couldn’t download ${model.name}: ${message(e)}`, retry: () => this.fetchLinks() };
+      } finally {
+        this.downloading--;
+      }
+    });
   }
 }
 
@@ -496,10 +605,13 @@ function turned({ front, up }: Model): (v: Size) => Direction {
   };
 }
 
-const KINDS: Record<PartKind, string> = { faceplate: 'Faceplate', leftEar: 'Left ear', rightEar: 'Right ear', cage: 'Cage', clip: 'Clip' };
+const KINDS: Record<PartKind | 'device', string> = { faceplate: 'Faceplate', leftEar: 'Left ear', rightEar: 'Right ear', cage: 'Cage', clip: 'Clip', device: 'Device' };
 
-/** Unique in the rack: where two devices in a row share a name, their place in it tells them apart. */
-export function partName(m: PartMesh): string {
+/**
+ * Unique in the rack: where two devices in a row share a name, their place in it tells them apart. Of a part, or with
+ * kind `device`, of a device's model.
+ */
+export function partName(m: Pick<PartMesh, 'row' | 'device'> & { kind: PartKind | 'device' }): string {
   const name = studio.doc?.models[studio.designed(m.row, m.device) ?? '']?.name;
   const named = (studio.made?.rows[m.row]?.devices ?? []).filter((id) => studio.doc?.models[id]?.name === name);
   const which = name && named.length > 1 ? `${name} (${m.device! + 1})` : name;
@@ -559,5 +671,26 @@ export function describe(issue: Issue): string {
       return `Its ${KINDS[issue.part].toLowerCase()} couldn’t be finished, so it stays as built, with sharp edges and no STEP file: ${issue.why}`;
     case 'stretched':
       return `Its ${KINDS[issue.part].toLowerCase()} is stretched: pieces of it that should meet don’t quite, so the CAD kernel takes points up to ${issue.by.toFixed(2)} mm apart for one. It prints as it shows, but may keep its edges sharp. Changing a clearance or the walls a little usually gets round it.`;
+    case 'tooBig': {
+      const { part, size, bed, ears, room } = issue;
+      const ear = 'align the panel’s devices towards this ear';
+      const beside: Record<PartKind, string> = {
+        faceplate: `give the device less of the ${mm(room)} of room beside it, spread out or for cables`,
+        leftEar: ear,
+        rightEar: ear,
+        cage: `give the device less of its ${mm(room)} of room for cables`,
+        clip: '',
+      };
+      // Only what would make it smaller: a bigger bed always does.
+      const fixes = [
+        'Set a bigger printer bed',
+        ...(['left', 'right'] as const).filter((_, i) => ears[i]).map((side) => `choose Rack ear, clipped on for the panel’s ${side} end`),
+        ...(round(room) > 0 ? [beside[part]] : []),
+      ];
+      const how = fixes.length > 1 ? `${fixes.slice(0, -1).join('; ')}; or ${fixes.at(-1)}` : fixes[0];
+      const why = part === 'cage' ? ' It prints standing on its back.' : part === 'clip' ? ' It’s as long as the panel is tall.' : '';
+      const said = (v: number[]) => `${v.map(round).join(' × ')} mm`;
+      return `Its ${KINDS[part].toLowerCase()} doesn’t fit the printer bed, even turned or across it: it prints ${said(size)}, on a bed of ${said(bed)}.${why} ${how}.`;
+    }
   }
 }

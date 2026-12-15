@@ -2,12 +2,16 @@
 
 use glam::{DVec2, DVec3};
 
-use super::{BAND, COLUMN, DeviceFit, RAIL, ROUND, STEP, STRAIGHT, span};
+use super::{BAND, COLUMN, DeviceFit, LAND, RAIL, ROUND, SHOULDER, STEP, STRAIGHT, span};
 use crate::csg::Solid;
 use crate::poly::{self, Contour, P2};
+use crate::rack::Front;
 
-/// The share of the device's depth that the cage's side walls hold closed, from the cage's back.
+/// The share of the device's depth that the cage's side walls hold closed in front of where its back rests.
 const CLOSED: f64 = 0.2;
+/// No side opening is taller along the cage than this: a taller one is split by braces a rail wide, so the columns
+/// above and below it don't wobble as the cage prints.
+const TALL: f64 = 100.0;
 /// The longest an opening's top edge may bridge when the cage prints standing on its back.
 const BRIDGE: f64 = 30.0;
 /// A wall turns at a corner, rather than running on, past this sine of its angle.
@@ -21,10 +25,11 @@ impl DeviceFit {
     /// give way: the sides' are small enough. Between the latch's tongues the top and bottom ones reach the collar's
     /// band, a BAND clear of their free ends, and further back the outermost step out beside the tongues, leaning
     /// `Build::overhang`, a rail short of their slits, to the wall's ends. Where the tongues leave no room between
-    /// them, the openings stop a rail short of them. The sides stay closed further from the back, where they hold up
-    /// the device's back corners. Its cavity in the mount's frame is `cavity`, `shift` from the device's; the `stops`
-    /// are where the pads of a latched wall's tongues end towards the middle, and `behind` how far forward the openings
-    /// behind the tongues reach.
+    /// them, the openings stop a rail short of them. The sides stay closed where they hold up the device's back
+    /// corners and round its shoulders, are braced where they'd be taller than TALL, and behind a blank faceplate run
+    /// on through that band to the collar. Its cavity in the mount's frame is `cavity`, `shift` from the device's; the
+    /// `stops` are where the pads of a latched wall's tongues end towards the middle, and `behind` how far forward the
+    /// openings behind the tongues reach.
     pub(super) fn vents(
         &self,
         cavity: &[Contour],
@@ -37,21 +42,25 @@ impl DeviceFit {
         let (clo, chi) = self.bounds();
         let (ilo, ihi) = (clo[1] + shift.y, chi[1] + shift.y);
         let mut vents = Vec::new();
-        let (v0, front, closed) = (end + RAIL, z_collar - BAND, end + RAIL.max(CLOSED * self.size.z));
+        let (v0, front) = (end + RAIL, z_collar - BAND);
+        // The sides open behind where the device's back rests too, with room there, short of its shoulders.
+        let (rest, closed) = (self.z_rest - SHOULDER - LAND - RAIL, self.z_rest + RAIL.max(CLOSED * self.size.z));
+        // Behind a blank faceplate they run on to the collar: cables leave through them.
+        let ahead = if self.front == Front::Blank { z_collar } else { front };
+        let sides: Vec<[f64; 2]> = [[v0, rest], [closed, ahead]].into_iter().flat_map(|[a, b]| braced(a, b)).collect();
         for ring in cavity {
             let corners = unrolled(ring);
             let m = corners.len() - 1;
             let at = |i: usize| DVec2::from(corners[i].1);
-            let level = |i: usize| (at(i + 1).y - at(i).y).abs() <= STRAIGHT;
             let longest = |i: &usize, j: &usize| {
                 (corners[*i + 1].0 - corners[*i].0).total_cmp(&(corners[*j + 1].0 - corners[*j].0))
             };
-            // The ceiling's flat stretch, and the run of stretches facing up round it.
+            // The ceiling's flat stretch, and the run of stretches facing up round it. A stretch strays STRAIGHT from
+            // its line, so the ceiling's may end twice that under the top: no tighter, or a top that's a hair off
+            // level, as a scanned device's is, has no ceiling, and its cage no openings.
             let up = |i: usize| at(i).x - at(i + 1).x >= (at(i + 1).y - at(i).y).abs();
-            let Some(ceiling) = (0..m).filter(|&i| level(i) && (at(i).y - ihi).abs() <= STRAIGHT).max_by(longest)
-            else {
-                continue;
-            };
+            let top = |i: &usize| up(*i) && ihi - at(*i).y.min(at(*i + 1).y) <= 2.0 * STRAIGHT;
+            let Some(ceiling) = (0..m).filter(top).max_by(longest) else { continue };
             let (mut t0, mut t1) = (ceiling, ceiling + 1);
             while t0 > 0 && up(t0 - 1) {
                 t0 -= 1;
@@ -77,15 +86,16 @@ impl DeviceFit {
                 u.perp_dot(v) < -BEND * u.length() * v.length()
             };
             // Where that climb is the step up into the room for cables beside the device, they start past its nose,
-            // on the room's floor, and so run round the room.
-            let nose = |u: f64| (1..m).filter(concave).map(s).filter(move |c| (c - u).abs() < STEP);
-            let rise = rise.map(|r| nose(r).fold(r, |r, c| r.max(c + ROUND)));
-            let fall = fall.map(|f| nose(f).fold(f, |f, c| f.min(c - ROUND)));
-            // Each wall: its name, where its openings may go, which of the latch's walls it is, and from where they
-            // open.
-            let floor = level(0) && (at(0).y - ilo).abs() <= STRAIGHT;
-            // Top and bottom leave as much wall at the device's ends, which is where the shoulders stand that keep
-            // one with room in front of it or behind (see `cavity`).
+            // on the room's floor, and so run round the room; and past where the floor that runs flat under a round
+            // device's tongues gives way to the device (see `cavity`): past any such corner from there to halfway up.
+            let low = |i: &usize| at(*i).y < (ilo + ihi) / 2.0;
+            let nose = |side: std::ops::Range<usize>| side.filter(concave).filter(low).map(s);
+            let rise = rise.map(|r| nose(1..t0).filter(|c| *c > r - STEP).fold(r, |r, c| r.max(c + ROUND)));
+            let fall = fall.map(|f| nose(t1 + 1..m).filter(|c| *c < f + STEP).fold(f, |f, c| f.min(c - ROUND)));
+            // Each wall: its name, where its openings may go, and which of the latch's walls it is.
+            let floor = (at(1).y - at(0).y).abs() <= STRAIGHT && (at(0).y - ilo).abs() <= STRAIGHT;
+            // Top and bottom leave as much wall at the device's ends, which is where the shoulders stand that one
+            // with room behind it rests on (see `cavity`).
             let column = COLUMN - RAIL / 2.0;
             let ends = self.size.x / 2.0 + self.fit.cage - column;
             let bottom = [
@@ -98,10 +108,10 @@ impl DeviceFit {
             let down_to =
                 |f: f64| (1..m).filter(concave).map(|i| s(i) + ROUND).filter(|&u| u < f).fold(f64::MIN, f64::max);
             let walls = [
-                floor.then_some(("bottom openings", bottom, Some((0, 0)), v0)),
-                Some(("top openings", top, Some((1, ceiling)), v0)),
-                rise.map(|r| ("side openings", [r, (s(t0) - RAIL / 2.0).min(up_to(r))], None, closed)),
-                fall.map(|f| ("side openings", [(s(t1) + RAIL / 2.0).max(down_to(f)), f], None, closed)),
+                floor.then_some(("bottom openings", bottom, Some((0, 0)))),
+                Some(("top openings", top, Some((1, ceiling)))),
+                rise.map(|r| ("side openings", [r, (s(t0) - RAIL / 2.0).min(up_to(r))], None)),
+                fall.map(|f| ("side openings", [(s(t1) + RAIL / 2.0).max(down_to(f)), f], None)),
             ];
             // An opening's ends are cut square to the wall where they are, which round a curve leans: they keep
             // ROUND clear of a stretch's ends, where a cut square to one stretch would meet the next's. Facets of
@@ -109,7 +119,7 @@ impl DeviceFit {
             let long = |i: &usize| s(*i + 1) - s(*i) >= 2.0 * ROUND;
             let onto = |u: f64| (0..m).filter(long).find(|&i| s(i + 1) - ROUND > u).map(|i| u.max(s(i) + ROUND));
             let back = |u: f64| (0..m).filter(long).rfind(|&i| s(i) + ROUND < u).map(|i| u.min(s(i + 1) - ROUND));
-            for (name, [lo, hi], latch, v0) in walls.into_iter().flatten() {
+            for (name, [lo, hi], latch) in walls.into_iter().flatten() {
                 let (Some(lo), Some(hi)) = (onto(lo), back(hi)) else { continue };
                 // The bridge goes on the longest straight stretch: the latch's flat one in its walls.
                 let stretch = match latch {
@@ -132,7 +142,9 @@ impl DeviceFit {
                         };
                         openings(a, b, v0, v1, [lo, hi], k, bridge, lean)
                     }
-                    None => openings(lo, hi, v0, front, [lo, hi], front, bridge, lean),
+                    None => {
+                        sides.iter().flat_map(|&[a, b]| openings(lo, hi, a, b, [lo, hi], b, bridge, lean)).collect()
+                    }
                 };
                 if !shapes.is_empty() {
                     vents.push(Vent { name, corners: corners.clone(), bridge, openings: shapes });
@@ -233,7 +245,8 @@ fn unrolled(ring: &Contour) -> Vec<(f64, P2)> {
     let length = |i: usize| DVec2::from(corners[i]).distance(DVec2::from(corners[(i + 1) % n]));
     let floor = (0..n)
         .filter(|&i| (corners[i][1] - ylo).abs() <= STRAIGHT && (corners[(i + 1) % n][1] - ylo).abs() <= STRAIGHT);
-    let start = floor.max_by(|&a, &b| length(a).total_cmp(&length(b))).unwrap_or(0);
+    let lowest = (0..n).min_by(|&a, &b| corners[a][1].total_cmp(&corners[b][1])).unwrap_or(0);
+    let start = floor.max_by(|&a, &b| length(a).total_cmp(&length(b))).unwrap_or(lowest);
     let mut s = 0.0;
     (0..=n)
         .map(|k| {
@@ -268,6 +281,13 @@ fn stretches(ring: &Contour) -> Vec<P2> {
         i = j;
     }
     corners
+}
+
+/// From `v0` to `v1` in as few runs as keep each to TALL, as tall as each other, a RAIL's brace between.
+fn braced(v0: f64, v1: f64) -> impl Iterator<Item = [f64; 2]> {
+    let n = ((v1 - v0 + RAIL) / (TALL + RAIL)).ceil().max(1.0);
+    let tall = (v1 - v0 - (n - 1.0) * RAIL) / n;
+    (0..n as usize).map(move |i| v0 + i as f64 * (tall + RAIL)).map(move |v| [v, v + tall])
 }
 
 /// Openings in a wall, `u` across and `v` along the cage, as few and as big as bridges allow.
@@ -326,7 +346,10 @@ fn openings(
     let [b0, b1] = bridge.map(|b| b.clamp(l, r));
     let roof = [[l, top(l)], [b0, top(b0)], [b0, v1 + 1.0], [b1, v1 + 1.0], [b1, top(b1)], [r, top(r)]];
     let roof = [roof.to_vec(), vec![[r, v0 - 1.0], [l, v0 - 1.0]]].concat();
-    poly::intersection(&poly::union_polygons(all), &vec![vec![roof]]).into_iter().flatten().collect()
+    // What the roof leaves of one beyond the bridge may be a pinhole: none smaller than we'd start.
+    let big =
+        |o: &Contour| poly::bounds(&vec![vec![o.clone()]]).is_some_and(|(a, b)| (b[0] - a[0]).min(b[1] - a[1]) >= RAIL);
+    poly::intersection(&poly::union_polygons(all), &vec![vec![roof]]).into_iter().flatten().filter(big).collect()
 }
 
 #[cfg(test)]

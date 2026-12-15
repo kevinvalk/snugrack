@@ -1,4 +1,4 @@
-// MCP server for feedback during development: an agent reads the user's notes, pinned to spots on the model or the
+// MCP server for feedback during development: an agent reads the user's notes, pinned to spots in the rack or the
 // interface with the code they trace back to, replies and resolves them, and looks at the app itself: the one open
 // in the user's browser, or one of its own, where it sees its work before it says it's done. Notes come from
 // .feedback/; an app is reached through its dev server. `.mcp.json` starts us.
@@ -51,7 +51,7 @@ server.registerTool(
   'feedback_get',
   {
     description:
-      'One note in full: the thread; where it\'s pinned (a UI element, or spots on parts, each with the corner, edge or face there; the labeled pieces of the part\'s tree nearest it, with how far off each lies in mm: on a face as designed 0, on a round the kernel made a little off two; on an edge, why the finisher left it sharp; and its view); the app at the time (document, selection, view, status); and the screenshots the user saw, one per spot in their order, with what\'s pinned lit up.',
+      'One note in full: the thread; where it\'s pinned (a UI element, or spots on parts or devices, each with the corner, edge or face there; on a part, the labeled pieces of the part\'s tree nearest it, with how far off each lies in mm: on a face as designed 0, on a round the kernel made a little off two; on an edge, why the finisher left it sharp; and its view); the app at the time (document, selection, view, status); and the screenshots the user saw, one per spot in their order, with what\'s pinned lit up.',
     inputSchema: { id: z.string() },
   },
   async ({ id }) => {

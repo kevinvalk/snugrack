@@ -98,8 +98,8 @@ pub struct Hole {
 pub struct Blank {
     /// The device's model, by id.
     pub model: String,
-    /// In front of the device, which then sits that far past the collar and its band, pushed in over ridges in the
-    /// cage's walls, and no less far than those are long; with none, against the faceplate itself.
+    /// In front of the device, which then sits that far behind the faceplate, against posts on it; with none, against
+    /// the faceplate itself.
     pub front: f64,
     /// Behind the device, which then stands on shoulders in the cage's walls; with none, on the struts in its back.
     pub back: f64,
@@ -190,8 +190,12 @@ pub struct Build {
     /// tie posts as the cage prints; the two halves of the point the latch's nubs catch with and the seam's tongue as
     /// the faceplate does.
     pub overhang: f64,
-    /// Print each device's share of a row as its own piece, clipped to its neighbors.
+    /// Print each device's share of a row as its own piece, clipped to its neighbors; or else as few pieces as fit
+    /// the bed. A row with no devices is one plate either way.
     pub split: bool,
+    /// The printer's build volume: width, depth and height. A part too big for it, even turned or across it, is a
+    /// problem, but for the plate of a row with no devices.
+    pub bed: [f64; 3],
     /// Round the edges that run straight up as a part prints, the corners its layers have; without, those stay as
     /// built, sharp: easier to see what made what. Corners the core rounds in its outlines stay round either way.
     pub round: bool,
@@ -277,6 +281,7 @@ impl Default for Build {
             air: 3.0,
             overhang: 55.0,
             split: true,
+            bed: [256.0; 3],
             round: true,
         }
     }

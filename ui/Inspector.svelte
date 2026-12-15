@@ -22,10 +22,11 @@
   }
 
   /** A Build or Fit setting's default, where it differs from it, for its field to say so; otherwise undefined. */
-  function changed(obj: Record<string, any>, key: string): number | boolean | undefined {
+  function changed(obj: Record<string, any>, key: string): number | boolean | number[] | undefined {
     const { fit, build } = studio.doc!.project;
     const defaults: Record<string, any> | undefined = obj === fit ? studio.defaults?.fit : obj === build ? studio.defaults?.build : undefined;
-    return defaults?.[key] === obj[key] ? undefined : defaults?.[key];
+    // As text, so that the printer bed's three numbers compare too.
+    return JSON.stringify(defaults?.[key]) === JSON.stringify(obj[key]) ? undefined : defaults?.[key];
   }
 
   // One part of what's selected, under its heading.
@@ -60,8 +61,8 @@
         title="Default: {said(value)}"
         aria-label="Put {label} back to {said(value)}"
         onclick={(e) => {
-          const input = e.currentTarget.closest('div')?.querySelector('input');
-          obj[key] = value;
+          const input = e.currentTarget.closest('div')?.querySelector<HTMLElement>('input, select');
+          obj[key] = $state.snapshot(value);
           input?.focus();
         }}
       >
@@ -180,12 +181,12 @@
           <p class="text-muted">Its model is gone. Remove it and import the model again.</p>
         {:else}
           <label class={field}>Name <input class="input" bind:value={model.name} /></label>
+          <p class="text-muted">Use <SquareMousePointer size={14} class="inline" /> Set front in the view to click the side of the device that goes against its faceplate{model.box ? ', which swaps its sizes to match' : ''}.</p>
           {#if model.box}
             {#each ['Width', 'Height', 'Depth'] as label, k (label)}
               {@render num(label, model.box, String(k), 0.5, { onchange: () => studio.reshape(id) })}
             {/each}
           {:else}
-            <p class="text-muted">Use <SquareMousePointer size={14} class="inline" /> Set front in the view to click the side of the device that goes against its faceplate.</p>
             <div class={field}>
               Turn
               <span class="flex gap-1">
@@ -259,8 +260,8 @@
             <input class={knob} type="checkbox" checked={!!blank} onchange={(e) => (e.currentTarget.checked = studio.setBlank(id, e.currentTarget.checked))} />
           </label>
           {#if blank}
-            <p class="text-muted">Room in the cage for its plugs, the cables bending away and what’s spare of them, round the device as seen from the front; 0 for none. The cage’s back is open: cables leave there.</p>
-            {@render num('Room in front', blank, 'front', 5, { hint: 'The device sits this far past the collar and the cage’s band behind it, pushed in until it clicks past low ridges in the cage’s walls; with 0, against the faceplate itself' })}
+            <p class="text-muted">Room in the cage for its plugs, the cables bending away and what’s spare of them, round the device as seen from the front; 0 for none. The cage’s back is open: cables leave there, or through the openings in its sides.</p>
+            {@render num('Room in front', blank, 'front', 5, { hint: 'The device sits this far behind the faceplate, against two posts on it; with 0, against the faceplate itself' })}
             {@render num('Room behind', blank, 'back', 5, { hint: 'The cage is this much deeper, and the device stands on shoulders in its walls; with 0, on the struts in the cage’s back' })}
             {#each [['Room left', 'left'], ['Room right', 'right']] as const as [label, key] (key)}
               {@render num(label, blank, key, 5, { hint: 'The cage is this much wider here, and lower than the device by steps at its floor and ceiling, which keep the device where it is' })}
@@ -364,7 +365,37 @@
         {#if (project.rack.kind === 'fit' || project.rack.kind === 'custom') && studio.design}
           {@render fact('Panel', studio.design.panel.width.toFixed(1), 'mm', 'With ears and their holes as far past the rails as on a 19″ rack')}
         {/if}
-        {@render toggle('Separate pieces', project.build, 'split', 'Print each device’s share of a panel on its own, clipped to its neighbors, for smaller printer beds. Ears join the end pieces or clip on, per panel.')}
+        <div class="relative">
+          <label class={field} title="How each panel’s faceplate is cut into pieces that clip together on the back. Ears join the end pieces or clip on, per panel">
+            Faceplate pieces
+            <select class="input" bind:value={project.build.split}>
+              <option value={true} title="Each device’s share of a panel prints on its own, clipped to its neighbors">One per device</option>
+              <option value={false} title="Neighboring devices share a piece, with no joint between them, as long as it fits the printer bed">As few as fit the bed</option>
+            </select>
+          </label>
+          {@render back('Faceplate pieces', project.build, 'split', (v) => (v ? 'One per device' : 'As few as fit the bed'))}
+        </div>
+        <div role="group" aria-label="Printer bed" title="Your printer’s build volume: width, depth and height. A part too big for it, even turned or across it, shows as a problem">
+          <p class="flex min-h-9 items-center">Printer bed</p>
+          <div class="relative">
+            <div class="flex items-center gap-1 pr-7">
+              {#each ['width', 'depth', 'height'] as axis, i (axis)}
+                {#if i}<span class="text-muted" aria-hidden="true">×</span>{/if}
+                <input
+                  class="input w-full min-w-0 text-right"
+                  type="number"
+                  step="1"
+                  min="1"
+                  aria-label="Bed {axis}"
+                  value={project.build.bed[i]}
+                  oninput={(e) => e.currentTarget.valueAsNumber > 0 && (project.build.bed[i] = e.currentTarget.valueAsNumber)}
+                />
+              {/each}
+              <span class={unit}>mm</span>
+            </div>
+            {@render back('Printer bed', project.build, 'bed', (v) => `${v.join(' × ')} mm`)}
+          </div>
+        </div>
         {@render fact('Parts', String(studio.design?.meshes.length ?? 0))}
         {@render fact('Filament', studio.grams.toFixed(0), 'g')}
       </section>

@@ -44,11 +44,12 @@ const CLEAR = 10;
 const SPREAD = 25;
 
 export type Camera = { position: number[]; target: number[] };
-type Part = { row: number; kind: PartKind; device: number | null };
+/** A part, or with kind `device`, a device's model, which the explode leaves where it is. */
+type Part = { row: number; kind: PartKind | 'device'; device: number | null };
 /**
- * What's under the pointer on a part, for pinning feedback to it, in development: the spot and where its surface
- * faces, and what the measure tool sees there: a corner or a spot, an edge by its ends, or the face. All as in the
- * assembled rack, so they follow the part when the view explodes.
+ * What's under the pointer on a part or a device, for pinning feedback to it, in development: the spot and where its
+ * surface faces, and what the measure tool sees there: a corner or a spot, an edge by its ends, or the face. All as
+ * in the assembled rack, so they follow a part when the view explodes.
  */
 export type Probe = {
   point: number[];
@@ -293,7 +294,7 @@ export class Viewer {
   }
 
   /** Device models to show, each placed by its rack matrix. */
-  setDevices(instances: { model: THREE.Object3D; matrix: number[]; place: Place; box: boolean }[]) {
+  setDevices(instances: { model: THREE.Object3D; matrix: number[]; place: Place }[]) {
     // The same ones where they were, as when a finished part takes the place of another, stay, and what's measured
     // on them.
     const placed = JSON.stringify(instances.map(({ model, matrix, place }) => [model.uuid, matrix, place]));
@@ -303,7 +304,7 @@ export class Viewer {
     this.devices.clear();
     this.ruler.pick(null);
     clear(this.sides);
-    for (const { model, matrix, place, box } of instances) {
+    for (const { model, matrix, place } of instances) {
       const copy = model.clone();
       copy.matrixAutoUpdate = false;
       copy.matrix.fromArray(matrix);
@@ -312,8 +313,6 @@ export class Viewer {
         for (const m of [(o as THREE.Mesh).material ?? []].flat()) m.clippingPlanes = [this.clip];
       });
       this.devices.add(copy);
-      // A box's sizes say which way it faces: it has no front to set.
-      if (box) continue;
 
       // Its matrix set by hand, the copy's world matrix only follows when forced to.
       copy.updateMatrixWorld(true);
@@ -467,19 +466,23 @@ export class Viewer {
     this.apply();
   }
 
-  /** What's under the pointer on a part, which lights up as it does when measuring; without a pointer, the light goes out. */
+  /**
+   * What's under the pointer on a part or a device, which lights up as it does when measuring; without a pointer, the
+   * light goes out.
+   */
   probe(e?: MouseEvent): Probe | null {
     const ray = e && this.ray(e);
-    const hit = ray && this.hit(ray, false);
-    const data = hit?.object.parent?.userData;
-    const found = hit?.face && data ? featureAt(hit, ray!.ray, REACH * pixel(this.camera, hit.distance, this.host.clientHeight), false) : null;
+    const hit = ray && this.hit(ray);
+    const on = owner(hit);
+    const found = hit?.face && on ? featureAt(hit, ray!.ray, REACH * pixel(this.camera, hit.distance, this.host.clientHeight), false) : null;
     this.ruler.hover(found);
     this.dirty = true;
-    if (!hit?.face || !data || !found) return null;
-    const placed = (v: THREE.Vector3) => v.clone().applyMatrix4(hit.object.matrixWorld).sub(data.offset).toArray();
-    const feature = found.kind === 'edge' ? { kind: found.kind, a: placed(found.a), b: placed(found.b) } : found.kind === 'point' ? { kind: found.kind, at: placed(found.at) } : { kind: found.kind };
+    if (!hit?.face || !on || !found) return null;
+    const { row, device, kind = 'device', offset = new THREE.Vector3() } = on.userData;
+    const at = (v: THREE.Vector3) => v.clone().applyMatrix4(hit.object.matrixWorld).sub(offset).toArray();
+    const feature = found.kind === 'edge' ? { kind: found.kind, a: at(found.a), b: at(found.b) } : found.kind === 'point' ? { kind: found.kind, at: at(found.at) } : { kind: found.kind };
     const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-    return { point: hit.point.clone().sub(data.offset).toArray(), normal: normal.toArray(), part: { row: data.row, kind: data.kind, device: data.device }, feature };
+    return { point: hit.point.clone().sub(offset).toArray(), normal: normal.toArray(), part: { row, kind, device }, feature };
   }
 
   /** Where the camera is and what it looks at. */
@@ -493,7 +496,7 @@ export class Viewer {
     this.dirty = true;
   }
 
-  /** Pins at spots on parts, as `probe` gives them, drawn over everything. They move with their part. */
+  /** Pins at spots on parts and devices, as `probe` gives them, drawn over everything. They move with their part. */
   setMarkers(pins: { point: number[]; part: Part; color: number }[]) {
     clear(this.markers);
     for (const { point, part, color } of pins) {
@@ -523,11 +526,11 @@ export class Viewer {
     if (depth > 0) this.controls.target.copy(this.camera.position).addScaledVector(view, depth);
   }
 
-  /** The nearest surface shown under the pointer, of a part or a device (unless left out), unless a section cuts it away. */
-  private hit(ray: THREE.Raycaster, devices = true): THREE.Intersection | undefined {
+  /** The nearest surface shown under the pointer, of a part or a device, unless a section cuts it away. */
+  private hit(ray: THREE.Raycaster): THREE.Intersection | undefined {
     // Of a part, only its surface: the rest are marks drawn on it, and testing them costs as much.
     const surfaces = this.parts.children.filter((p) => p.visible).map((p) => p.getObjectByName('surface')!);
-    const shown = [...surfaces, ...(devices && this.devices.visible ? this.devices.children : [])];
+    const shown = [...surfaces, ...(this.devices.visible ? this.devices.children : [])];
     return ray.intersectObjects(shown, true).find((h) => (h.object as THREE.Mesh).isMesh && this.clip.distanceToPoint(h.point) >= 0);
   }
 
@@ -581,13 +584,18 @@ export class Viewer {
     const ray = this.ray(e);
     if (this.holeAt(ray)) return;
     const hit = this.hit(ray);
-    let target = hit?.object;
-    while (target && target.userData.row === undefined) target = target.parent ?? undefined;
-    const data = target?.userData;
+    const data = owner(hit)?.userData;
     if (tool !== 'hole') this.on.pick(data ? { row: data.row, device: data.device } : null);
     else if (data && (data.kind === undefined || data.layer === 'faceplate')) {
       const spot = hit!.point.clone().sub(data.offset ?? new THREE.Vector3());
       this.on.hole({ row: data.row, device: data.kind === undefined || data.kind === 'faceplate' ? data.device : null }, spot.x, spot.y);
     }
   }
+}
+
+/** What a hit is on that knows its place in the rack: the part, or the device's copy, its mesh is in. */
+function owner(hit?: THREE.Intersection): THREE.Object3D | undefined {
+  let on = hit?.object;
+  while (on && on.userData.row === undefined) on = on.parent ?? undefined;
+  return on;
 }

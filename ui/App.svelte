@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { Download, LoaderCircle, Moon, Pencil, RefreshCw, Sun, SunMoon, X } from '@lucide/svelte';
+  import { Download, FolderOpen, LoaderCircle, Moon, Pencil, RefreshCw, Save, Sun, SunMoon, X } from '@lucide/svelte';
   import Inspector from './Inspector.svelte';
   import RackPanel from './RackPanel.svelte';
   import { partName, studio } from './studio.svelte.ts';
   import Viewport from './viewport/Viewport.svelte';
 
-  studio.open();
+  studio.start();
 
   $effect(() => studio.save());
 
@@ -34,15 +34,37 @@
     </div>
     <!-- The rack's name is the page's title, centered, and edits in place, as a document's name does in Google Docs
          or Figma: a field that reads as a title, with a pencil that says it edits. Its frame shows on hover and holds
-         the focus ring, so the ring goes round the pencil rather than through it. -->
+         the focus ring, so the ring goes round the pencil rather than through it. Beside it, the rack as a file. -->
     {#if studio.doc}
-      <label
-        class="flex h-8 min-w-0 cursor-text items-center gap-1.5 rounded-lg border border-transparent px-2 text-muted focus-within:border-line focus-within:bg-raised focus-within:text-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent hover:border-line hover:bg-raised hover:text-ink"
-        title="Rename this rack"
-      >
-        <input class="min-w-0 bg-transparent text-lg font-semibold text-ink outline-none [field-sizing:content]" aria-label="Rack name" bind:value={studio.doc.name} />
-        <Pencil size={14} class="shrink-0" />
-      </label>
+      <div class="flex min-w-0 items-center gap-1">
+        <label
+          class="flex h-8 min-w-0 cursor-text items-center gap-1.5 rounded-lg border border-transparent px-2 text-muted focus-within:border-line focus-within:bg-raised focus-within:text-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent hover:border-line hover:bg-raised hover:text-ink"
+          title="Rename this rack"
+        >
+          <input class="min-w-0 bg-transparent text-lg font-semibold text-ink outline-none [field-sizing:content]" aria-label="Rack name" bind:value={studio.doc.name} />
+          <Pencil size={14} class="shrink-0" />
+        </label>
+        <button
+          class="btn btn-quiet"
+          aria-label="Save rack"
+          title="Save rack as a file, with the models you imported. Those from the library it names by their link, to download again."
+          onclick={() => studio.saveFile()}><Save size={16} /></button
+        >
+        <label class="btn btn-quiet" title="Open rack…: a file saved with Save rack, in place of this one">
+          <FolderOpen size={16} />
+          <input
+            class="sr-only"
+            type="file"
+            accept=".snugrack"
+            aria-label="Open rack…"
+            onchange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              if (file) studio.openFile(file);
+              e.currentTarget.value = '';
+            }}
+          />
+        </label>
+      </div>
     {/if}
 
     <div class="col-start-3 flex min-w-0 items-center justify-end gap-2">
@@ -54,9 +76,11 @@
 
       <span class="inline-flex items-center gap-1.5 whitespace-nowrap text-muted" role="status" data-designs={studio.designs}>
         {#if studio.notice}
-          <span class="text-danger">{studio.notice}</span>
+          <span class="text-danger">{studio.notice.text}</span>
+          {#if studio.notice.retry}<button class="btn btn-quiet" onclick={studio.notice.retry}>Try again</button>{/if}
           <button class="btn btn-quiet" aria-label="Dismiss" title="Dismiss" onclick={() => (studio.notice = null)}><X size={16} /></button>
         {/if}
+        {#if studio.downloading}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Downloading {studio.downloading === 1 ? 'a model' : `${studio.downloading} models`}…</span>{/if}
         {#if studio.testing}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Making the latch test…</span>{/if}
         {#if studio.status.busy}
           <LoaderCircle size={14} class="animate-spin" /> Designing…

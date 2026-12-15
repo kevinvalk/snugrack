@@ -65,8 +65,9 @@
 }
 
 @layer components {
+  /* A label that wraps a hidden file input shows its focus ring as a button's own. */
   .btn {
-    @apply inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-raised px-3 whitespace-nowrap hover:border-accent/50 disabled:cursor-default disabled:opacity-50;
+    @apply inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-raised px-3 whitespace-nowrap hover:border-accent/50 disabled:cursor-default disabled:opacity-50 has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent;
   }
 
   /* For lists, toolbars and menus: no frame until hovered or pressed. */

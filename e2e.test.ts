@@ -14,8 +14,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test } from 'node:test';
-import { unzipSync } from 'fflate';
-import { chromium, type Page } from 'playwright';
+import { unzipSync, zipSync } from 'fflate';
+import { chromium, type Page, type Route } from 'playwright';
 import { preview } from 'vite';
 
 const server = await preview({ build: { outDir: 'target/e2e/dist' }, preview: { port: 4174, strictPort: true }, logLevel: 'silent' });
@@ -70,7 +70,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // With the Hole tool, a click on a faceplate puts a hole there for the nearest device, straight through it: here in
   // panel 2's left ear, for its box.
   await nav.getByRole('button', { name: /^Rack/ }).click();
-  const plate = Number(await panel.getByLabel(/^Faceplate/).inputValue());
+  const plate = Number(await panel.getByLabel(/^Faceplate\s+mm/).inputValue());
   await page.getByRole('button', { name: 'Front', exact: true }).click();
   const { width, height } = (await view.boundingBox())!;
   const ear = async () => inspect(await download(page, /^Panel 2 · Left ear/));
@@ -249,10 +249,10 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   }
 
   // A cage is as tall as a 1U panel allows, so the collar has no room round the latch's tongues.
-  const problems = await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents();
-  assert.deepEqual(problems.map((p) => /^Panel 3.*Not latched: the cage, its collar and the latch need/.test(p.trim())), [true], problems.join('\n'));
+  const warned = await problems(page);
+  assert.deepEqual(warned.map((p) => /^Panel 3.*Not latched: the cage, its collar and the latch need/.test(p.trim())), [true], warned.join('\n'));
   // Its text can be selected and copied, and a button of its own selects what it's about, whose parts show it.
-  const problem = page.getByRole('list', { name: 'Problems' }).getByRole('listitem').first();
+  const problem = page.getByRole('listitem').filter({ hasText: 'Not latched' });
   await problem.getByText(/Not latched/).click({ clickCount: 3 });
   assert.match(await page.evaluate(() => getSelection()!.toString()), /Not latched/);
   await problem.getByRole('button', { name: 'Select it' }).click();
@@ -343,6 +343,126 @@ test('a device from the library', { timeout: 120_000 }, async () => {
   await page.close();
 });
 
+test('a rack saved as a file opens again, in place of another, and as the example', { timeout: 180_000 }, async () => {
+  // We never reach a maker's site: a library model downloads as the stand-in.
+  const page = await open((page) => page.route('**/*.glb', (route) => route.fulfill({ body: standInDevice() })));
+  const items = async (page: Page) => (await page.getByRole('navigation').locator('[data-node]').allTextContents()).map(oneLine);
+
+  await page.getByLabel('Rack name').fill('Lab rack');
+  await importModel(page, 0, { name: 'device.glb', mimeType: 'model/gltf-binary', buffer: standInDevice() });
+  await addBox(page, 0);
+  await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
+  await page.getByRole('button', { name: 'Add device' }).nth(1).click();
+  await page.getByRole('button', { name: 'From library…' }).click();
+  await page.getByRole('searchbox').fill('ucg fiber');
+  await designed(page, () => page.getByRole('button', { name: /^Cloud Gateway Fiber/ }).click());
+  const rack = await items(page);
+  assert.deepEqual(rack, ['Rack 19″', 'Panel 1 1U', 'device', 'Box', 'Panel 2 1U', 'UCG-Fiber']);
+  assert.deepEqual(await problems(page), []);
+
+  // The imported model goes in the file, the library's only by its link.
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save rack' }).click()]);
+  assert.equal(file.suggestedFilename(), 'lab-rack.snugrack');
+  const saved = await readFile((await file.path())!);
+  const { 'rack.json': json, ...files } = unzipSync(saved);
+  const { models } = JSON.parse(Buffer.from(json).toString());
+  const id = (name: string) => Object.keys(models).find((id) => models[id].name === name);
+  assert.deepEqual(Object.keys(files), [`models/${id('device')}`]);
+  assert.match(models[id('UCG-Fiber')!].link, /^https:\/\/.*\.glb$/);
+
+  // New rack asks first: dismissed, the rack stays; accepted, an empty one takes its place.
+  const asked: string[] = [];
+  let answer: 'accept' | 'dismiss' = 'dismiss';
+  page.on('dialog', (dialog) => (asked.push(dialog.message()), dialog[answer]()));
+  const rackAction = async (page: Page, name: string) => {
+    await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).hover();
+    await page.getByRole('navigation').getByRole('button', { name }).click();
+  };
+  await rackAction(page, 'New rack');
+  assert.deepEqual(await items(page), rack);
+  answer = 'accept';
+  await designed(page, () => rackAction(page, 'New rack'));
+  assert.deepEqual(await items(page), ['Rack 19″', 'Panel 1 1U']);
+  assert.equal(await page.getByLabel('Rack name').inputValue(), 'My rack');
+
+  // Opened, it asks too, and is back, and what went wrong before is over: here, a file that isn't a rack.
+  await page.getByLabel('Open rack…').setInputFiles({ name: 'notes.snugrack', mimeType: 'application/zip', buffer: Buffer.from('not a rack') });
+  await page.locator('[data-designs]').getByText('Couldn’t open notes.snugrack').waitFor({ timeout: 5_000 });
+  await designed(page, () => page.getByLabel('Open rack…').setInputFiles({ name: 'lab-rack.snugrack', mimeType: 'application/zip', buffer: saved }));
+  assert.equal(await page.getByText('Couldn’t open').count(), 0);
+  assert.deepEqual(asked, [
+    'Throw away this rack and start an empty one? This can’t be undone.',
+    'Throw away this rack and start an empty one? This can’t be undone.',
+    'Throw away this rack and open “Lab rack”? This can’t be undone.',
+  ]);
+  assert.deepEqual(await items(page), rack);
+  assert.equal(await page.getByLabel('Rack name').inputValue(), 'Lab rack');
+  assert.deepEqual(await problems(page), []);
+
+  // A rack's file may be anyone's: a link in it that isn't https is never followed, which leaves its model missing,
+  // and a model file of none of its models doesn't stay.
+  const unsafe = JSON.parse(Buffer.from(json).toString().replaceAll(id('UCG-Fiber')!, 'unsafe'));
+  unsafe.models.unsafe.link = 'http://example.test/ucg.glb';
+  const crafted = zipSync({ 'rack.json': Buffer.from(JSON.stringify(unsafe)), ...files, 'models/stray': Buffer.from('stray') });
+  const requested: string[] = [];
+  page.on('request', (request) => requested.push(request.url()));
+  await designed(page, () => page.getByLabel('Open rack…').setInputFiles({ name: 'unsafe.snugrack', mimeType: 'application/zip', buffer: Buffer.from(crafted) }));
+  const missing = await problems(page);
+  assert.ok(missing.some((p) => /UCG-Fiber: This device’s model is gone/.test(p)), missing.join('\n'));
+  assert.deepEqual(requested.filter((url) => url.startsWith('http://example.test')), []);
+  const stored = await page.evaluate(
+    () =>
+      new Promise<IDBValidKey[]>((done) => {
+        indexedDB.open('keyval-store').onsuccess = (e) => {
+          const keys = (e.target as IDBOpenDBRequest).result.transaction('keyval').objectStore('keyval').getAllKeys();
+          keys.onsuccess = () => done(keys.result);
+        };
+      }),
+  );
+  assert.ok(!stored.includes('stray'), stored.join(', '));
+  await page.close();
+
+  // As the example, a first visit opens it: in a browser of its own, which has none of its models but from the file,
+  // and downloads the library's from its link as the rack shows. The first download is held till New rack has
+  // replaced the rack, and fails then, which the new rack never hears of. Opened again, from Open example, the example
+  // downloads it again: that fails, and works when tried again.
+  let tries = 0;
+  let hold!: (route: Route) => void;
+  const held = new Promise<Route>((done) => (hold = done));
+  const visit = await open(async (page) => {
+    await page.route('**/*.glb', (route) => {
+      const n = tries++;
+      return n === 0 ? hold(route) : n === 1 ? route.abort() : route.fulfill({ body: standInDevice() });
+    });
+    await page.route('**/example.snugrack', (route) => route.fulfill({ body: saved }));
+    page.on('dialog', (dialog) => dialog.accept());
+  });
+  assert.equal(await visit.getByLabel('Rack name').inputValue(), 'Lab rack');
+  assert.deepEqual(await items(visit), rack);
+  const status = visit.locator('[data-designs]');
+  const route = await held;
+  const downloading = status.getByText('Downloading a model');
+  await downloading.waitFor({ timeout: 5_000 });
+  await designed(visit, () => rackAction(visit, 'New rack'));
+  // Once it's no longer downloading, its failure has been handled, whichever rack it was handled for.
+  await route.abort();
+  await downloading.waitFor({ state: 'hidden', timeout: 5_000 });
+  assert.equal(await status.getByText('Couldn’t download').count(), 0);
+  assert.deepEqual(await items(visit), ['Rack 19″', 'Panel 1 1U']);
+
+  await designed(visit, () => rackAction(visit, 'Open example'));
+  assert.deepEqual(await items(visit), rack);
+  assert.equal(await visit.getByLabel('Rack name').inputValue(), 'Lab rack');
+  await status.getByText('Couldn’t download UCG-Fiber').waitFor({ timeout: 5_000 });
+  await visit.locator('header').screenshot({ path: 'test-results/example-failed.png' });
+  await designed(visit, () => status.getByRole('button', { name: 'Try again' }).click());
+  assert.deepEqual(await problems(visit), []);
+  assert.equal(tries, 3);
+  await visit.getByRole('navigation').getByRole('button', { name: /^Rack/ }).hover();
+  await visit.screenshot({ path: 'test-results/example.png' });
+  await visit.close();
+});
+
 test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
@@ -360,16 +480,20 @@ test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () =
   await page.getByRole('button', { name: 'Box', exact: true }).click();
   for (const [room, mm] of [['in front', '25'], ['behind', '0'], ['left', '0'], ['right', '0']]) assert.equal(await page.getByLabel(`Room ${room}`).inputValue(), mm);
   assert.ok(await page.getByText(/^Held by/).isHidden());
-  // With room behind it too: seen from the side, cut near its end, the ridges in front of the device and the shoulders
-  // behind it, in the cage's floor and ceiling.
+  // With room behind it too: seen from the side, cut near its end, the device its room behind the faceplate and the
+  // shoulders behind it, in the cage's floor and ceiling; and from behind, the posts on the faceplate it sits against.
   await designed(page, () => page.getByLabel('Room behind').fill('20'));
-  assert.deepEqual(await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents(), []);
+  assert.deepEqual(await problems(page), []);
   await exportParts(page);
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Side cut' });
   await page.getByLabel('Section position').fill('0.305');
   await page.getByRole('button', { name: 'Side', exact: true }).click();
   await page.screenshot({ path: 'test-results/blank-section.png' });
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'No section' });
+  for (const hidden of ['Devices', 'Cages']) await page.getByRole('button', { name: hidden, exact: true }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.screenshot({ path: 'test-results/blank-posts.png' });
+  for (const shown of ['Devices', 'Cages']) await page.getByRole('button', { name: shown, exact: true }).click();
   await page.getByRole('button', { name: 'Iso' }).click();
   await page.screenshot({ path: 'test-results/blank.png' });
   // One added as a power supply lies against the faceplate, with room at both ends, here more on its right for what's
@@ -380,7 +504,7 @@ test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () =
   for (const [room, mm] of [['in front', '0'], ['behind', '0'], ['left', '40'], ['right', '40']]) assert.equal(await page.getByLabel(`Room ${room}`).inputValue(), mm);
   await designed(page, () => page.getByLabel('Room left').fill('20'));
   await designed(page, () => page.getByLabel('Room right').fill('60'));
-  assert.deepEqual(await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents(), []);
+  assert.deepEqual(await problems(page), []);
   await exportParts(page);
   await page.screenshot({ path: 'test-results/supply.png' });
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Plan cut' });
@@ -389,6 +513,26 @@ test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () =
   await page.getByLabel('Section', { exact: true }).selectOption({ label: 'Depth cut' });
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.screenshot({ path: 'test-results/supply-back.png' });
+
+  // Set front on a box swaps its sizes, the least turn: seen from the side, framed, the side we click goes against
+  // the faceplate, its depth across now. That leaves its top too narrow for the latch's tongues, which run across it.
+  // Set front again, it's as it was.
+  const panel = page.getByRole('complementary', { name: 'Properties' });
+  const sizes = () => Promise.all(['Width', 'Height', 'Depth'].map((label) => panel.getByLabel(label).inputValue()));
+  const side = async () => {
+    await page.getByRole('button', { name: 'Side', exact: true }).click();
+    await designed(page, () => page.getByRole('img', { name: '3D view of the rack' }).click());
+  };
+  await page.getByLabel('Section', { exact: true }).selectOption({ label: 'No section' });
+  await page.getByRole('button', { name: 'Set front' }).click();
+  await side();
+  assert.deepEqual(await sizes(), ['60', '30', '150']);
+  assert.deepEqual((await problems(page)).map((p) => /Not latched: the latch’s tongues need/.test(p)), [true]);
+  await page.getByRole('button', { name: 'Iso' }).click();
+  await page.screenshot({ path: 'test-results/supply-turned.png' });
+  await side();
+  assert.deepEqual(await sizes(), ['150', '30', '60']);
+  assert.deepEqual(await problems(page), []);
   await page.close();
 });
 
@@ -466,7 +610,7 @@ test('real models', { skip: !process.env.SNUGRACK_MODELS, timeout: 600_000 }, as
     await importModel(page, panel, path);
     console.log(`${path}: designed in ${((performance.now() - started) / 1000).toFixed(1)} s`);
   }
-  for (const issue of await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents()) console.log(`warning: ${issue.trim()}`);
+  for (const issue of await problems(page)) console.log(`warning: ${issue.trim()}`);
   await page.getByRole('button', { name: 'Iso' }).click();
   await page.screenshot({ path: 'test-results/real-models.png' });
   await measure(page, 'real-measure');
@@ -483,6 +627,9 @@ test('real models', { skip: !process.env.SNUGRACK_MODELS, timeout: 600_000 }, as
 /** A new page on the app once it shows its first design, so nothing we do races that. `setup` runs before it loads. */
 async function open(setup?: (page: Page) => unknown) {
   const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  // Each test starts from an empty rack, not the example a first visit opens: answered with no zip, as a server
+  // without one may, there's none. A 404 would show as an error in the console.
+  await page.route('**/example.snugrack', (route) => route.fulfill({ body: '' }));
   await setup?.(page);
   await page.goto(server.resolvedUrls!.local[0]);
   await designed(page);
@@ -510,8 +657,7 @@ async function headers(page: Page, name: string) {
 async function exportParts(page: Page, item = /^All parts/, says = /"cage": [\d.]+/) {
   const { 'settings.txt': settings, ...files } = unzipSync(await download(page, item));
   // A part the kernel could only close stretched, or couldn't finish, is a bug of ours, whatever the rack.
-  const problems = await page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents();
-  assert.deepEqual(problems.filter((problem) => /stretched|couldn’t be finished/.test(problem)), []);
+  assert.deepEqual((await problems(page)).filter((problem) => /stretched|couldn’t be finished/.test(problem)), []);
   assert.match(Buffer.from(settings).toString(), /made with SnugRack \d{4}\./);
   assert.match(Buffer.from(settings).toString(), says);
   const most = Number(/"overhang": ([\d.]+)/.exec(Buffer.from(settings).toString())![1]);
@@ -540,6 +686,11 @@ async function download(page: Page, name: RegExp) {
   await page.getByRole('button', { name: 'Export STLs' }).click();
   const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name }).click()]);
   return readFile((await file.path())!);
+}
+
+/** The design's problems, as they read. */
+async function problems(page: Page) {
+  return page.getByRole('list', { name: 'Problems' }).getByRole('listitem').allTextContents();
 }
 
 /** Measure between whatever two things are at either side of the view's middle, and leave a
@@ -700,3 +851,36 @@ function standInDevice(): Buffer {
   header.writeUInt32LE(12 + body.length, 8);
   return Buffer.concat([header, body]);
 }
+
+test('a panel’s faceplate is as few pieces as fit the printer bed', { timeout: 120_000 }, async () => {
+  const page = await open();
+  // A new rack's empty panel is one plate, wider than the bed, which isn't a problem.
+  assert.deepEqual(await problems(page), []);
+  await addBox(page, 0);
+  await addBox(page, 0);
+  await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
+  const panel = page.getByRole('complementary', { name: 'Properties' });
+  await designed(page, () => panel.getByRole('combobox', { name: /^Width/ }).selectOption({ label: 'Fit the devices' }));
+  await designed(page, () => panel.getByLabel('Faceplate pieces').selectOption({ label: 'As few as fit the bed' }));
+  const faceplates = async () => Object.keys(unzipSync(await download(page, /^All parts/))).filter((name) => /faceplate.*\.stl$/i.test(name));
+  // Side by side, the two boxes are too wide for the bed together, and get a piece each.
+  assert.equal((await faceplates()).length, 2);
+  assert.deepEqual(await problems(page), []);
+  const width = panel.getByLabel('Bed width');
+  await designed(page, () => width.fill('500'));
+  await page.screenshot({ path: 'test-results/bed.png' });
+  assert.equal((await faceplates()).length, 1);
+  assert.deepEqual(await problems(page), []);
+  // The bed goes back to its default, as any setting does, and its first field has the focus.
+  await designed(page, () => panel.getByRole('button', { name: 'Put Printer bed back to 256 × 256 × 256 mm' }).click());
+  assert.equal(await width.inputValue(), '256');
+  assert.ok(await width.evaluate((input) => input === document.activeElement));
+  assert.equal((await faceplates()).length, 2);
+  // Too small for a piece, it says only what would help: here, a bigger bed.
+  await designed(page, () => width.fill('150'));
+  await designed(page, () => panel.getByLabel('Bed depth').fill('150'));
+  await page.screenshot({ path: 'test-results/bed-too-small.png' });
+  const said = await problems(page);
+  assert.ok(said.length > 0 && said.every((text) => /doesn’t fit the printer bed.* Set a bigger printer bed\.$/.test(text.trim())), String(said));
+  await page.close();
+});

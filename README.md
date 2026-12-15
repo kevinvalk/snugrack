@@ -16,9 +16,12 @@ just its size, and lays out a whole rack of them at once.
    import its model (GLB or STL), or describe it as a box. With Set front, click the side of it that goes against the
    faceplate. If it comes in the wrong size, measure a feature you know in the view and type its real length. A power
    supply goes in as a box too (New power supply): it lies behind a blank faceplate, in a cage with room for its plugs
-   and spare cable wherever you give it some: at either end, in front and behind. Any device can sit behind a blank
-   faceplate that way.
-2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why.
+   and spare cable wherever you give it some: at either end, in front and behind. With room in front it sits that far
+   behind the faceplate, against two posts on it. Any device can sit behind a blank faceplate that way.
+2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why. Set
+   your **Printer bed** under Rack: a part too big for it, even turned or across it, says so too. **Faceplate pieces**
+   cuts each panel's faceplate into one piece per device, or as few as fit the bed, neighbors sharing a piece where
+   they fit on it together.
 3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
    Fit after a test print: each part says the SnugRack version and its clearances where it's out of sight once
    together, a cage on its floor and a faceplate inside its collar's bottom, the zip of all parts lists every
@@ -34,6 +37,10 @@ just its size, and lays out a whole rack of them at once.
    into its faceplate, its tongues squeezed in, until it clicks: the tab on the cage's top goes into the slot in the
    rim of the faceplate's collar. To take it out again, squeeze the cage's top and bottom just behind the faceplate
    and pull.
+
+Your rack saves in this browser as you go. **Save rack**, beside its name, keeps it as a file with the models you
+imported; those from the library go as links, and download again from their makers when it opens. **Open rack** opens
+such a file in place of this rack, and **New rack**, on the Rack row of the layout, starts an empty one; both ask first.
 
 ## Development
 
@@ -71,6 +78,9 @@ interface, or write a free one. Notes go to `.feedback/` (not committed) with a 
 that made what they point at, and the rack as it was, its device models included. The agent reads and answers them
 through an MCP server (`.mcp.json`, which Claude Code asks you to approve once), and opens a note's rack in a
 headless app of its own to see what it changed.
+
+**Example rack.** A first visit opens `public/example.snugrack`, if it's there, and the Rack row offers it: design a
+rack from library devices, Save rack, and put the file there.
 
 **Device library.** `public/library.json` lists devices whose makers publish 3D models; see `library/README.md` to
 refresh it.

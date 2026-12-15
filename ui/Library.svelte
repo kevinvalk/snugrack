@@ -2,6 +2,7 @@
   // Picks a device from the library and downloads its model in the browser, to import it as if dropped
   // in. Any Add device menu opens it with `commandfor="library"`, and says which row with `data-row`, or by
   // leaving it out, that it's for a device with its own rack ears.
+  import { fetchFile } from './files.ts';
   import { message, studio } from './studio.svelte.ts';
   import type { Direction } from './wasm/snugrack.js';
 
@@ -54,18 +55,10 @@
     const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
     job = { doing: `Downloading ${name}…` };
     try {
-      const response = await fetch(new URL(entry.glb, new URL(LIBRARY, location.href)), { signal });
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-      const total = Number(response.headers.get('content-length'));
-      const chunks: Uint8Array[] = [];
-      let got = 0;
-      for await (const chunk of response.body!) {
-        chunks.push(chunk);
-        got += chunk.length;
-        job = { doing: `Downloading ${name}… ${mb(got)}${total ? ` of ${mb(total)}` : ''} MB` };
-      }
+      const link = new URL(entry.glb, new URL(LIBRARY, location.href)).href;
+      const file = await fetchFile(link, (got, total) => (job = { doing: `Downloading ${name}… ${mb(got)}${total ? ` of ${mb(total)}` : ''} MB` }), signal);
       job = { doing: `Adding ${name}…` };
-      await studio.importModel(new File(chunks as BlobPart[], `${name}.glb`), row, entry);
+      await studio.importModel(new File([file], `${name}.glb`), row, { ...entry, link });
       dialog.close();
     } catch (e) {
       // Closing the dialog cancels the download, and says nothing.

@@ -173,8 +173,9 @@ fn a_cage_goes_in_only_the_right_way_up() {
 /// it stands plain.
 #[test]
 fn a_tab_on_a_stepped_top_stands_plain() {
-    let mut outline = vec![[-75.0, 0.0], [75.0, 0.0], [75.0, 30.0]];
-    outline.extend([[-36.0, 30.0], [-36.0, 31.0], [-37.0, 31.0], [-37.0, 30.0], [-75.0, 30.0]]);
+    // Too narrow for the latch, or the top would run flat under its tongues, at the step's height (see `cavity`).
+    let mut outline = vec![[-40.0, 0.0], [40.0, 0.0], [40.0, 30.0]];
+    outline.extend([[-36.0, 30.0], [-36.0, 31.0], [-37.0, 31.0], [-37.0, 30.0], [-40.0, 30.0]]);
     let m = crate::Device::from(extruded(outline)).fit(&Project::default(), None).unwrap().module(60.0);
     let [(.., [side])] = &m.cage.prisms("tab")[..] else { panic!("not one tab") };
     assert_eq!(side.len(), 4, "{side:?}");
