@@ -14,6 +14,11 @@ use glam::DVec2;
 const NEST_STEP: f64 = 0.5;
 const FOLLOW: f64 = 0.1;
 const SEAT: f64 = 0.05;
+/// A device's face is flat to within this: a model may leave parts of it that far behind the rest, which a look right
+/// on the face misses, leaving plate a hair thin in the opening.
+const FLAT: f64 = 0.001;
+/// The thinnest plate that prints: one layer.
+const LAYER: f64 = 0.2;
 
 /// Looks at what the plate must clear as the device slides in from behind, with its frontmost point `recess`
 /// behind the plate front and its face `face` behind that: a sweep of what's in the plate, and what a sweep that
@@ -30,13 +35,20 @@ pub(super) fn looks(
     let deepest = (p.build.plate - recess).max(face);
     let ahead: Vec<Tri> = tris.iter().filter(|t| t.iter().any(|v| v.z >= -deepest)).copied().collect();
     let clearance = p.fit.nest;
+    // A port at the edge of the face, whose mouth the rounding closes round just behind it, is a notch at the face,
+    // which we'd fill, and a hole a hair deeper, which we cut: plate a hair thick in its mouth. We cut what closes
+    // within a layer from the front, and leave what closes deeper to the plate, as a rim that prints.
+    let mut behind = Sweep::front(&ahead);
+    behind.to(face + LAYER);
+    let holes = behind.holes;
     let look = move |sweep: &mut Sweep, depth: f64| {
-        let s = poly::tidy(sweep.to((depth - recess).max(face)));
+        let s = poly::union(&poly::tidy(sweep.to((depth - recess).max(face + FLAT))), &holes);
         // Not faired: each look would straighten its own way, and on the shallow slopes at the front
         // outlines that wobble against each other by hundredths of a millimeter crease the surface.
         // A notch whose mouth closes leaves a hole, which would be plate standing in the opening, so
         // we fill that too.
-        let hole = poly::offset(&poly::offset(&s, clearance + FAIR + NOTCH), -NOTCH);
+        let hole = poly::fill_holes(&poly::offset(&poly::offset(&s, clearance + FAIR + NOTCH), -NOTCH), 0.0);
+        // The lip comes off what's filled: off a face that's only a rim, as an open tube's, it would leave a sliver.
         let hole = if depth - recess <= face { poly::offset(&hole, -lip) } else { hole };
         (-depth, poly::fill_holes(&poly::tidy(&hole), 0.0))
     };
@@ -97,7 +109,9 @@ pub(super) fn pocket(layers: &[(f64, Vec<Contour>)], base: f64) -> Solid {
     for (z, outlines) in layers {
         let mut next = Vec::new();
         for outline in outlines {
-            let holds = |stack: &Stack| poly::inside(std::slice::from_ref(outline), stack[stack.len() - 1].1[0]);
+            // On its edge counts: one the same there as the last, as along a straight side, still comes round it.
+            let around = vec![vec![outline.clone()]];
+            let holds = |stack: &Stack| covers(&around)(stack[stack.len() - 1].1[0]);
             let (mut inside, rest): (Vec<_>, Vec<_>) = open.into_iter().partition(holds);
             open = rest;
             if inside.len() == 1 {
@@ -151,8 +165,7 @@ fn straight((za, a): &(f64, Shapes), between: &[&(f64, Shapes)], (zb, b): &(f64,
     // Outlines grow with depth: between the surface a little shallower and a little deeper, one is on it, give or
     // take that little.
     let within = |inner: &Shapes, outer: &Shapes| {
-        let all = outer.concat();
-        let on = |p: P2| poly::inside(&all, p) || poly::distance(outer, p) <= poly::RESOLUTION;
+        let on = covers(outer);
         inner.iter().flatten().flatten().all(|&p| on(p))
     };
     between.iter().all(|(zo, o)| {
@@ -165,3 +178,9 @@ fn straight((za, a): &(f64, Shapes), between: &[&(f64, Shapes)], (zb, b): &(f64,
 #[cfg(test)]
 #[path = "nest_test.rs"]
 mod tests;
+
+/// Whether a point lies in `shapes` or on their edge, give or take the grid their points lie on.
+fn covers(shapes: &Shapes) -> impl Fn(P2) -> bool + '_ {
+    let all = shapes.concat();
+    move |p| poly::inside(&all, p) || poly::distance(shapes, p) <= poly::RESOLUTION
+}

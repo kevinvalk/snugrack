@@ -243,7 +243,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   await designed(page, () => view.click({ position: { x: width * 0.43, y: height / 2 } }));
   await page.getByRole('button', { name: 'Set front' }).click();
   // With its tongues printed bent out, it fits a 1U panel only without air under it, and held closer.
-  for (const [label, value] of [['Air under device', '0'], ['Cage clearance', '0.4']]) {
+  for (const [label, value] of [['Air under device', '0'], ['Cage clearance', '0.2']]) {
     await panel.getByLabel(label).fill(value);
     await designed(page, () => panel.getByLabel(label).press('Tab'));
   }

@@ -528,12 +528,17 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         }
         rows.push(RowReport { devices, aside: beside, width: total, room: hi - lo, gaps, units });
 
-        // Each device's cable holes, where it sits: across in the rack, up in the row, and how big round.
+        // Each device's cable holes, where it sits: across in the rack, up in the row, and how big round. All of one
+        // stays between the rails: past them it opens onto a rail, where no cable passes. Not `clamp`, which panics
+        // on a hole wider than the rails.
         let cables: Vec<(f64, f64, f64)> = modules
             .iter()
             .flat_map(|(i, x, m)| {
                 let its = p.holes.iter().filter(|h| h.model == row.devices[*i] && h.diameter > 0.0);
-                its.map(move |h| (x + h.x, m.shift.y + h.y, h.diameter / 2.0))
+                its.map(move |h| {
+                    let r = h.diameter / 2.0;
+                    ((x + h.x).max(r - rails / 2.0).min(rails / 2.0 - r), m.shift.y + h.y, r)
+                })
             })
             .collect();
         // A part that fits the bed no way is a problem of its device's, or of the row's. An empty row is one plate,

@@ -70,11 +70,12 @@ fn the_collar_is_round_inside_and_out() {
     assert!(sharp.iter().all(|q| ends.iter().any(|e| (q[0] - e).abs() < 0.5)), "{sharp:?}, pads end at {ends:?}");
 }
 
-/// Each part says what made it, where it's out of sight once it's together, in front of the openings and clear of
-/// the latch: the cage on its floor, between the bottom tongues and its ridges; the faceplate inside its collar's
-/// bottom. Both in the same figures, TEXT tall where there's room, sunk SINK into the face, and reading from behind
-/// as the cage goes in, the front up: seen from above, x runs to the left. Where there's less room, they're
-/// smaller, and where they'd be smaller than MIN_TEXT, they say nothing.
+/// Each part says what made it, where it's out of sight once it's together, in front of the openings: the cage on its
+/// floor, between the bottom tongues and its ridges, reading from behind as the cage goes in, the front up, so seen
+/// from above x runs to the left; the faceplate on its collar's underside, reading from below, the front up, x to the
+/// right, whatever the device, behind a blank faceplate too. Both in the same figures, TEXT tall where there's room,
+/// sunk SINK into the face. Where there's less room, they're smaller, and where they'd be smaller than MIN_TEXT,
+/// they say nothing.
 #[test]
 fn each_part_says_what_made_it() {
     let mut p = Project::default();
@@ -85,29 +86,34 @@ fn each_part_says_what_made_it() {
     };
     let cage_says = layouts("cage 0.25", "collar 0.2");
     let plate_says = layouts("nest 0.4", "collar 0.2");
-    // At 220 mm, a floor ridge stands in the middle.
-    for (width, said) in [(150.0, true), (220.0, true), (105.0, false)] {
-        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(&p, None).unwrap();
+    // At 220 mm, a floor ridge stands in the middle; at 105 the bottom tongues leave the cage's no room, nor a 75 mm
+    // power supply's behind a blank faceplate.
+    let blank = Some([50.0, 30.0, 0.0, 0.0]);
+    for (width, room, said) in [(150.0, None, true), (220.0, None, true), (105.0, None, false), (75.0, blank, false)] {
+        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(&p, room).unwrap();
         let m = fit.module(60.0);
         let floor = poly::bounds(&fit.cavity).unwrap().0[1] + m.shift.y;
-        let collar = poly::bounds(&vec![m.hollow.profiles("collar")]).unwrap().0[1];
+        let collar = poly::bounds(&m.outside).unwrap().0[1];
         // What the cage's label stands clear of, across: its floor's ridges, and its bottom tongues, in (z, x).
         let bounds = |r: &Contour| poly::bounds(&vec![vec![r.clone()]]).unwrap();
         let mut ridges: Vec<(P2, P2)> = m.cage.profiles("floor ridges").iter().map(bounds).collect();
         let below = m.cage.prisms("tongue cut").into_iter().filter(|(_, hi, _)| *hi < m.shift.y);
         ridges.extend(below.flat_map(|(.., c)| c.iter().map(bounds).map(|(lo, hi)| ([lo[1], lo[0]], [hi[1], hi[0]]))));
-        for (what, solid, lines, face, (z0, z1)) in [
-            ("cage", &m.cage, &cage_says, floor, (z_collar - BAND, -t)),
-            ("faceplate", &m.hollow, &plate_says, collar, (z_collar, -t)),
+        for (what, solid, lines, face, up, (z0, z1)) in [
+            ("cage", &m.cage, &cage_says, floor, true, (z_collar - BAND, -t)),
+            ("faceplate", &m.hollow, &plate_says, collar, false, (z_collar, -t)),
         ] {
             let labels = solid.prisms("label");
-            if !said {
+            if up && !said {
                 assert!(labels.is_empty(), "{width}: the {what} says something");
                 continue;
             }
             // Cut along y: its outlines are (z, x).
             let [(y0, y1, text)] = labels[..] else { panic!("{width}: {} {what} labels", labels.len()) };
-            assert!((y0 - (face - SINK)).abs() < 1e-6 && y1 > face, "{width}: {what} from {y0} to {y1} into {face}");
+            // Sunk SINK into the face, and cut from past it.
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+            let sunk = if up { near(y0, face - SINK) && y1 > face } else { near(y1, face + SINK) && y0 < face };
+            assert!(sunk, "{width}: {what} from {y0} to {y1} into {face}");
             let text: Shapes = text.iter().map(|c| vec![c.iter().map(|q| [q[1], q[0]]).collect()]).collect();
             let (lo, hi) = poly::bounds(&text).unwrap();
             assert!(lo[1] >= z0 + 1.0 - 1e-6 && hi[1] <= z1 - 1.0 + 1e-6, "{width}: {what} z {lo:?} {hi:?}");
@@ -119,8 +125,8 @@ fn each_part_says_what_made_it() {
                     b[0]
                 );
             }
-            // As the text is on one of its layouts, seen from above from behind: x mirrored, the front up. Its
-            // size from how tall it is, which but for the strokes grows with it: full size where there's room.
+            // As the text is on one of its layouts, the front up, x mirrored on the cage's floor. Its size from how
+            // tall it is, which but for the strokes grows with it: full size where there's room.
             let tall = |s: &Shapes| poly::bounds(s).map_or(0.0, |(lo, hi)| hi[1] - lo[1]);
             let (off, size) = lines
                 .iter()
@@ -129,14 +135,16 @@ fn each_part_says_what_made_it() {
                     let size = TEXT * (hi[1] - lo[1] - STROKE) / (full - STROKE);
                     let says = poly::text(lines, size, STROKE);
                     let (slo, shi) = poly::bounds(&says).unwrap();
-                    let at = |p: &P2| [lo[0] + shi[0] - p[0], lo[1] + p[1] - slo[1]];
+                    let x = |p: &P2| if up { lo[0] + shi[0] - p[0] } else { lo[0] + p[0] - slo[0] };
+                    let at = |p: &P2| [x(p), lo[1] + p[1] - slo[1]];
                     let says: Shapes =
                         says.iter().map(|s| s.iter().map(|c| c.iter().map(at).collect()).collect()).collect();
                     (poly::difference(&says, &text).area() + poly::difference(&text, &says).area(), size)
                 })
                 .fold((f64::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a });
             assert!(off < 1e-3, "{width}: the {what}'s text is {off} mm² off");
-            assert!(width != 150.0 || (size - TEXT).abs() < 1e-6, "{width}: the {what}'s text {size} mm tall");
+            let full = width == 150.0 || !up;
+            assert!(!full || (size - TEXT).abs() < 1e-6, "{width}: the {what}'s text {size} mm tall");
         }
     }
     // A collar no deeper than a label's margins says nothing, and still builds.
@@ -145,54 +153,67 @@ fn each_part_says_what_made_it() {
     assert!(m.hollow.prisms("label").is_empty(), "a label in a 2 mm collar");
 }
 
-/// Behind a blank faceplate a device sits its room in front behind the plate, which has no opening, against two
-/// posts on it: on the device's centerline, a quarter of its width in from each end, two fins crossed, a wall thick,
-/// POST long where they meet the device and leaning out to the plate. With no room, the plate itself holds it, and
-/// there are none. The cage's side openings run on to the collar, for its cables.
+/// Behind a blank faceplate a device sits its room in front behind the plate, which has no opening, against two posts
+/// on it: cones on the device's centerline, their feet a millimeter inside its ends, POST across where they meet the
+/// device, POST wider each way at the plate, which they meet in a fillet FILLET big, tangent to both. With no room, the
+/// plate itself holds it, and there are none. The cage's side openings stop a band behind the collar, as every cage's
+/// do, and a slot as wide as a cable runs on from each to it, its end chamfered, flaring out at its start to the
+/// opening's top, so the band beside it doesn't hang free as the cage prints.
 #[test]
 fn a_device_behind_a_blank_faceplate() {
     let (p, room) = (Project::default(), 30.0);
     let device = crate::Device::boxed([150.0, 30.0, 100.0]);
     let fit = device.fit(&p, Some([room, 0.0, 0.0, 0.0])).unwrap();
     let m = fit.module(60.0);
-    let (t, wall) = (p.build.plate, p.build.wall);
+    let t = p.build.plate;
     assert_eq!(fit.front, Front::Blank);
     assert!((fit.recess - (t + room)).abs() < 1e-9 && fit.shoulders.is_empty(), "{}", fit.recess);
     assert!(m.nest.find("nest").is_empty());
     let (face, mid) = (-fit.recess, 15.0 + m.shift.y);
-    let fins = m.holds.prisms("post");
-    assert_eq!(fins.len(), 4);
-    for (lo, hi, profile) in fins {
-        assert!((hi - lo - wall).abs() < 1e-9, "a fin {} thick", hi - lo);
-        // In (z, along it): across, through the centerline, or upright, through a quarter of the width.
-        let across = ((lo + hi) / 2.0 - mid).abs() < 1e-9;
-        assert!(across || ((lo + hi) / 2.0).abs() == 37.5, "a fin at {}", (lo + hi) / 2.0);
-        let fin: Contour = profile[0].iter().map(|&[u, v]| if across { [u, v] } else { [v, u] }).collect();
-        let (a, b) = poly::bounds(&vec![vec![fin.clone()]]).unwrap();
-        let at = if !across {
-            mid
-        } else if a[1] < 0.0 {
-            -37.5
-        } else {
-            37.5
-        };
-        assert!((a[0] - face).abs() < 1e-9 && b[0] == -t + EPS, "from {} to {}", a[0], b[0]);
-        // POST longer each way at the plate's back, and leaning on into the plate.
-        let foot = POST / 2.0 + POST * (room + EPS) / room;
-        assert!((a[1] - at + foot).abs() < 1e-9 && (b[1] - at - foot).abs() < 1e-9, "{a:?} {b:?}");
-        let tip: Vec<f64> = fin.iter().filter(|q| q[0] == a[0]).map(|q| (q[1] - at).abs()).collect();
-        assert!(tip.len() == 2 && tip.iter().all(|u| (u - POST / 2.0).abs() < 1e-9), "{tip:?}");
+    let posts = m.holds.find("post");
+    assert_eq!(posts.len(), 2);
+    for post in posts {
+        let Solid::Revolve { contour, at } = post else { panic!("a post that's no cone: {post:?}") };
+        // How far out it reaches at a z, and where the fillet meets the cone, leaning POST out over its height.
+        let r = |z: f64| contour.iter().filter(|q| (q[1] - z).abs() < 1e-9).map(|q| q[0]).fold(0.0, f64::max);
+        let (lean, wide) = (POST / room, r(-t + EPS));
+        assert!(at[0].abs() == 75.0 - 1.0 - wide && (at[1] - mid).abs() < 1e-9, "a post at {at:?}");
+        assert!(r(face) == POST / 2.0 && r(-t) == wide, "{contour:?}");
+        assert!((wide - (1.5 * POST - lean * FILLET + FILLET * lean.hypot(1.0))).abs() < 1e-9, "{wide}");
+        let arc: Vec<&P2> = contour.iter().filter(|q| q[1] <= -t && q[1] > face).collect();
+        let round = |q: &&P2| ((q[0] - wide).hypot(q[1] + t + FILLET) - FILLET).abs() < 1e-9;
+        assert!(arc.len() > 2 && arc.iter().all(round), "{arc:?}");
+        let end = arc[arc.len() - 1];
+        assert!(((end[0] - POST / 2.0) / (end[1] - face) - lean).abs() < 1e-9, "a cone from {end:?}");
     }
     assert_eq!(m.posts, room);
     // A device too small for them has none.
     let small = crate::Device::boxed([8.0, 30.0, 100.0]).fit(&p, Some([room, 0.0, 0.0, 0.0])).unwrap().module(60.0);
-    assert!(small.holds.prisms("post").is_empty() && small.posts == 0.0);
+    assert!(small.holds.find("post").is_empty() && small.posts == 0.0);
     let against = device.fit(&p, Some([0.0; 4])).unwrap();
-    assert!(against.recess == t && against.module(60.0).holds.prisms("post").is_empty());
-    assert!(device.fit(&p, None).unwrap().module(60.0).holds.prisms("post").is_empty());
-    let open: Vec<[f64; 2]> = vents(&m, "side openings").flat_map(|v| v.openings.iter()).map(along).collect();
+    assert!(against.recess == t && against.module(60.0).holds.find("post").is_empty());
+    assert!(device.fit(&p, None).unwrap().module(60.0).holds.find("post").is_empty());
     let collar = p.build.z_collar();
-    assert!(!open.is_empty() && open.iter().all(|[lo, hi]| *lo < face && *hi == collar), "no way out: {open:?}");
+    let (slots, open): (Vec<&Contour>, Vec<_>) =
+        vents(&m, "side openings").flat_map(|v| v.openings.iter()).partition(|o| along(o)[1] == collar);
+    assert!(!open.is_empty() && open.iter().all(|o| along(o)[0] < face && along(o)[1] == collar - BAND), "{open:?}");
+    // How wide one is at a v: where it leaves its opening, and at its end, chamfered RAIL / 2 * lean up from there.
+    let wide = |o: &Contour, v: f64| {
+        let us: Vec<f64> = o.iter().filter(|q| (q[1] - v).abs() < 1e-9).map(|q| q[0]).collect();
+        us.iter().copied().fold(f64::MIN, f64::max) - us.iter().copied().fold(f64::MAX, f64::min)
+    };
+    // Where it leaves an opening whose flat top is wider, it flares out to that top's ends, leaning as its chamfers.
+    let (lean, v1) = (p.build.lean(), collar - BAND);
+    let h = RAIL / 2.0 * lean;
+    let chamfered = |(o, top): (&&Contour, f64)| {
+        let flare = v1 + (top - 10.0) / 2.0 * lean;
+        [(v1, top), (flare, 10.0), (collar - h, 10.0), (collar, 10.0 - RAIL)]
+            .iter()
+            .all(|&(v, w)| (wide(o, v) - w).abs() < 1e-9)
+    };
+    let tops: Vec<f64> = open.iter().map(|o| wide(o, v1)).collect();
+    assert!(tops.iter().any(|&w| w > 10.0 + 1.0), "{tops:?}: no slot narrower than its opening's top");
+    assert!(slots.len() == open.len() && slots.iter().zip(tops).all(chamfered), "{slots:?}");
 }
 
 /// Under a box, the gussets are as tall as the air and what the cavity is faired by, up to the rail along the
@@ -456,7 +477,9 @@ fn round_below(width: f64, height: f64, deep: f64) -> Contour {
 
 /// A device that's round below has no flat stretch for the latch's bottom tongues: lying on the cage's floor, its
 /// floor runs flat under it anyway, just as far as they need, and it latches. Beside that flat, where the floor
-/// gives way to the device again, the side openings start: both sides have theirs, and the floor its own.
+/// gives way to the device again, the side openings start: both sides have theirs, and the floor its own, either side
+/// of a column under the device's lowest line, which it rests on rather than sinking into an opening, and which carries
+/// it all, so it's braced and has a rib under it.
 #[test]
 fn a_round_underside_gets_a_flat_for_its_tongues() {
     let mut p = Project::default();
@@ -472,6 +495,38 @@ fn a_round_underside_gets_a_flat_for_its_tongues() {
     assert!((lo[1] + p.fit.cage).abs() < FAIR + 0.01, "the floor at {}", lo[1]);
     let count = |name| vents(&m, name).filter(|v| !v.openings.is_empty()).count();
     assert_eq!((count("bottom openings"), count("side openings"), count("top openings")), (1, 2, 1));
+    let floor = vents(&m, "bottom openings").next().unwrap();
+    let [(s0, from), (_, to)] = [floor.corners[0], floor.corners[1]];
+    let x = |u: f64| from[0] + (u - s0) * (to[0] - from[0]).signum();
+    for o in &floor.openings {
+        let (a, b) = poly::bounds(&vec![vec![o.clone()]]).unwrap();
+        let (a, b) = span(x(a[0]), x(b[0]));
+        assert!(a > RAIL || b < -RAIL, "an opening from {a} to {b} under the device's lowest line");
+    }
+    // Deep, so its column runs long: it's braced to the floor either side every SPAN at most, and a rib stands under
+    // it outside, as deep as the collar's bottom in front of it, from the back to a collar's clearance short of that,
+    // or where a tongue runs over it, as on a taller panel, to where the floor's openings stop.
+    let deep = |d: f64| (d, round_below(110.0, 34.0, 17.0));
+    let fit = crate::Device::from(mesh::loft(&[deep(0.0), deep(-200.0)])).fit(&p, None).unwrap();
+    let keel = fit.keel.unwrap();
+    for (height, clear) in [(43.65, true), (60.0, false)] {
+        let m = fit.module(height);
+        let mut runs: Vec<[f64; 2]> = vents(&m, "bottom openings").flat_map(|v| v.openings.iter().map(along)).collect();
+        runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        runs.dedup();
+        assert!(runs.len() >= 4 && runs.iter().all(|r| r[1] - r[0] <= vents::SPAN + 1e-6), "{runs:?}");
+        assert!(runs.windows(2).all(|w| (w[1][0] - w[0][1] - RAIL).abs() < 1e-6), "{runs:?}");
+        let Solid::Extrude { contours, lo, hi, .. } = m.cage.find("floor ribs")[0] else { panic!("no rib") };
+        let end = if clear { p.build.z_collar() - p.fit.collar } else { runs[runs.len() - 1][1] };
+        assert!(*lo == fit.z_back && (hi - end).abs() < 1e-6, "{height}: from {lo} to {hi}");
+        let reach = RIDGE / 2.0 + ROUND;
+        let collar = poly::intersection(&m.outside, &poly::rect(keel - reach, -height, keel + reach, height));
+        let ((a, b), (c, _)) = (poly::bounds(&vec![contours.clone()]).unwrap(), poly::bounds(&collar).unwrap());
+        let face = fit.bounds().0[1] + m.shift.y - p.build.wall;
+        let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
+        assert!(near(a[0], keel - reach) && near(b[0], keel + reach), "{a:?} {b:?}");
+        assert!(near(a[1], c[1]) && near(b[1], face + EPS), "{a:?} {b:?}, the collar down to {}", c[1]);
+    }
 }
 
 /// Without a flat floor to start from, an outline is unrolled from its lowest corner, so each side still has its

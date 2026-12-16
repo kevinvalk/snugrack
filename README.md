@@ -24,7 +24,7 @@ just its size, and lays out a whole rack of them at once.
    they fit on it together.
 3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
    Fit after a test print: each part says the SnugRack version and its clearances where it's out of sight once
-   together, a cage on its floor and a faceplate inside its collar's bottom, the zip of all parts lists every
+   together, a cage on its floor and a faceplate on its collar's underside, the zip of all parts lists every
    setting they were made with in `settings.txt`, and each STL says its own in its header. The zip has each part as
    STEP too, to change it in CAD. To try the latch first, **Latch test** gives a small faceplate and cage made with
    your settings: tune its tongue bend and preload under Fit, and the overhang its catch prints with under Build,
@@ -54,10 +54,10 @@ npm run build      # a static site in dist/
 ```
 
 The geometry lives in a Rust core (`src/`), built to WebAssembly into `ui/wasm` by every npm script; the app is Svelte
-(`ui/`). The core designs each part as a sketch would: outlines to extrude, loft and cut. Web workers build the parts
-from that with [OpenCascade](https://dev.opencascade.org) (occt-wasm), a CAD kernel, a part each: first as designed,
-which shows at once, then with their edges rounded and as STEP. OpenCascade is LGPL-2.1 with an exception, and ships
-as a file of its own, which you can replace.
+(`ui/`). The core designs each part as a sketch would: outlines to extrude, turn, loft and cut. Web workers build the
+parts from that with [OpenCascade](https://dev.opencascade.org) (occt-wasm), a CAD kernel, a part each: first as
+designed, which shows at once, then with their edges rounded and as STEP. OpenCascade is LGPL-2.1 with an exception, and
+ships as a file of its own, which you can replace.
 
 ```sh
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check

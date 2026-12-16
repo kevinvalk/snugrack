@@ -358,13 +358,19 @@ fn the_tongues_reach_past_the_collar_cut_free_to_their_roots() {
         let (_, _, tie) = ties
             .iter()
             .find(|(lo, hi, c)| {
+                // Its own tongue's: a top and a bottom one may end a hair apart.
                 let (l, h) = poly::bounds(&vec![c.to_vec()]).unwrap();
-                *lo == z_free && *hi == z_free + TIE_HEIGHT && l[0] <= outer.min(*free) && h[0] >= outer.max(*free)
+                let end = if d > 0.0 { h[0] } else { l[0] };
+                *lo == z_free
+                    && *hi == z_free + TIE_HEIGHT
+                    && (end - free).abs() < 1e-9
+                    && l[0] <= outer.min(*free)
+                    && h[0] >= outer.max(*free)
             })
             .unwrap_or_else(|| panic!("{cut:?}: no tie across its slit"));
         // Straight across, one end that of a tongue standing on the slit, as bent, in its very points, the other
-        // on a post standing out of the wall as far as the tongue's end does, past the tie, from under the slit
-        // to over the tie.
+        // on a post standing out of the wall as far as the tongue's end does, from the slit's side on past the tie,
+        // and from under the slit to the tie's top: no higher, nor into the slit, where it caught on the snapped tie.
         let (l, h) = poly::bounds(&vec![tie.to_vec()]).unwrap();
         let ends: Vec<_> = tie[0].iter().filter(|q| q[0] == if d > 0.0 { h[0] } else { l[0] }).collect();
         let theirs = |c: &[Contour]| ends.iter().all(|q| c[0].contains(q));
@@ -381,7 +387,8 @@ fn the_tongues_reach_past_the_collar_cut_free_to_their_roots() {
             *x0 < end
                 && end < *x1
                 && far == out
-                && b[1] > z_free + TIE_HEIGHT
+                && b[1] == z_free + TIE_HEIGHT
+                && (if d > 0.0 { *x1 } else { *x0 }) == outer
                 && poly::inside(c, [far + inward, z_free])
                 && poly::inside(c, [far + inward, z_free - SLIT + 0.01])
                 && leans.into_iter().all(|(u, v)| (u[1] - v[1]).abs() >= p.build.lean() * (u[0] - v[0]).abs() - 1e-9)

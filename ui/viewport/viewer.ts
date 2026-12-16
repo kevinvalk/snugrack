@@ -15,9 +15,9 @@ export type Section = { axis: 'x' | 'y' | 'z'; at: number };
 export type Tool = 'measure' | 'hole' | 'front' | null;
 /**
  * A device's hole through the faceplate, by its device's place and its own, and where it is in the rack frame; `origin`
- * is where its device's own frame is, to take a move back to.
+ * is where its device's own frame is, to take a move back to, and `span` how far across it may go, between the rails.
  */
-type Hole = Place & { hole: number; x: number; y: number; diameter: number; origin: number[] };
+type Hole = Place & { hole: number; x: number; y: number; diameter: number; origin: number[]; span: number[] };
 
 const LAYER: Record<PartKind, Layer> = { faceplate: 'faceplate', leftEar: 'faceplate', rightEar: 'faceplate', cage: 'cage', clip: 'faceplate' };
 /** Where each view looks from, towards the rack. */
@@ -172,7 +172,10 @@ export class Viewer {
         const grab = this.onFace(this.ray(e), hole)!;
         const move = (m: PointerEvent) => {
           const at = this.onFace(this.ray(m), hole);
-          if (at && this.moving) [this.moving.x, this.moving.y] = [hole.x + at.x - grab.x, hole.y + at.y - grab.y];
+          if (at && this.moving) {
+            const x = Math.min(Math.max(hole.x + at.x - grab.x, hole.span[0]), hole.span[1]);
+            [this.moving.x, this.moving.y] = [x, hole.y + at.y - grab.y];
+          }
           this.apply();
         };
         const up = (u: PointerEvent) => {

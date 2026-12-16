@@ -215,17 +215,18 @@ impl DeviceFit {
                 tongues.push(Solid::prism_z(vec![tie], z_free, z_free + TIE_HEIGHT).labeled("tongue tie"));
                 // Bent out, the tongue's end stands off the wall beyond it: a post on that wall stands out as far, for
                 // the tie to land on. It's fully out by the slit's bottom, leaning out to that `Build::overhang` from
-                // the wall's face, and reaches into the slit, which cuts it there.
+                // the wall's face, and runs from the slit's side and as high as the tie: what stood past either only
+                // caught on the tie as it was snapped off.
                 let face = inside + s * wall;
                 let low = z_free - SLIT - lean * s * (tip[1][1] - face);
                 let post = poly::counterclockwise(vec![
                     [face - s * wall / 2.0, low],
                     [face, low],
                     [tip[1][1], z_free - SLIT],
-                    [tip[1][1], z_free + 1.0],
-                    [face - s * wall / 2.0, z_free + 1.0],
+                    [tip[1][1], z_free + TIE_HEIGHT],
+                    [face - s * wall / 2.0, z_free + TIE_HEIGHT],
                 ]);
-                let (x0, x1) = span(free - d * (SLIT + 2.0), free - d * SLIT / 2.0);
+                let (x0, x1) = span(a, free - d * (SLIT + 2.0));
                 shell.push(Solid::prism_x(vec![post], x0, x1).labeled("tie post"));
                 // The nub, on the collar's face, reaches `depth` into the tongue: up its ramp, and on flat past
                 // its point, which what's ahead of that cuts. Its fillets stay out of the hole: `g` from the nub,

@@ -245,6 +245,11 @@ function evaluate(s: Solid): ShapeHandle[] {
       return prism(s);
     case 'loft':
       return [loft(s.rings as P3[][])];
+    case 'revolve': {
+      // Turned round y, which then becomes z.
+      const turned = sketched((wire) => k.revolve(k.makeFace(wire(s.contour as P2[])), { point: v([0, 0]), direction: v([0, 1]) }, 2 * Math.PI));
+      return [k.translate(k.transform(turned, AXIS.x), s.at[0], s.at[1], 0)];
+    }
     case 'union':
       return s.children.flatMap(evaluate);
     case 'difference': {
@@ -283,19 +288,25 @@ function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>): S
   const loose = holes.filter((h) => !outers.some((o) => inside(o, h[0])));
   return [...outers, ...loose.map((h) => [...h].reverse())].map((o) => {
     const mine = holes.filter((h) => !loose.includes(h) && inside(o, h[0]));
-    const build = (wire: (c: P2[]) => ShapeHandle) => {
+    const solid = sketched((wire) => {
       const face = mine.length ? k.addHolesInFace(k.makeFace(wire(o)), mine.map(wire)) : k.makeFace(wire(o));
       return k.extrude(face, 0, 0, hi - lo);
-    };
-    // A sketch that came out wrong, as round a cusp can, stays the chords it was.
-    let solid: ShapeHandle | null = null;
-    try {
-      solid = build(sketch);
-    } catch {}
-    if (!solid || !k.isValid(solid)) solid = build(polyline);
+    });
     const moved = k.translate(solid, 0, 0, lo);
     return axis === 'z' ? moved : k.transform(moved, AXIS[axis]);
   });
+}
+
+/**
+ * What `build` makes of outlines sketched as lines and arcs; one that came out wrong, as round a cusp can, stays the
+ * chords it was.
+ */
+function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle): ShapeHandle {
+  try {
+    const solid = build(sketch);
+    if (k.isValid(solid)) return solid;
+  } catch {}
+  return build(polyline);
 }
 
 const polyline = (c: number[][]) => k.makeWire(c.map((p, i) => k.makeLineEdge(v(p), v(c[(i + 1) % c.length]))));

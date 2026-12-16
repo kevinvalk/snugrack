@@ -1047,3 +1047,26 @@ fn a_part_too_big_says_what_could_go() {
     let [(PartKind::Faceplate, Some(1), [false, false], room)] = issues[..] else { panic!("{issues:?}") };
     assert!(near(room, gaps[1] + 15.0), "{issues:?} {gaps:?}");
 }
+
+/// A hole stays between the rails, whatever the rack: put past one, all of it moves in to meet it, and no further.
+#[test]
+fn holes_stay_between_the_rails() {
+    for rack in [RackWidth::Inch19, RackWidth::Inch10, RackWidth::Custom { rail_opening: 300.0 }] {
+        let rows = vec![Row { devices: vec!["box".into()], ..Row::default() }];
+        let mut p = Project { rack, rows, ..Project::default() };
+        let rails = rack.dimensions().rail_opening / 2.0;
+        let o = generate(&p, &models()).rows[0].devices[0].as_ref().unwrap().origin;
+        let hole = |x: f64| Hole { model: "box".into(), x: x - o[0], y: 15.0, diameter: 10.0 };
+        p.holes = vec![hole(rails), hole(-rails - 20.0), hole(0.0)];
+        let a = generate(&p, &models());
+        let cut =
+            a.parts.iter().filter_map(|part| part.holes.as_ref().map(|h| (part.origin[0], prisms(h, "cable holes"))));
+        let mut xs: Vec<_> =
+            cut.flat_map(|(x, holes)| holes.into_iter().map(move |(.., (lo, hi))| (x + lo[0], x + hi[0]))).collect();
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        xs.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let within = xs.len() == 3 && near(xs[0].0, -rails) && near(xs[1].0, -5.0) && near(xs[2].1, rails);
+        assert!(within, "{rack:?}: {xs:?} within ±{rails}");
+    }
+}

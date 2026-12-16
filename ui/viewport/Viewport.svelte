@@ -43,14 +43,24 @@
   });
 
   // In the rack frame, from where each device's own frame is. Where they are is the project's as it is, so a hole
-  // moved stays put while the next design runs.
-  const holes = $derived(
-    (studio.design?.rows ?? []).flatMap((report, row) =>
+  // moved stays put while the next design runs. Across, the core keeps all of one between the rails, so we show it
+  // where it's cut, and a drag stops there.
+  const holes = $derived.by(() => {
+    const rails = (studio.design?.panel.railOpening ?? Infinity) / 2;
+    return (studio.design?.rows ?? []).flatMap((report, row) =>
       report.devices.flatMap((placed, device) =>
-        placed ? (studio.doc?.project.holes ?? []).filter((h) => h.model === studio.designed(row, device)).map((h, hole) => ({ ...h, row, device, hole, origin: placed.origin, x: placed.origin[0] + h.x, y: placed.origin[1] + h.y })) : [],
+        placed
+          ? (studio.doc?.project.holes ?? [])
+              .filter((h) => h.model === studio.designed(row, device))
+              .map((h, hole) => {
+                const span = [h.diameter / 2 - rails, rails - h.diameter / 2];
+                const x = Math.min(Math.max(placed.origin[0] + h.x, span[0]), span[1]);
+                return { ...h, row, device, hole, origin: placed.origin, x, y: placed.origin[1] + h.y, span };
+              })
+          : [],
       ),
-    ),
-  );
+    );
+  });
 
   /**
    * A hole at a spot in the rack, for the device at `at`, or with none given, the nearest one in its row; none for a

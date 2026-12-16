@@ -23,6 +23,8 @@ pub struct Sweep {
     crossing: Vec<usize>,
     plane: f64,
     seen: Shapes,
+    /// The holes filled so far.
+    pub holes: Shapes,
 }
 
 impl Sweep {
@@ -34,7 +36,14 @@ impl Sweep {
             .map(|t| (*t, t[0].z.min(t[1].z).min(t[2].z), t[0].z.max(t[1].z).max(t[2].z)))
             .collect();
         faces.sort_by(|a, b| b.2.total_cmp(&a.2));
-        Sweep { faces: faces.into(), reached: 0, crossing: Vec::new(), plane: f64::INFINITY, seen: Shapes::new() }
+        Sweep {
+            faces: faces.into(),
+            reached: 0,
+            crossing: Vec::new(),
+            plane: f64::INFINITY,
+            seen: Shapes::new(),
+            holes: Shapes::new(),
+        }
     }
 
     /// With depths measured forwards from the rear face.
@@ -61,7 +70,9 @@ impl Sweep {
             .collect();
         if !pieces.is_empty() {
             let contours = self.seen.iter().flatten().cloned().chain(pieces);
-            self.seen = poly::fill_holes(&poly::union_polygons(contours), 0.5);
+            let all = poly::union_polygons(contours);
+            self.holes.extend(all.iter().flat_map(|shape| shape[1..].iter().map(|hole| vec![hole.clone()])));
+            self.seen = poly::fill_holes(&all, 0.5);
         }
         let faces = &self.faces;
         self.crossing.retain(|&i| faces[i].1 < plane);

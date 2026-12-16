@@ -18,7 +18,8 @@ fn long_side_openings_are_braced() {
     let held = [fit.z_rest - SHOULDER - LAND - RAIL, fit.z_rest + CLOSED * 200.0];
     assert_eq!(vents(&m, "side openings").count(), 2);
     for vent in vents(&m, "side openings") {
-        let mut runs: Vec<[f64; 2]> = vent.openings.iter().map(along).collect();
+        // But for the slots on to the collar.
+        let mut runs: Vec<[f64; 2]> = vent.openings.iter().map(along).filter(|r| r[1] < p.build.z_collar()).collect();
         runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
         runs.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
         let (behind, ahead): (Vec<[f64; 2]>, Vec<_>) = runs.iter().partition(|r| r[1] <= held[0]);
@@ -377,9 +378,10 @@ fn openings_end_square_to_their_wall() {
     }
 }
 
-/// Openings side by side in the top and bottom walls stand a COLUMN apart. With air under the
-/// device, each column in the floor stands a ridge RIDGE wide and half as tall into it, from the
-/// cage's back to its front, meeting the floor in fillets.
+/// Openings side by side in the top and bottom walls stand a COLUMN apart. Under each column in the floor stands a
+/// rib, outside, as deep as the collar's bottom, from the cage's back to a collar's clearance short of the collar,
+/// and with air under the device, a ridge RIDGE wide and half as tall on it, inside, from the cage's back to its
+/// front, meeting the floor in fillets.
 #[test]
 fn the_columns_between_openings_are_wide_and_ridged() {
     for air in [0.0, 2.0, 3.0] {
@@ -403,6 +405,17 @@ fn the_columns_between_openings_are_wide_and_ridged() {
                 _ => panic!("a ridge is a prism"),
             })
             .collect();
+        let ribs: Vec<_> = m
+            .cage
+            .find("floor ribs")
+            .into_iter()
+            .map(|r| match r {
+                Solid::Extrude { axis: Axis::Z, contours, lo, hi } => {
+                    (poly::bounds(&vec![contours.clone()]).unwrap(), *lo, *hi)
+                }
+                _ => panic!("a rib is a prism"),
+            })
+            .collect();
         for name in ["top openings", "bottom openings"] {
             let vent = vents(&m, name).next().unwrap();
             let mut spans: Vec<(P2, P2)> =
@@ -412,10 +425,22 @@ fn the_columns_between_openings_are_wide_and_ridged() {
             for w in spans.windows(2) {
                 let [(_, hi), (next_lo, _)] = w else { unreachable!() };
                 assert!((next_lo[0] - hi[0] - COLUMN).abs() < 1e-6, "{air} {name}: {w:?}");
-                if name == "top openings" || air == 0.0 {
+                if name == "top openings" {
                     continue;
                 }
                 let mid = on(vent, (hi[0] + next_lo[0]) / 2.0).x;
+                let reach = RIDGE / 2.0 + ROUND;
+                let rib = ribs.iter().find(|((a, b), ..)| a[0] < mid && b[0] > mid);
+                let Some(((a, b), z0, z1)) = rib else { panic!("{air}: no rib under {mid}") };
+                let collar = poly::intersection(&m.outside, &poly::rect(mid - reach, -60.0, mid + reach, 60.0));
+                let (low, near) = (poly::bounds(&collar).unwrap().0[1], |x: f64, y: f64| (x - y).abs() < 1e-6);
+                let centered = (a[0] + b[0] - 2.0 * mid).abs() < 0.01;
+                assert!(near(b[0] - a[0], 2.0 * reach) && centered, "{air}: {a:?} {b:?} round {mid}");
+                assert!(near(a[1], low) && near(b[1], floor - p.build.wall + EPS), "{air}: {a:?} {b:?} to {low}");
+                assert!(*z0 == fit.z_back && *z1 == p.build.z_collar() - p.fit.collar, "{air}: {z0} {z1}");
+                if air == 0.0 {
+                    continue;
+                }
                 let ridge = ridges.iter().find(|((a, b), ..)| a[0] < mid && b[0] > mid);
                 let Some(((a, b), z0, z1, foot)) = ridge else { panic!("{air}: no ridge at {mid}") };
                 let fillet = ROUND - (ROUND * ROUND - (0.75 * ROUND).powi(2)).sqrt();
@@ -429,6 +454,7 @@ fn the_columns_between_openings_are_wide_and_ridged() {
             }
             if name == "bottom openings" {
                 assert_eq!(ridges.len(), if air > 0.0 { spans.len() - 1 } else { 0 }, "{air}");
+                assert_eq!(ribs.len(), spans.len() - 1, "{air}");
             }
         }
     }
@@ -441,4 +467,21 @@ fn on(vent: &Vent, s: f64) -> DVec2 {
     let i = c.windows(2).position(|w| s <= w[1].0).unwrap_or(c.len() - 2);
     let (a, b) = (DVec2::from(c[i].1), DVec2::from(c[i + 1].1));
     a.lerp(b, (s - c[i].0) / (c[i + 1].0 - c[i].0))
+}
+
+/// A device whose bottom corners are bevelled, one a hair more than the other, as a scanned one's are: its two sides'
+/// openings mirror each other, each bridging over the side itself, however long the bevel below it.
+#[test]
+fn the_side_openings_mirror_each_other() {
+    let mut p = Project::default();
+    p.build.air = 0.0;
+    let face = vec![[-36.2, 0.0], [35.5, 0.0], [50.0, 14.5], [50.0, 34.0], [-50.0, 34.0], [-50.0, 13.8]];
+    let m = crate::Device::from(extruded(face)).fit(&p, None).unwrap().module(43.65);
+    let sides: Vec<&Vent> = vents(&m, "side openings").collect();
+    assert_eq!(sides.len(), 2);
+    for vent in sides {
+        let i = vent.corners.iter().rposition(|c| c.0 <= vent.bridge[0]).unwrap();
+        let [a, b] = [vent.corners[i].1, vent.corners[i + 1].1];
+        assert!((b[1] - a[1]).abs() > 10.0 * (b[0] - a[0]).abs(), "bridges from {a:?} to {b:?}");
+    }
 }

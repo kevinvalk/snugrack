@@ -31,6 +31,11 @@ pub enum Solid {
     Loft {
         rings: Vec<Vec<[f64; 3]>>,
     },
+    /// An outline in (distance from the axis, z), turned once round an axis along z through (x, y) `at`.
+    Revolve {
+        contour: Contour,
+        at: [f64; 2],
+    },
     Union {
         children: Vec<Solid>,
     },
@@ -159,6 +164,7 @@ impl Solid {
                 rings.iter_mut().flatten().for_each(|p| p[0] += by);
                 Solid::Loft { rings }
             }
+            Solid::Revolve { contour, at: [x, y] } => Solid::Revolve { contour, at: [x + by, y] },
             Solid::Union { children } => Solid::Union { children: all(children) },
             Solid::Difference { base, cut } => Solid::Difference { base: Box::new(base.across(by)), cut: all(cut) },
             Solid::Label { name, at, solid } => Solid::Label { name, at, solid: Box::new(solid.across(by)) },

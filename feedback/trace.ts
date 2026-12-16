@@ -9,7 +9,7 @@ import type { Solid } from '../ui/wasm/snugrack.js';
  */
 export type Source = { name: string; at: string; off: number };
 
-type Leaf = Extract<Solid, { op: 'extrude' | 'loft' }>;
+type Leaf = Extract<Solid, { op: 'extrude' | 'loft' | 'revolve' }>;
 
 /**
  * The three labeled pieces nearest a spot, in the trees' own frame, nearest first. On a face as designed the spot
@@ -40,21 +40,28 @@ function inside(outline: number[][], p: number[], i: number, j: number, within =
   return within;
 }
 
-/** How far a point is from the surface of a prism or a loft. */
+/** How far a point in an outline's plane is from its edges, and whether it's inside. */
+function outlined(contours: number[][][], q: number[]): { edge: number; within: boolean } {
+  let [edge, within] = [Infinity, false];
+  for (const c of contours) {
+    for (let n = 0, m = c.length - 1; n < c.length; m = n++) {
+      const [a, d] = [c[m], [c[n][0] - c[m][0], c[n][1] - c[m][1]]];
+      const along = Math.min(Math.max(((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1] || 1), 0), 1);
+      edge = Math.min(edge, Math.hypot(q[0] - a[0] - along * d[0], q[1] - a[1] - along * d[1]));
+    }
+    within = inside(c, q, 0, 1, within);
+  }
+  return { edge, within };
+}
+
+/** How far a point is from the surface of a prism, a loft or a turned outline. */
 function distance(s: Leaf, p: number[]): number {
+  // A turned outline is in (from its axis, z).
+  if (s.op === 'revolve') return outlined([s.contour], [Math.hypot(p[0] - s.at[0], p[1] - s.at[1]), p[2]]).edge;
   if (s.op === 'extrude') {
     // A prism's profile is in the two other axes, in cyclic order.
     const [i, j, w] = { x: [1, 2, 0], y: [2, 0, 1], z: [0, 1, 2] }[s.axis];
-    const q = [p[i], p[j]];
-    let [edge, within] = [Infinity, false];
-    for (const c of s.contours) {
-      for (let n = 0, m = c.length - 1; n < c.length; m = n++) {
-        const [a, d] = [c[m], [c[n][0] - c[m][0], c[n][1] - c[m][1]]];
-        const along = Math.min(Math.max(((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1] || 1), 0), 1);
-        edge = Math.min(edge, Math.hypot(q[0] - a[0] - along * d[0], q[1] - a[1] - along * d[1]));
-      }
-      within = inside(c, q, 0, 1, within);
-    }
+    const { edge, within } = outlined(s.contours, [p[i], p[j]]);
     // Its sides; or, over its outline, its ends.
     const sides = Math.hypot(edge, Math.max(s.lo - p[w], p[w] - s.hi, 0));
     return Math.min(sides, within ? Math.min(Math.abs(p[w] - s.lo), Math.abs(p[w] - s.hi)) : Infinity);

@@ -16,20 +16,26 @@ const TALL: f64 = 100.0;
 const BRIDGE: f64 = 30.0;
 /// A wall turns at a corner, rather than running on, past this sine of its angle.
 const BEND: f64 = 0.1;
+/// Behind a blank faceplate, the widest cable a slot from a side opening on to the collar lets out.
+const SLOT: f64 = 10.0;
+/// Under a device that's round below, the longest the floor's column under it runs between braces: it carries the
+/// device, and a strip of floor that narrow sags with the cube of its span, millimeters over a deep device's length.
+pub(super) const SPAN: f64 = 40.0;
 
 impl DeviceFit {
     /// Openings between the band at the back and the band the collar grips, through each wall only, planned on its
     /// inside face unrolled: how far along it, and z. The floor's keep to its flat stretch: beyond it the device rests
-    /// on ledges. The sides' run from just above those round whatever bevels or curves the device has to its top
-    /// corners, and the top's on round to those. Where a side's meet the top's or the floor's, a COLUMN apart, those
-    /// give way: the sides' are small enough. Between the latch's tongues the top and bottom ones reach the collar's
-    /// band, a BAND clear of their free ends, and further back the outermost step out beside the tongues, leaning
-    /// `Build::overhang`, a rail short of their slits, to the wall's ends. Where the tongues leave no room between
-    /// them, the openings stop a rail short of them. The sides stay closed where they hold up the device's back
-    /// corners and round its shoulders, are braced where they'd be taller than TALL, and behind a blank faceplate run
-    /// on through that band to the collar. Its cavity in the mount's frame is `cavity`, `shift` from the device's; the
-    /// `stops` are where the pads of a latched wall's tongues end towards the middle, and `behind` how far forward the
-    /// openings behind the tongues reach.
+    /// on ledges, and under one that's round below they leave a column under its lowest line, which it rests on. The
+    /// sides' run from just above those round whatever bevels or curves the device has to its top corners, and the
+    /// top's on round to those. Where a side's meet the top's or the floor's, a COLUMN apart, those give way: the
+    /// sides' are small enough. Between the latch's tongues the top and bottom ones reach the collar's band, a BAND
+    /// clear of their free ends, and further back the outermost step out beside the tongues, leaning `Build::overhang`,
+    /// a rail short of their slits, to the wall's ends. Where the tongues leave no room between them, the openings stop
+    /// a rail short of them. The sides stay closed where they hold up the device's back corners and round its
+    /// shoulders, are braced where they'd be taller than TALL, and behind a blank faceplate a slot SLOT wide runs on
+    /// from each through that band to the collar, for cables. Its cavity in the mount's frame is `cavity`, `shift` from
+    /// the device's; the `stops` are where the pads of a latched wall's tongues end towards the middle, and `behind`
+    /// how far forward the openings behind the tongues reach.
     pub(super) fn vents(
         &self,
         cavity: &[Contour],
@@ -45,9 +51,8 @@ impl DeviceFit {
         let (v0, front) = (end + RAIL, z_collar - BAND);
         // The sides open behind where the device's back rests too, with room there, short of its shoulders.
         let (rest, closed) = (self.z_rest - SHOULDER - LAND - RAIL, self.z_rest + RAIL.max(CLOSED * self.size.z));
-        // Behind a blank faceplate they run on to the collar: cables leave through them.
-        let ahead = if self.front == Front::Blank { z_collar } else { front };
-        let sides: Vec<[f64; 2]> = [[v0, rest], [closed, ahead]].into_iter().flat_map(|[a, b]| braced(a, b)).collect();
+        let sides: Vec<[f64; 2]> =
+            [[v0, rest], [closed, front]].into_iter().flat_map(|[a, b]| braced(a, b, TALL)).collect();
         for ring in cavity {
             let corners = unrolled(ring);
             let m = corners.len() - 1;
@@ -121,10 +126,13 @@ impl DeviceFit {
             let back = |u: f64| (0..m).filter(long).rfind(|&i| s(i) + ROUND < u).map(|i| u.min(s(i + 1) - ROUND));
             for (name, [lo, hi], latch) in walls.into_iter().flatten() {
                 let (Some(lo), Some(hi)) = (onto(lo), back(hi)) else { continue };
-                // The bridge goes on the longest straight stretch: the latch's flat one in its walls.
+                // The bridge goes on the latch's flat stretch in its walls, and in the sides' on the one that climbs
+                // most, the side itself: by length, a bevel below it a hair longer on one side only would take it
+                // there, and the two sides' openings wouldn't mirror each other.
+                let climb = |i: &usize| (at(*i + 1).y - at(*i).y).abs();
                 let stretch = match latch {
                     Some((_, i)) => Some(i),
-                    None => (0..m).filter(|&i| s(i + 1) > lo && s(i) < hi).max_by(longest),
+                    None => (0..m).filter(|&i| s(i + 1) > lo && s(i) < hi).max_by(|i, j| climb(i).total_cmp(&climb(j))),
                 };
                 let Some(stretch) = stretch else { continue };
                 let bridge = [s(stretch).max(lo), s(stretch + 1).min(hi)];
@@ -140,10 +148,31 @@ impl DeviceFit {
                             Some(_) => (lo, hi, behind, behind),
                             None => (lo, hi, front, front),
                         };
-                        openings(a, b, v0, v1, [lo, hi], k, bridge, lean)
+                        // Under a device that's round below, a column under its lowest line, which it rests on,
+                        // braced to the floor either side every SPAN.
+                        match self.keel.filter(|_| w == 0).map(along) {
+                            Some(m) if (a..b).contains(&m) => {
+                                let (c0, c1) = (m - COLUMN / 2.0, m + COLUMN / 2.0);
+                                let run = |[v0, v1]: [f64; 2]| {
+                                    let left = openings(a, c0, v0, v1, [lo, c0], k, bridge, lean);
+                                    [left, openings(c1, b, v0, v1, [c1, hi], k, bridge, lean)].concat()
+                                };
+                                braced(v0, v1, SPAN).flat_map(run).collect()
+                            }
+                            _ => openings(a, b, v0, v1, [lo, hi], k, bridge, lean),
+                        }
                     }
                     None => {
-                        sides.iter().flat_map(|&[a, b]| openings(lo, hi, a, b, [lo, hi], b, bridge, lean)).collect()
+                        let shapes: Vec<Contour> = sides
+                            .iter()
+                            .flat_map(|&[a, b]| openings(lo, hi, a, b, [lo, hi], b, bridge, lean))
+                            .collect();
+                        // Behind a blank faceplate a slot runs on from each to the collar, for cables: no wider than
+                        // one, so the band keeps its corners, where the tongues root.
+                        let blank = self.front == Front::Blank;
+                        let slots =
+                            shapes.iter().filter(|_| blank).filter_map(|o| slot(o, front, z_collar, lean)).collect();
+                        [shapes, slots].concat()
                     }
                 };
                 if !shapes.is_empty() {
@@ -155,19 +184,25 @@ impl DeviceFit {
     }
 }
 
-/// Where the floor's ridges stand, across, `ridge` tall: between its openings.
-pub(super) fn ridges(vents: &[Vent], ridge: f64) -> Vec<f64> {
+/// Where the floor's columns stand, across: between its openings.
+pub(super) fn columns(vents: &[Vent]) -> Vec<f64> {
     vents
         .iter()
-        .filter(|v| v.name == "bottom openings" && ridge > 0.0)
+        .filter(|v| v.name == "bottom openings")
         .flat_map(|vent| {
             // The floor is the first stretch round.
             let [(s0, from), (_, to)] = [vent.corners[0], vent.corners[1]];
             let across = move |u: f64| from[0] + (u - s0) * (to[0] - from[0]).signum();
-            let mut spans: Vec<(P2, P2)> =
-                vent.openings.iter().filter_map(|o| poly::bounds(&vec![vec![o.clone()]])).collect();
-            spans.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
-            spans.windows(2).map(|w| across((w[0].1[0] + w[1].0[0]) / 2.0)).collect::<Vec<_>>()
+            let mut spans: Vec<[f64; 2]> = vent
+                .openings
+                .iter()
+                .filter_map(|o| poly::bounds(&vec![vec![o.clone()]]))
+                .map(|(a, b)| [a[0], b[0]])
+                .collect();
+            spans.sort_by(|p, q| p[0].total_cmp(&q[0]));
+            // A braced column has its openings in rows along the cage, each row across as the others.
+            spans.dedup_by(|next, kept| next[0] <= kept[1]);
+            spans.windows(2).map(|w| across((w[0][1] + w[1][0]) / 2.0)).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -283,9 +318,27 @@ fn stretches(ring: &Contour) -> Vec<P2> {
     corners
 }
 
-/// From `v0` to `v1` in as few runs as keep each to TALL, as tall as each other, a RAIL's brace between.
-fn braced(v0: f64, v1: f64) -> impl Iterator<Item = [f64; 2]> {
-    let n = ((v1 - v0 + RAIL) / (TALL + RAIL)).ceil().max(1.0);
+/// A slot SLOT wide, or as wide as its flat top, from an opening's top at `v1` on to `to`: from a millimeter into
+/// it, so the two are one outline. Where it's narrower than that top, the band beside it would hang free as it prints,
+/// so its sides flare out to the top's ends, leaning on from the opening's top chamfers, `lean` up per millimeter. Its
+/// end is a bridge as it prints, so it has those chamfers too, RAIL / 2 across, which round it off for a cable. None
+/// from one that stops short of `v1`.
+fn slot(o: &Contour, v1: f64, to: f64, lean: f64) -> Option<Contour> {
+    let top = o.iter().filter(|q| (q[1] - v1).abs() < poly::RESOLUTION).map(|q| q[0]);
+    let (a, b) = top.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), u| (a.min(u), b.max(u)));
+    let (mid, half) = ((a + b) / 2.0, (SLOT / 2.0).min((b - a) / 2.0));
+    let c = (RAIL / 2.0).min(half);
+    let (l, r, h) = (mid - half, mid + half, to - c * lean);
+    let flare = (v1 + (l - a) * lean).min(h);
+    let mut s = vec![[a, v1 - 1.0], [b, v1 - 1.0], [b, v1], [r, flare], [r, h], [r - c, to], [l + c, to], [l, h]];
+    s.extend([[l, flare], [a, v1]]);
+    s.dedup_by(|p, q| (p[0] - q[0]).hypot(p[1] - q[1]) < poly::RESOLUTION);
+    (b > a).then_some(s)
+}
+
+/// From `v0` to `v1` in as few runs as keep each to `longest`, as long as each other, a RAIL's brace between.
+fn braced(v0: f64, v1: f64, longest: f64) -> impl Iterator<Item = [f64; 2]> {
+    let n = ((v1 - v0 + RAIL) / (longest + RAIL)).ceil().max(1.0);
     let tall = (v1 - v0 - (n - 1.0) * RAIL) / n;
     (0..n as usize).map(move |i| v0 + i as f64 * (tall + RAIL)).map(move |v| [v, v + tall])
 }
