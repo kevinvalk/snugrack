@@ -438,35 +438,40 @@ fn collars_are_webbed_to_what_is_beside_them() {
     }
 }
 
-/// The seam's tongue prints with no support, front down: its front is chamfered, leaning `Build::overhang`, and the
-/// groove it goes in is it grown by the gap, its chamfer TONGUE_GAP clear of the tongue's, square to it.
+/// A full-height seam needs an overhang of at most 55° on both slopes. The same gap on each slope, at the tip
+/// and at the two closed ends lets the tongue seat and limits movement both through the plate and along the seam.
 #[test]
-fn the_seams_tongue_leans_as_far_as_it_may() {
-    for overhang in [30.0, 45.0, 55.0, 75.0] {
+fn the_seams_tongue_and_groove_match() {
+    for (units, plate, overhang) in [(1, 3.0, 30.0), (1, 2.0, 45.0), (2, 3.0, 55.0), (4, 4.0, 75.0)] {
         let mut p = Project::default();
+        p.build.plate = plate;
         p.build.overhang = overhang;
-        p.rows = vec![Row { devices: vec!["box".into(), "box".into()], ..Row::default() }];
+        p.rows = vec![Row { units, devices: vec!["box".into(), "box".into()], ..Row::default() }];
         let a = generate(&p, &models());
-        let lean = p.build.lean();
-        let faceplates: Vec<_> = a.parts.iter().filter(|p| p.kind == PartKind::Faceplate).collect();
-        // Each ring's z, and how far past the joint face it reaches.
-        let rings = |part: &Part, name: &str, right: bool| -> Vec<(f64, f64)> {
+        let panels: Vec<_> = a.parts.iter().filter(|part| part.kind == PartKind::Faceplate).collect();
+        let lean = 1.0 / overhang.min(55.0).to_radians().tan();
+        let profile = |part: &Part, name: &str, right: bool| {
             let [(.., (lo, hi))] = prisms(&part.solid, "panel")[..] else { panic!("one panel") };
             let edge = if right { hi[0] } else { lo[0] };
-            let found = part.solid.find(name);
-            let [Solid::Loft { rings }] = &found[..] else { panic!("one {name}") };
-            rings.iter().map(|r| (r[0][2], r.iter().map(|q| q[0]).fold(f64::MIN, f64::max) - edge)).collect()
+            let [(bottom, top, shape)] = part.solid.prisms(name)[..] else { panic!("one {name}") };
+            let mut sides = poly::crossings(shape, 0, edge);
+            sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let [(back, rise), (front, fall)] = sides[..] else { panic!("two slopes on {name}") };
+            assert!((rise - lean).abs() < 1e-9 && (fall + lean).abs() < 1e-9, "{overhang}°: {sides:?}");
+            let reach = poly::bounds(shape).unwrap().1[1] - edge;
+            assert!(front < 0.0 && front - back - 2.0 * reach * lean >= plate / 4.0 - 1e-9);
+            (bottom, top, reach, back, front)
         };
-        let (tongue, groove) = (rings(faceplates[0], "tongue", true), rings(faceplates[1], "groove", false));
-        // Where the reach changes: its chamfer, as lean * reach + z.
-        let chamfer = |r: &[(f64, f64)]| {
-            let w = r.windows(2).find(|w| (w[0].1 - w[1].1).abs() > 1e-9).expect("a chamfer");
-            let ((z0, o0), (z1, o1)) = (w[0], w[1]);
-            assert!(((z1 - z0).abs() - lean * (o1 - o0).abs()).abs() < 1e-9, "{overhang}: {r:?}");
-            lean * o0 + z0
-        };
-        let gap = (chamfer(&tongue) - chamfer(&groove)).abs() / lean.hypot(1.0);
-        assert!((gap - TONGUE_GAP).abs() < 1e-9, "{overhang}: {gap} apart");
+        let (y0, y1, reach, back, front) = profile(panels[0], "tongue", true);
+        let (lo, hi, depth, rear, face) = profile(panels[1], "groove", false);
+        let half = (units as f64 * U - PANEL_GAP) / 2.0;
+        assert!(lo > -half + ARM && hi < half);
+        assert!(y1 - y0 >= 2.0 * half - 8.0 - 1e-9);
+        assert!((reach - TONGUE.min(0.375 * plate / lean)).abs() < 1e-9);
+        let normal = lean.hypot(1.0);
+        for gap in [y0 - lo, hi - y1, depth - reach, (back - rear) / normal, (face - front) / normal] {
+            assert!((gap - TONGUE_GAP).abs() < 1e-9, "{overhang}°: {gap} mm");
+        }
     }
 }
 

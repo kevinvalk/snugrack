@@ -33,9 +33,9 @@ just its size, and lays out a whole rack of them at once.
    until it clicks in and holds tight, and only lets go when squeezed. A setting that isn't its default has a button
    beside it that puts it back; **Reset** puts a whole section back.
 4. **Assemble.** First snap the tie at each tongue's tip in a cage: the dab across the slit beyond its free end that
-   holds the tongue up as it prints. Pieces of a panel clip together, before the panel goes in the rack: put them
-   side by side, face down, and slide a clip over the two ribs at each seam, up from the bottom, closed end last,
-   until it clicks and its end is under both ribs: it stays for good. Slide each device into its cage, and the cage
+   holds the tongue up as it prints. Lay the panel pieces face down. Fit each tapered tongue into its groove and
+   check that the fronts sit flush. Slide a clip over both ribs from the bottom, closed end last, until it clicks
+   under both ribs. The clip stays on for good. Slide each device into its cage, and the cage
    into its faceplate, its tongues squeezed in, until it clicks: the tab on the cage's top goes into the slot in the
    rim of the faceplate's collar. To take it out again, squeeze the cage's top and bottom just behind the faceplate
    and pull.

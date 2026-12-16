@@ -1,4 +1,4 @@
-use super::{CORNER, SINK};
+use super::SINK;
 use crate::csg::Solid;
 use crate::mount::{EPS, ROUND};
 use crate::poly;
@@ -202,32 +202,31 @@ pub(super) fn seam(
     let lead = vec![[wall - LEAD - 1.0, floor - 1.0], [wall + 1.0, floor + LEAD + 1.0], [wall + 1.0, floor - 1.0]];
     let lead = poly::counterclockwise(lead.into_iter().map(|[d, y]| [x(d), y]).collect());
     cut.push(Solid::prism_z(vec![lead], back - 1.0, root).labeled("joint lead"));
-    // The tongue and its groove stop short of the plate's corners, blind as the slot is at the top.
-    let (ty0, ty1) = (y0 + CORNER + 1.0, y1 - CORNER - 1.0);
-    let at = |z: f64, c: poly::Contour| -> Vec<[f64; 3]> { c.into_iter().map(|[x, y]| [x, y, z]).collect() };
-    // The tongue, in the middle of the plate's thickness, its front chamfered on into the plate, leaning
-    // `Build::overhang`: the plate prints front down, and so the tongue needs no support.
-    let (zb, zf, lean) = (-0.75 * t, -0.25 * t, p.build.lean());
-    let reach = TONGUE.min((zf - zb) / lean);
-    // How far past the joint face, at a height: the groove is the tongue grown by the gap, its chamfer `slope` further
-    // along z.
-    // Past the joint face its chamfer runs on into the plate an eighth of the plate's thickness, or less where it leans
-    // so little that it would come nearer the front than that.
-    let g = if right { 0.0 } else { TONGUE_GAP };
-    let (slope, into) = (g * lean.hypot(1.0), -zf / 2.0 * lean.recip().min(1.0));
-    let mut steps = vec![
-        (zb - g, reach + g),
-        (zf + slope - lean * (reach + g), reach + g),
-        (zf + slope + lean * (into + g), -into - g),
-    ];
-    steps.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
-    let rings = steps
-        .into_iter()
-        .map(|(z, out)| at(z, poly::sided_rect(edge - 4.0, ty0 - g, edge + out, ty1 + g, 0.0, ROUND + g)));
+    // Printing front down, we build out the tongue and close the groove a layer at a time. Above 55° we risk
+    // bridging the whole seam lengthwise. The rib behind the plate leaves room for a flat tip even at 55°.
+    let lean = p.build.lean().max(1.0 / 55_f64.to_radians().tan());
+    let tip = t / 4.0;
+    let reach = TONGUE.min((t - tip) / (2.0 * lean));
+    let half = reach * lean + tip / 2.0;
+    let normal = lean.hypot(1.0);
+    let skin = t / 6.0;
+    let middle = -skin - TONGUE_GAP * normal - half;
+    let gap = if right { 0.0 } else { TONGUE_GAP };
+    // Offset each slope square to its face. Run both past the seam, staying inside the front skin.
+    let sides = |d: f64| {
+        let half = half + gap * normal - d * lean;
+        [[middle - half, edge + d], [middle + half, edge + d]]
+    };
+    let [root_back, root_front] = sides(-(skin / (2.0 * lean)).min(EPS));
+    let [tip_back, tip_front] = sides(reach + gap);
+    let profile = vec![root_back, root_front, tip_front, tip_back];
+    // The closed ends stop the pieces sliding along the seam. We keep the tongue above the clip's lead-in.
+    let end = ARM + LEAD - gap;
+    let key = Solid::prism_y(vec![profile], y0 + end, y1 - end);
     if right {
-        add.push(Solid::loft(rings.collect()).labeled("tongue"));
+        add.push(key.labeled("tongue"));
     } else {
-        cut.push(Solid::loft(rings.collect()).labeled("groove"));
+        cut.push(key.labeled("groove"));
     }
     (add, cut)
 }
