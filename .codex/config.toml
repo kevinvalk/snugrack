@@ -1,0 +1,4 @@
+[mcp_servers.snugrack-feedback]
+command = "node"
+args = ["feedback/mcp.ts"]
+tool_timeout_sec = 360

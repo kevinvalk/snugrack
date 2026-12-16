@@ -6,7 +6,7 @@ use i_overlay::i_shape::float::area::Area;
 
 use super::{DeviceFit, EPS, RAIL, ROUND, STRAIGHT, Vent, bump, rise, span};
 use crate::csg::Solid;
-use crate::poly::{self, P2, Shapes};
+use crate::poly::{self, Shapes};
 use crate::project::{Build, Fit, Settings};
 
 /// The collar's top and bottom are as thick as the walls where the panel leaves room, and no thinner
@@ -50,7 +50,7 @@ const FLAT: f64 = 1.0;
 /// on the cage goes in: it shows which way is up, and keeps the cage from going in any other way. The top tongues
 /// keep a millimeter clear of it.
 const TAB: f64 = 5.0;
-/// The tab's front corners are cut back this far at 45 degrees, so it finds its way into the slot.
+/// The tab's front corners taper up to this far at 45 degrees to guide it into the slot.
 const TAB_LEAD: f64 = 1.5;
 
 /// Where the latch's tongues can go, in the device frame, each pair for the bottom wall and then the top.
@@ -272,19 +272,23 @@ impl DeviceFit {
                 ));
             }
         }
+        // Where the slot would leave less than a wall on each side, carry the collar straight across the pads.
+        let [left, right] = ts.stops(1);
+        if right - left < 2.0 * (TAB + wall) {
+            let top = chi[1] + wall + ts.pads[1];
+            outline = poly::union(&outline, &poly::rect(left - EPS, chi[1], right + EPS, top));
+        }
         Parts { shell, cut, tongues, nubs, outline }
     }
 
-    /// Over the middle of the cage's top, between the tongues, a slot in the collar's rim, half of the way in, which
-    /// the faceplate prints open at the top; and a tab on the cage, the collar's gap smaller all round, which it goes
-    /// in at the end, only the right way up: upside down, the tab stops on the rim, well short of home. Its back end
-    /// slopes up from the wall at `Build::overhang`, as the cage prints back down. Between the top's tongues, `x0..x1`,
-    /// on a panel `height` tall: the slot, and the tab.
+    /// Between the top tongues, a tab slides halfway into the collar. Upside down, it stops on the rim.
+    /// The slot prints open, and the tab's back rises at `Build::overhang` as the cage prints back down.
     pub(super) fn tab(
         &self,
         (x0, x1): (f64, f64),
         shift: DVec3,
         height: f64,
+        collar: &Shapes,
         vents: &[Vent],
     ) -> Option<(Solid, Solid)> {
         let (b, g, wall) = (&self.build, self.fit.collar, self.build.wall);
@@ -292,86 +296,52 @@ impl DeviceFit {
         let ihi = chi[1] + shift.y;
         let (z_collar, lean) = (b.z_collar(), b.lean());
         let mid = (x0 + x1) / 2.0;
-        // The cage's top where it runs, which needn't be flat: the tab and its fillets stand from its lowest under
-        // them. Read off the shell's own outline, so on a flat top they end exactly on its face.
-        let top_at = |x: f64| {
-            let ys = poly::crossings(&self.outer.concat(), 1, x).into_iter().map(|(y, _)| y);
-            ys.reduce(f64::max).unwrap_or(chi[1] + wall) + shift.y
-        };
-        let top = top_at(mid);
-        let low = (-4..=4).map(|i| top_at(mid + (TAB + ROUND) * i as f64 / 4.0)).fold(top, f64::min);
+        // The top can dip under the tab. Start it below the lowest point across the slot.
+        let outline = self.outer.concat();
+        let top_at =
+            |rings: &[poly::Contour], x| poly::crossings(rings, 1, x).into_iter().map(|(y, _)| y).reduce(f64::max);
+        let shell = |x| top_at(&outline, x).unwrap_or(chi[1] + wall) + shift.y;
+        let low = (-4..=4).map(|i| shell(mid + TAB * i as f64 / 4.0)).fold(f64::INFINITY, f64::min);
         let reach = z_collar + b.collar_depth / 2.0;
-        // As high as the collar's wall over it, or as the panel leaves room for.
-        let proud = (g + wall).min(height / 2.0 - top);
-        // Its back, from under where the top is lowest across it, leaning `Build::overhang` as the cage prints, up to
-        // as high as it stands a millimeter behind the collar's back end.
-        let back = z_collar - 1.0 - lean * proud;
-        let foot = back - lean * (top - low + EPS);
-        // Where it stands out of the collar's gap, and on the cage: one that isn't latched may leave no room.
-        if proud > g && foot > self.z_back {
-            let (x0, x1, front) = (mid - TAB + g, mid + TAB - g, reach - g);
-            // Over a column between the top's openings, it runs on along that to the cage's back, and stiffens it.
-            let column = vents.iter().filter(|v| v.name == "top openings").any(|v| {
-                let at = |i: usize| v.corners[i].1;
-                let over = |i: usize| (at(i)[0].min(at(i + 1)[0])..=at(i)[0].max(at(i + 1)[0])).contains(&mid);
-                let level = |i: usize| (at(i)[1] - ihi).abs() <= STRAIGHT && (at(i + 1)[1] - ihi).abs() <= STRAIGHT;
-                (0..v.corners.len() - 1).find(|&i| over(i) && level(i)).is_some_and(|i| {
-                    let u = |x: f64| v.corners[i].0 + (x - at(i)[0]) * (at(i + 1)[0] - at(i)[0]).signum();
-                    let (u0, u1) = span(u(x0), u(x1));
-                    let openings: Shapes = v.openings.iter().map(|o| vec![o.clone()]).collect();
-                    poly::intersection(&openings, &poly::rect(u0, self.z_back, u1, foot)).area() < 1e-6
-                })
-            });
-            // Its sides meet the top in fillets, which stand from where it's lowest, sunk EPS into the wall: on a flat
-            // top they end on its face to the last digit, on one flat to within STRAIGHT they cross it well clear of
-            // their ends. On one stepped further, an end could lie on a face of it, which the kernel can't build; and
-            // a tab too low leaves no side above them. Those stand plain.
-            let r = if top - low <= STRAIGHT && proud >= ROUND + g { ROUND } else { 0.0 };
-            let fillet = |center: P2, start: f64, ends: [P2; 2]| {
-                let mut arc = poly::arc(center, r, start, -90.0);
-                let n = arc.len();
-                (arc[0], arc[n - 1]) = (ends[0], ends[1]);
-                arc
-            };
-            let mut side = vec![[x0 - r, low - EPS], [x1 + r, low - EPS]];
-            if r > 0.0 {
-                side.extend(fillet([x1 + r, low + r], 270.0, [[x1 + r, low], [x1, low + r]]));
-            }
-            side.extend([[x1, top + proud], [x0, top + proud]]);
-            if r > 0.0 {
-                side.extend(fillet([x0 - r, low + r], 0.0, [[x0, low + r], [x0 - r, low]]));
-            }
-            // From under where the top is lowest, which the collar's inside follows the gap further out; wider by the
-            // fillets as high as they stand.
-            let slot = poly::union(
-                &poly::rect(mid - TAB, low + g - 1.0, mid + TAB, height / 2.0 + 1.0),
-                &poly::rect(mid - TAB - ROUND, low + g - 1.0, mid + TAB + ROUND, low + g + ROUND),
-            );
-            let slot = Solid::prism_z(slot.concat(), z_collar - 1.0, reach).labeled("slot");
-            // Its front corners cut back, and its back end unless it runs on to the cage's back, the cuts reaching
-            // past its faces and fillets.
-            let out = ROUND + 1.0;
-            let corners = [(x0, 1.0), (x1, -1.0)].map(|(x, inward)| {
-                vec![
-                    [x - inward * out, front - TAB_LEAD - out],
-                    [x + inward * (TAB_LEAD + 1.0), front + 1.0],
-                    [x - inward * out, front + 1.0],
-                ]
-            });
-            let (y0, y1) = (low - EPS - 1.0, top + proud + 1.0);
-            let mut cuts = vec![Solid::through(corners.to_vec(), (y0, y1)).labeled("tab lead-in")];
-            let start = if column {
-                self.z_back
-            } else {
-                let (z0, z1) = (foot - lean, z_collar - 1.0 + lean);
-                let behind = vec![[y0, z0 - 1.0], [y1, z0 - 1.0], [y1, z1], [y0, z0]];
-                cuts.push(Solid::prism_x(vec![behind], x0 - out, x1 + out).labeled("tab back"));
-                z0
-            };
-            Some((slot, Solid::difference(Solid::prism_z(vec![side], start, front).labeled("tab"), cuts)))
-        } else {
-            None
+        // Meet the rim even where it runs level across the latch pads.
+        let tip = top_at(&collar.concat(), mid)?.min(height / 2.0);
+        let foot = z_collar - 1.0 - lean * (tip - low + EPS);
+        if tip <= shell(mid) + g || foot <= self.z_back || g >= TAB || reach - g <= z_collar {
+            return None;
         }
+        let (x0, x1, front) = (mid - TAB + g, mid + TAB - g, reach - g);
+        // Over a column between the top's openings, it runs on along that to the cage's back, and stiffens it.
+        let column = vents.iter().filter(|v| v.name == "top openings").any(|v| {
+            let at = |i: usize| v.corners[i].1;
+            let over = |i: usize| (at(i)[0].min(at(i + 1)[0])..=at(i)[0].max(at(i + 1)[0])).contains(&mid);
+            let level = |i: usize| (at(i)[1] - ihi).abs() <= STRAIGHT && (at(i + 1)[1] - ihi).abs() <= STRAIGHT;
+            (0..v.corners.len() - 1).find(|&i| over(i) && level(i)).is_some_and(|i| {
+                let u = |x: f64| v.corners[i].0 + (x - at(i)[0]) * (at(i + 1)[0] - at(i)[0]).signum();
+                let (u0, u1) = span(u(x0), u(x1));
+                let openings: Shapes = v.openings.iter().map(|o| vec![o.clone()]).collect();
+                poly::intersection(&openings, &poly::rect(u0, self.z_back, u1, foot)).area() < 1e-6
+            })
+        });
+        let slot = poly::rounded_rect(mid - TAB, low + g - 1.0, mid + TAB, height / 2.0 + 1.0, 0.0);
+        let slot = Solid::prism_z(vec![slot], z_collar - 1.0, reach).labeled("slot");
+        let start = if column { self.z_back } else { foot - lean };
+        let lead = TAB_LEAD.min((front - start).min(TAB - g) / 2.0);
+        let plan = vec![
+            [start, x0],
+            [front - lead, x0],
+            [front, x0 + lead],
+            [front, x1 - lead],
+            [front - lead, x1],
+            [start, x1],
+        ];
+        let tab = Solid::prism_y(vec![plan], low - EPS, tip).labeled("tab");
+        if column {
+            return Some((slot, tab));
+        }
+        let (y0, y1) = (low - EPS - 1.0, tip + 1.0);
+        let behind = vec![[y0, start - 1.0], [y1, start - 1.0], [y1, z_collar - 1.0 + lean], [y0, start]];
+        let back = Solid::prism_x(vec![behind], x0 - 1.0, x1 + 1.0).labeled("tab back");
+        Some((slot, Solid::difference(tab, vec![back])))
     }
 }
 

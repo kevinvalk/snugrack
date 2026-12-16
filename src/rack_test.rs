@@ -38,15 +38,13 @@ fn a_latch_test_is_the_smallest_box_that_latches() {
     let a = latch_test(&p);
     assert!(a.warnings.is_empty(), "{:?}", a.warnings);
     assert_eq!(a.rows[0].devices[0].as_ref().unwrap().latch, Some(p.build.wall));
-    // Even as narrow as it is, its tab stands clear of the tongues' cuts, a millimeter or more, and its fillets
-    // clear of them too.
+    // Even as narrow as it is, its tab stands a millimeter or more clear of the tongues' cuts.
     let cage = &a.parts[1].solid;
-    let across = |c: &[crate::poly::Contour]| crate::poly::bounds(c).map(|(lo, hi)| (lo[1], hi[1]));
-    let (lo, hi) = crate::poly::bounds(&cage.profiles("tab")).expect("a tab");
+    let across = |c: &[poly::Contour]| poly::bounds(c).map(|(lo, hi)| (lo[1], hi[1]));
+    let (lo, hi) = across(&cage.profiles("tab")).expect("a tab");
     for (_, _, c) in cage.prisms("tongue cut") {
         let (a, b) = across(c).unwrap();
-        assert!(a >= hi[0] - ROUND + 1.0 - 1e-6 || b <= lo[0] + ROUND - 1.0 + 1e-6, "a tongue cut from {a} to {b}");
-        assert!(a > hi[0] || b < lo[0], "a tongue cut from {a} to {b} on the tab's fillets, {} to {}", lo[0], hi[0]);
+        assert!(a >= hi + 1.0 - 1e-6 || b <= lo - 1.0 + 1e-6, "a tongue cut from {a} to {b}");
     }
     assert_eq!(a.parts.iter().map(|part| part.kind).collect::<Vec<_>>(), [PartKind::Faceplate, PartKind::Cage]);
     assert!(!a.parts[0].solid.find("latch nub").is_empty() && !a.parts[1].solid.find("tongue cut").is_empty());
@@ -436,6 +434,34 @@ fn collars_are_webbed_to_what_is_beside_them() {
             assert!(*x0 > left + 2.0 && *x1 < right - 2.0, "{align:?}: a web into the ear's slots");
         }
     }
+}
+
+#[test]
+fn separate_ears_are_webbed_from_the_joint_to_the_rail() {
+    let b = Build::default();
+    let a = rack(&[&["box"], &[]], true);
+    let end = a.panel.rail_opening / 2.0 - RAIL_GAP - 1.0;
+    let offset = (U - PANEL_GAP) / 2.0 - WEB_IN;
+    let near = |x: f64, expected: f64| assert!((x - expected).abs() < 1e-3, "{x} instead of {expected}");
+    for kind in [PartKind::LeftEar, PartKind::RightEar] {
+        let ear = a.parts.iter().find(|part| part.kind == kind).unwrap();
+        let webs = prisms(&ear.solid, "ear web");
+        assert_eq!(webs.len(), 2, "{kind:?}");
+        for ((z0, z1, _, ([x0, y0], [x1, y1])), y) in webs.into_iter().zip([-offset, offset]) {
+            let (inner, outer) = if kind == PartKind::LeftEar { (-x1, -x0) } else { (x0, x1) };
+            near(inner, joint_room(b.wall));
+            near(ear.origin[0].abs() + outer, end);
+            near((y0 + y1) / 2.0, y);
+            near(y1 - y0, WEB);
+            assert!(z0 == -b.plate - WEB_HEIGHT && z1 > -b.plate);
+        }
+    }
+    // A blank plate stays flat. An ear just wide enough for the joint has no room for webs either.
+    assert!(a.parts.iter().find(|p| p.row == 1).unwrap().solid.find("ear web").is_empty());
+    let row = Row { devices: vec!["box".into()], align: Align::Left, ..Row::default() };
+    let tight = generate(&Project { rows: vec![row], ..Project::default() }, &models());
+    let left = tight.parts.iter().find(|p| p.kind == PartKind::LeftEar).unwrap();
+    assert!(left.solid.find("ear web").is_empty());
 }
 
 /// A full-height seam needs an overhang of at most 55° on both slopes. The same gap on each slope, at the tip

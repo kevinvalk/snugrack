@@ -37,7 +37,7 @@ const MARGIN: f64 = 8.0;
 const ASIDE: f64 = 20.0;
 /// How much taller than its units a device standing on its own may be: models have feet, and makers round.
 const UNIT_SLACK: f64 = 1.0;
-/// The webs that bridge from a collar to what's beside it: how thick, how high off the plate, and how far their
+/// The webs stiffening the plate between collars and across ears. How thick, how high off the plate, and how far their
 /// middles are in from the row's top and bottom.
 const WEB: f64 = 3.0;
 const WEB_HEIGHT: f64 = 5.0;
@@ -555,8 +555,9 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             let local = |x: f64| ((x - origin) * 1024.0).round() / 1024.0;
             let slots = [(-hole_x, row.left), (hole_x, row.right)].map(|(x, side)| (ear(side) && x > x0 && x < x1, x));
             let (reach0, reach1) = (x0 - TONGUE, x1 + TONGUE);
-            // How far out bare plate beside the end collars may take a web: as far as a device may go, a millimeter
-            // short of the piece's edge; beside a joint, as far as the clip's way.
+            // Webs meet the keeper at a joint. At a free edge they stop a millimeter short, clear of the rail.
+            let rail = rails / 2.0 - RAIL_GAP;
+            let (lo, hi) = if mine.is_empty() { (-rail, rail) } else { (lo, hi) };
             let bare = (
                 if rib_l { local(x0) + joint } else { local(lo.max(x0)) + 1.0 },
                 if rib_r { local(x1) - joint } else { local(hi.min(x1)) - 1.0 },
@@ -585,26 +586,19 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
                 cut.push(Solid::prism_z(slots.collect(), -t - 1.0, 1.0).labeled("ear slots"));
             }
             let z_collar = p.build.z_collar();
-            // Webs from each collar's sides to what's beside them: the next collar, or bare plate.
-            let insides: Vec<[f64; 2]> = mine.iter().map(|(_, x, m)| m.inside.map(|i| i + local(*x))).collect();
-            let mut spans = Vec::new();
-            if let (Some(first), Some(last)) = (insides.first(), insides.last()) {
-                let n = insides.len();
-                spans.push([End::Bare(bare.0), End::Collar(0, first[0])]);
-                let between = |k: usize| [End::Collar(k - 1, insides[k - 1][1]), End::Collar(k, insides[k][0])];
-                spans.extend((1..n).map(between));
-                spans.push([End::Collar(n - 1, last[1]), End::Bare(bare.1)]);
-            }
-            let depth = p.build.collar_depth;
-            for ends in spans {
-                let webs = webs(&collars, ends, (y0, y1), t, depth);
-                add.push(Solid::union(webs).labeled("collar web"));
-            }
-            for ((_, x, m), collar) in mine.iter().zip(collars) {
+            // Each gap gets a pair of webs. A separate ear is one gap from its rail to its joint.
+            let mut left = End::Bare(bare.0);
+            for ((_, x, m), collar) in mine.iter().zip(&collars) {
                 let by = local(*x);
+                let [lo, hi] = m.inside.map(|i| i + by);
+                add.extend(webs([left, End::Collar(collar, lo)], (y0, y1), &p.build));
+                left = End::Collar(collar, hi);
                 let ring = Solid::prism_z(collar.concat(), z_collar, -t).labeled("collar");
                 add.extend([Solid::difference(ring, vec![m.hollow.clone().across(by)]), m.holds.clone().across(by)]);
                 cut.push(m.nest.clone().across(by));
+            }
+            if !empty {
+                add.extend(webs([left, End::Bare(bare.1)], (y0, y1), &p.build));
             }
             // Holes go straight through all of the piece, collar, ribs, posts and a tongue reaching past its edge too.
             let reached = cables.iter().filter(|(x, _, r)| x + r > reach0 && x - r < reach1);
@@ -635,65 +629,64 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
 }
 
 /// One end of a web: the side of a collar facing it, with where that collar's inside lies, or on bare plate.
-enum End {
-    Collar(usize, f64),
+enum End<'a> {
+    Collar(&'a poly::Shapes, f64),
     Bare(f64),
 }
 
-/// Webs across a gap beside a collar, between its `ends`, in a row from y0 to y1: WEB thick, WEB_HEIGHT off the plate,
-/// or less on a shallower collar, their middles WEB_IN in from the row's top and bottom, so they sit the same on every
-/// device. Where a collar doesn't reach that far with room for a web's fillets, both move in together; and they stay
-/// clear of each other, or there are none. They take a collar's bending, as the cage pushes and pulls, on to what's beside it. Each
-/// reaches into the plate and each collar's wall, one with all of them, and meets a collar's side in fillets, however
-/// that side runs: straight, or round a curve.
-fn webs(collars: &[poly::Shapes], ends: [End; 2], (y0, y1): (f64, f64), t: f64, depth: f64) -> Vec<Solid> {
+/// A pair of webs on the back of the plate, WEB_IN from the top and bottom. At a collar they sink into its wall
+/// and meet it in fillets. If a collar falls short, both webs move in together to keep the fillets on the wall.
+fn webs([left, right]: [End<'_>; 2], (y0, y1): (f64, f64), build: &Build) -> Option<Solid> {
     // On a side that leans, the fillet on its sharper side runs on further along it: up to three rounds, at 45 degrees.
     let fillets = 3.0 * ROUND;
     let middle = (y0 + y1) / 2.0;
     let mut from = (y1 - y0) / 2.0 - WEB_IN;
     // Per end: where the web's bare stretch ends and where it runs to; at a collar, the strip of its wall the web's
     // fillets end in, from SINK to at most a millimeter in from its outside, and what's further in.
-    let mut sides = Vec::new();
-    for (i, end) in ends.into_iter().enumerate() {
-        sides.push(match end {
-            End::Bare(x) => (x, x, None),
-            End::Collar(k, inside) => {
-                let collar = &collars[k];
-                let Some((lo, hi)) = poly::bounds(collar) else { return Vec::new() };
-                let (face, mid) = (if i == 0 { hi[0] } else { lo[0] }, (lo[0] + hi[0]) / 2.0);
-                // Its half towards the web, which the web lands on: the other half may reach further.
+    let mut collars = Vec::new();
+    let mut side = |end, on_left: bool| {
+        Some(match end {
+            End::Bare(x) => (x, x),
+            End::Collar(collar, inside) => {
+                let (lo, hi) = poly::bounds(collar)?;
+                let (face, mid) = (if on_left { hi[0] } else { lo[0] }, (lo[0] + hi[0]) / 2.0);
+                // Only the half facing the web has to reach it.
                 let half = poly::intersection(collar, &poly::rect(face.min(mid), lo[1], face.max(mid), hi[1]));
-                let Some((lo, hi)) = poly::bounds(&half) else { return Vec::new() };
+                let (lo, hi) = poly::bounds(&half)?;
                 from = from.min((middle - lo[1]).min(hi[1] - middle) - fillets - WEB / 2.0);
                 let deep = poly::offset(collar, -((face - inside).abs() / 2.0).min(1.0));
                 let wall = poly::difference(&poly::offset(collar, -SINK), &deep);
-                (face, mid, Some((wall, deep)))
+                collars.push((wall, deep));
+                (face, mid)
             }
-        });
-    }
-    let [(f0, l, _), (f1, r, _)] = &sides[..] else { unreachable!() };
+        })
+    };
+    let (f0, l) = side(left, true)?;
+    let (f1, r) = side(right, false)?;
     // Room for its fillets and a millimeter bare between them, and two between the webs.
     let gap = from - WEB / 2.0;
     if f1 - f0 < 2.0 * ROUND + 1.0 || gap < 1.0 {
-        return Vec::new();
+        return None;
     }
-    let collars: Vec<_> = sides.iter().filter_map(|side| side.2.as_ref()).collect();
+    let (name, depth) = if collars.is_empty() { ("ear web", DEPTH) } else { ("collar web", build.collar_depth) };
+    let t = build.plate;
     let (z0, z1) = (-t - WEB_HEIGHT.min(depth), -t + (t / 2.0).min(1.0));
-    [middle - from, middle + from]
-        .into_iter()
-        .map(|y| {
-            let (a, b) = (y - WEB / 2.0, y + WEB / 2.0);
-            let clip = poly::rect(*l, a - fillets, *r, b + fillets);
-            let walls = collars.iter().map(|(wall, _)| poly::intersection(wall, &clip));
-            let web = walls.fold(poly::rect(*l, a, *r, b), |web, wall| poly::union(&web, &wall));
-            let web = collars.iter().fold(web, |web, (_, deep)| poly::difference(&web, deep));
-            // What it takes of a collar's wall away from it, round a bump in the collar's side, isn't the web.
-            let strip = poly::rect(*l, a, *r, b);
-            let web = poly::intersection(&poly::closed(&web, ROUND), &clip).into_iter();
-            let web = web.filter(|shape| !poly::intersection(shape, &strip).is_empty());
-            Solid::prism_z(web.flatten().collect(), z0, z1)
-        })
-        .collect()
+    let pair = [middle - from, middle + from].map(|y| {
+        let (a, b) = (y - WEB / 2.0, y + WEB / 2.0);
+        let strip = poly::rect(l, a, r, b);
+        if collars.is_empty() {
+            return Solid::prism_z(strip.concat(), z0, z1);
+        }
+        let clip = poly::rect(l, a - fillets, r, b + fillets);
+        let walls = collars.iter().map(|(wall, _)| poly::intersection(wall, &clip));
+        let web = walls.fold(strip.clone(), |web, wall| poly::union(&web, &wall));
+        let web = collars.iter().fold(web, |web, (_, deep)| poly::difference(&web, deep));
+        // What it takes of a collar's wall away from it, round a bump in the collar's side, isn't the web.
+        let web = poly::intersection(&poly::closed(&web, ROUND), &clip).into_iter();
+        let web = web.filter(|shape| !poly::intersection(shape, &strip).is_empty());
+        Solid::prism_z(web.flatten().collect(), z0, z1)
+    });
+    Some(Solid::union(pair.into()).labeled(name))
 }
 
 #[cfg(test)]

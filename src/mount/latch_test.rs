@@ -2,7 +2,7 @@ use super::*;
 use crate::csg::Axis;
 use crate::mount::tests::{extruded, full, vents};
 use crate::mount::{Module, SINK};
-use crate::poly::Contour;
+use crate::poly::{Contour, P2};
 use crate::rack::Issue;
 
 /// The latch's pads are round where they stand out of the cage, but for their ends in the slits, which the
@@ -45,78 +45,50 @@ fn the_pads_are_round() {
     }
 }
 
-/// Each tab on the cage: from where to where across, fillets and all, and up.
-fn tabs(m: &Module) -> Vec<[f64; 4]> {
-    let each = m.cage.prisms("tab").into_iter().flat_map(|(.., cs)| cs.iter());
-    each.map(|c| {
-        let (a, b) = poly::bounds(c).unwrap();
-        [a[0], b[0], a[1], b[1]]
-    })
-    .collect()
+/// The tab's bounds across, up and along the cage.
+fn tab(m: &Module) -> [f64; 6] {
+    let [(y0, y1, [plan])] = m.cage.prisms("tab")[..] else { panic!("not one tab") };
+    let ([z0, x0], [z1, x1]) = poly::bounds(plan).unwrap();
+    [x0, x1, y0, y1, z0, z1]
 }
 
 /// A cage goes into its collar only the right way up: over the middle of its top, a tab goes into the slot in the
 /// collar's rim at the end, the collar's gap clear of it all round. The collar's bottom has no slot: upside down,
-/// the tab stops on the rim. The tab's sides meet the top in fillets of ROUND, and its back slopes up from the
-/// wall at `Build::overhang`, as the cage prints back down.
+/// the tab stops on the rim. Its back slopes up from the wall at `Build::overhang`, as the cage prints back down.
 #[test]
 fn a_cage_goes_in_only_the_right_way_up() {
     let p = Settings::default();
     let (g, z_collar) = (p.fit.collar, -p.build.plate - p.build.collar_depth);
     let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap();
     let m = fit.module(60.0);
-    let ([[x0, x1, y0, tip]], [(z0, z1, [side])]) = (&tabs(&m)[..], &m.cage.prisms("tab")[..]) else {
-        panic!("not one tab")
-    };
+    let [x0, x1, y0, tip, z0, z1] = tab(&m);
     let [(_, reach, [slot])] = m.hollow.prisms("slot")[..] else { panic!("not one slot") };
     let top = poly::bounds(&fit.cavity).unwrap().1[1] + m.shift.y + p.build.wall;
-    let y1 = poly::bounds(slot).unwrap().1[1];
-    assert!(*y0 < top && y1 > top + g, "a tab from {y0}, a slot to {y1}");
+    let ([left, _], [right, y1]) = poly::bounds(slot).unwrap();
+    // One straight gap, with the same clearance all the way down to the cage.
+    assert_eq!(slot.len(), 4, "{slot:?}");
+    assert!((x0 - left - g).abs() < 1e-9 && (right - x1 - g).abs() < 1e-9, "{slot:?} around {x0} to {x1}");
+    assert!(y0 < top && y1 > top + g, "a tab from {y0}, a slot to {y1}");
     // As high as the collar's wall over it.
     assert!((tip - (top + g + p.build.wall)).abs() <= poly::RESOLUTION, "a tab {} high", tip - top);
-    // Its sides meet the top in fillets of ROUND, which end on its face: its only sharp corners are its top's,
-    // which the finisher rounds, and its foot's, sunk in the wall.
-    let sharp = poly::sharp_corners(std::slice::from_ref(side));
-    let low = y0 + EPS;
-    assert!(sharp.iter().all(|q| q[1] == *tip || q[1] <= low), "{sharp:?}");
-    let (left, right) = (x0 + ROUND, x1 - ROUND);
-    for h in [0.1, 0.25, 0.5, 0.75] {
-        let row = poly::intersection(side, &poly::rect(-1e3, low + h, 1e3, low + h + 1e-3));
-        let (lo, hi) = poly::bounds(&row).unwrap();
-        let fillet = ROUND - (ROUND * ROUND - (ROUND - h).powi(2)).sqrt();
-        for out in [left - lo[0], hi[0] - right] {
-            assert!((out - fillet).abs() < 2.0 * poly::RESOLUTION, "{out} out of its side {h} up, not {fillet}");
-        }
-    }
     // Where it's in the collar, the tab grown by the gap lies in the slot, in (x, y) and in z.
     let collar = poly::rect(-1e3, top + g, 1e3, 1e3);
-    let grown = poly::intersection(&poly::offset(&vec![vec![side.clone()]], g - 1e-3), &collar);
+    let grown = poly::intersection(&poly::offset(&poly::rect(x0, y0, x1, tip), g - 1e-3), &collar);
     let off = poly::difference(&grown, slot).area();
     assert!(off < 1e-6, "{off} mm² of the tab past the slot, less its gap");
-    assert!(*z1 > z_collar && z1 + g <= reach + 1e-9, "a tab to {z1}, a slot to {reach}");
+    assert!(z1 > z_collar && z1 + g <= reach + 1e-9, "a tab to {z1}, a slot to {reach}");
     // Its back: a slope that leans `Build::overhang` as the cage prints, z rising `lean` per millimeter out.
     let [back] = &m.cage.profiles("tab back")[..] else { panic!("not one back") };
     let mut edges = back.iter().zip(back.iter().cycle().skip(1));
     let lean = p.build.lean();
     assert!(edges.any(|(a, b)| ((b[1] - a[1]).abs() - lean * (b[0] - a[0]).abs()).abs() < 1e-9), "{back:?}");
-    assert!(*z0 < z_collar, "a tab from {z0}");
+    assert!(z0 < z_collar, "a tab from {z0}");
     // The slot half of the way into the collar, where you'd notice it upside down.
     assert!((reach - (z_collar + p.build.collar_depth / 2.0)).abs() < 1e-9, "a slot to {reach}");
-    // The tab's front corners cut back TAB_LEAD at 45 degrees, in (z, x), past its fillets.
-    let leads = m.cage.profiles("tab lead-in");
-    assert_eq!(leads.len(), 2);
-    for x in [left, right, *x0, *x1] {
-        let on = |c: &Contour| {
-            let mut edges = c.iter().zip(c.iter().cycle().skip(1));
-            edges.any(|(a, b)| {
-                let ([za, xa], [zb, xb]) = (*a, *b);
-                let lean = ((zb - za).abs() - (xb - xa).abs()).abs() < 1e-9;
-                let z = za + (zb - za) * (x - xa) / (xb - xa);
-                let lead = if x == left || x == right { TAB_LEAD } else { TAB_LEAD + ROUND };
-                lean && (z - (z1 - lead)).abs() < 1e-9 && xa.min(xb) < x && x < xa.max(xb)
-            })
-        };
-        assert!(leads.iter().any(on), "no lead-in at {x}");
+    // The tab's front corners cut back TAB_LEAD at 45 degrees, in (z, x).
+    let [plan] = &m.cage.profiles("tab")[..] else { panic!("not one tab") };
+    for (x, inward) in [(x0, 1.0), (x1, -1.0)] {
+        assert!(plan.contains(&[z1 - TAB_LEAD, x]) && plan.contains(&[z1, x + inward * TAB_LEAD]), "{plan:?}");
     }
     // On a top that dips where it stands, it stands in the wall all the same, not a piece of its own over it.
     let dips = vec![
@@ -132,7 +104,7 @@ fn a_cage_goes_in_only_the_right_way_up() {
     ];
     let fit = crate::Device::from(extruded(dips)).fit(p).unwrap();
     let m = fit.module(60.0);
-    let [[a, b, y0, _]] = tabs(&m)[..] else { panic!("not one tab") };
+    let [a, b, y0, ..] = tab(&m);
     let wall = poly::intersection(&fit.outer, &poly::rect(a, -60.0, b, 60.0));
     let lowest = (0..=10).map(|i| a + (b - a) * i as f64 / 10.0).map(|x| {
         let strip = poly::intersection(&wall, &poly::rect(x - 0.01, -60.0, x + 0.01, 60.0));
@@ -145,8 +117,9 @@ fn a_cage_goes_in_only_the_right_way_up() {
     let roof = vec![[0.0, 0.0], [75.0, 0.0], [75.0, 30.0], [0.0, 50.0], [-75.0, 30.0], [-75.0, 0.0]];
     let fit = crate::Device::from(extruded(roof)).fit(p).unwrap();
     let m = fit.module(100.0);
-    let [(slot, _, _)] = m.hollow.prisms("slot")[..] else { panic!("not one slot") };
-    let [[a, b, ..]] = tabs(&m)[..] else { panic!("not one tab") };
+    let [(.., [slot])] = m.hollow.prisms("slot")[..] else { panic!("not one slot") };
+    let slot = poly::bounds(slot).unwrap().0[1];
+    let [a, b, ..] = tab(&m);
     let side = |x: f64| {
         let strip = poly::intersection(&fit.outer, &poly::rect(x - 0.01, -100.0, x + 0.01, 100.0));
         poly::bounds(&strip).unwrap().1[1] + m.shift.y
@@ -155,29 +128,48 @@ fn a_cage_goes_in_only_the_right_way_up() {
     assert!(slot < lowest, "a slot from {slot}, the collar's inside down to {lowest}");
     // A cage too shallow to hold the tab in front of its back has none, nor its collar a slot.
     let m = crate::Device::boxed([150.0, 30.0, 12.0]).fit(p).unwrap().module(60.0);
-    assert!(tabs(&m).is_empty() && m.hollow.prisms("slot").is_empty(), "a tab past the cage's back");
+    assert!(m.cage.prisms("tab").is_empty() && m.hollow.prisms("slot").is_empty(), "a tab past the cage's back");
     // Over a column between two openings in the top, the tab runs on along it to the cage's back; over one
     // opening, it ends in front of it.
     for (width, openings, column) in [(220.0, 2, true), (150.0, 1, false)] {
         let fit = crate::Device::boxed([width, 30.0, 150.0]).fit(p).unwrap();
         let m = fit.module(60.0);
         let tops = vents(&m, "top openings").map(|v| v.openings.len()).sum::<usize>();
-        let [(tab, ..)] = m.cage.prisms("tab")[..] else { panic!("not one tab") };
+        let [.., tab, _] = tab(&m);
         let back = m.cage.prisms("tab back").len();
         assert_eq!((tops, tab == fit.z_back, back), (openings, column, !column as usize), "{width}: a tab from {tab}");
     }
 }
 
-/// On a top stepped under it, a tab's fillets could end on a face of the step, which the kernel can't build: there
-/// it stands plain.
+/// With less than a wall left either side of the slot, the collar runs level between the two latch pads.
+#[test]
+fn a_narrow_collar_has_no_lips_beside_the_slot() {
+    let p = Settings { room: Some([30.0, 30.0, 0.0, 0.0]), ..Settings::default() };
+    let fit = crate::Device::boxed([75.0, 30.0, 75.0]).fit(p).unwrap();
+    for height in [43.65, 60.0] {
+        let m = fit.module(height);
+        let [(_, _, [slot])] = m.hollow.prisms("slot")[..] else { panic!("no slot") };
+        let ([left, _], [right, _]) = poly::bounds(slot).unwrap();
+        let [a, b, _, tip, ..] = tab(&m);
+        let inner = m.hollow.profiles("collar");
+        let ceiling = poly::bounds(&inner).unwrap().1[1];
+        for x in [left - 0.5, right + 0.5] {
+            let y = poly::crossings(&inner, 1, x).into_iter().map(|(y, _)| y).reduce(f64::max).unwrap();
+            assert!((y - ceiling).abs() < poly::RESOLUTION, "lip at {x} drops from {ceiling} to {y}");
+        }
+        assert!((tip - (ceiling + p.build.wall).min(height / 2.0)).abs() < poly::RESOLUTION);
+        assert!((a - left - p.fit.collar).abs() < 1e-9 && (right - b - p.fit.collar).abs() < 1e-9);
+    }
+}
+
 #[test]
 fn a_tab_on_a_stepped_top_stands_plain() {
     // Too narrow for the latch, or the top would run flat under its tongues, at the step's height (see `cavity`).
     let mut outline = vec![[-40.0, 0.0], [40.0, 0.0], [40.0, 30.0]];
     outline.extend([[-36.0, 30.0], [-36.0, 31.0], [-37.0, 31.0], [-37.0, 30.0], [-40.0, 30.0]]);
     let m = crate::Device::from(extruded(outline)).fit(Settings::default()).unwrap().module(60.0);
-    let [(.., [side])] = &m.cage.prisms("tab")[..] else { panic!("not one tab") };
-    assert_eq!(side.len(), 4, "{side:?}");
+    let [a, b, ..] = tab(&m);
+    assert!((b - a - 2.0 * (TAB - Settings::default().fit.collar)).abs() < 1e-6);
 }
 
 /// Seated, each nub reaches through its tongue's hole, the wall deep, touching nothing; pulled back by a little more
@@ -305,9 +297,9 @@ fn a_tight_panel_thins_the_collar() {
     let thick = rim - bottom;
     assert!(thick < 2.0 * SINK && m.hollow.prisms("label").is_empty(), "a label in {thick} mm of collar");
     // Nor does its tab stand past the panel, into the next.
-    assert!(tabs(&m).iter().all(|[.., hi]| *hi <= 30.0 + 1e-9), "a tab past the panel");
+    assert!(m.cage.prisms("tab").iter().all(|(_, hi, _)| *hi <= 30.0 + 1e-9), "a tab past the panel");
     // A slot only for a tab.
-    assert_eq!(m.hollow.prisms("slot").len(), tabs(&m).len());
+    assert_eq!(m.hollow.prisms("slot").len(), m.cage.prisms("tab").len());
 }
 
 /// Each tongue is as short as it can be without straining more than `Fit::strain` at its root as the

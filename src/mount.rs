@@ -348,7 +348,7 @@ impl DeviceFit {
         let mut hollow = vec![hollow];
         hollow.extend(label(fits, (x0, x1), (z_collar, -t), (lo[1], thick, true), false).map(|l| l.labeled("label")));
 
-        if let Some((slot, tab)) = self.tab(between(1), shift, height, &vents) {
+        if let Some((slot, tab)) = self.tab(between(1), shift, height, &outside, &vents) {
             hollow.push(slot);
             shell.push(tab);
         }
