@@ -4,7 +4,7 @@
 
 import wasm from 'occt-wasm/dist/occt-wasm.wasm?url';
 import type { Assembly, Orientation, Part, Project, Solid, Warning } from '../wasm/snugrack.js';
-import type { Built, Finished, Job, Span, Why } from './brep.ts';
+import type { Built, Finished, Job, Skip, Span, Why } from './brep.ts';
 import type { Request } from './worker.ts';
 
 /** A part as built, placed in the rack, with where its own frame is there; and what it's built from, as text. */
@@ -39,7 +39,7 @@ function worker<Req>(start: (isCurrent: () => boolean) => Worker, restore?: (fir
         if (!reply) return;
         pending.delete(data.call);
         if (data.ok) reply.resolve(data.value);
-        else reply.reject(new Error(data.error));
+        else reply.reject(Object.assign(new Error(data.error), { dead: data.dead }));
         if (data.dead) stop(new Error('The geometry worker stopped.'));
       };
       current.onerror = (e) => {
@@ -82,15 +82,15 @@ const builders = Array.from({ length: Math.min(6, Math.max(2, navigator.hardware
         if (isCurrent()) worker.postMessage({ module });
       });
       // Only a fillet can hang. Time each attempt independently.
-      worker.addEventListener('message', ({ data: { trying, grouped } }: MessageEvent<{ trying?: Span[]; grouped?: boolean }>) => {
+      worker.addEventListener('message', ({ data: { onHang } }: MessageEvent<{ onHang?: Skip | null }>) => {
         const task = builder.task;
-        if (!trying || !task || !isCurrent()) return;
+        if (onHang === undefined || !task || !isCurrent()) return;
         clearTimeout(builder.watch);
-        if (!trying.length) return;
+        if (onHang === null) return;
         builder.watch = setTimeout(() => {
           if (builder.task !== task) return;
           const error = new Error('The CAD kernel got stuck rounding a corner.');
-          builder.call.stop(Object.assign(error, { stuck: grouped ? [] : trying }));
+          builder.call.stop(Object.assign(error, { stuck: onHang }));
         }, STUCK);
       });
       return worker;
@@ -225,11 +225,15 @@ export const engine = {
     const made = parts.get(mesh.key);
     if (!made) return null;
     if (!made.fine.has(round)) {
-      // After a hang we retry in small batches. Only a stuck small batch goes on the skip list.
+      // A trap needs a fresh worker. Give the upright corners their own try on it.
       const fine = made.sharp.then(({ source }) => {
-        const finish = (skip?: Span[]): Promise<Finished> =>
+        const finish = (skip?: Skip): Promise<Finished> =>
           run<Finished>({ source, round, skip }, `${round} ${mesh.key}`, true)
-            .catch((e) => e.stuck ? finish([...(skip ?? []), ...e.stuck]) : Promise.reject(e));
+            .catch((e) => {
+              if (e.stuck) return finish(Array.isArray(skip) ? [...skip, ...e.stuck] : e.stuck);
+              if (e.dead && round && !skip) return finish('chamfers');
+              throw e;
+            });
         return finish();
       });
       made.fine.set(round, fine);

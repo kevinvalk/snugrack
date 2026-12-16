@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test } from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
+import { OcctKernel } from 'occt-wasm';
 import { chromium, type Page, type Route } from 'playwright';
 import { preview } from 'vite';
 
@@ -144,6 +145,12 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // Per device a faceplate piece and a cage, per panel two ears, and a clip per joint: three in panel 1, two in panel 2.
   assert.equal(Object.keys(files).filter((name) => name.endsWith('.stl')).length, 15, Object.keys(files).join(', '));
 
+  // The rounds on either side of a 1.6 mm wall nearly meet. Measuring sharp edges alone misses a smaller radius.
+  using kernel = await OcctKernel.init();
+  const part = kernel.importStep(new TextDecoder().decode(files['panel-2-cage-box.step']));
+  const radii = kernel.getSubShapes(part, 'face').map((f) => kernel.getFaceCylinderData(f)?.radius ?? 0);
+  assert.ok(radii.filter((r) => r > 0.78 && r < 0.8).length >= 4, 'expected paired rounds just under 0.8 mm');
+
   // Views a human should look at: the latch from behind, the parts slid off their devices and then
   // the joints between the pieces of a panel apart, and sections through the nest and cage.
   await page.getByRole('button', { name: 'Back', exact: true }).click();
@@ -239,9 +246,8 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   assert.equal(await page.evaluate(() => localStorage.getItem('snugrack.scheme')), null);
 
   // Any shape will do as a device: one of the cages we just made, as an STL.
-  const cage = Object.entries(files).find(([name]) => name.includes('panel-2-cage'))!;
   await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
-  await importModel(page, 2, { name: 'cage.stl', mimeType: 'model/stl', buffer: Buffer.from(cage[1]) });
+  await importModel(page, 2, { name: 'cage.stl', mimeType: 'model/stl', buffer: Buffer.from(files['panel-2-cage-box.stl']) });
   // It comes in as STLs usually do, Z up, lying on what was its back as printed: too tall, it's left out and shows
   // beside the rack. Its front faces up, so from the top, framed, we click through its open front onto the middle strut
   // of its back, which faces the same way, and set it against the faceplate.
@@ -603,7 +609,7 @@ test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () =
 test('finished parts have their edges rounded, or sharp as built', { timeout: 120_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
-  const cage = async () => inspect(await download(page, /· Cage/));
+  const cage = async () => inspect(await download(page, /· Cage/), 55);
   const round = await cage();
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   await designed(page, () => page.getByLabel('Round edges').uncheck());
@@ -611,6 +617,8 @@ test('finished parts have their edges rounded, or sharp as built', { timeout: 12
   // Rounding takes material off the corners that stand out, and most of what's sharp.
   assert.ok(round.leaks === 0 && sharp.leaks === 0);
   assert.ok(round.grams < sharp.grams, `${round.grams} g rounded, ${sharp.grams} g sharp`);
+  assert.ok(round.lower < sharp.lower / 2, `${round.lower} mm sharp at the bottoms of the vents`);
+  assert.ok(round.upper > 0.9 * sharp.upper, `${round.upper} mm sharp at the tops of the vents`);
   // The two long corners at the ties have room for a small round. Missing them adds 48.8 mm.
   assert.ok(round.sharp < 340, `${round.sharp} mm sharp`);
   assert.ok(round.sharp < sharp.sharp / 2, `${round.sharp.toFixed(0)} mm sharp rounded, ${sharp.sharp.toFixed(0)} mm without`);
@@ -858,11 +866,11 @@ function slice(stl: string): string {
  * than a degree past `most` from upright, the slopes the part was made to print without support; and the
  * edges where the surface doesn't close: walked one way more often than the other, once identical
  * float32 vertices merge. A pinch, where a window's corner just touches the cavity and four faces
- * share an edge, still closes and slices. And how long the upright edges that stand out sharp add up to, the
- * corners the finisher rounds (see ui/engine/brep.ts): what's left is where it couldn't.
+ * share an edge, still closes and slices. And how much stays sharp on uprights and on each slope of a vent.
  */
 function inspect(stl: Buffer, most = 45) {
-  let [volume, overhang, sharp] = [0, 0, 0];
+  const slope = Math.cos((most * Math.PI) / 180);
+  let [volume, overhang, sharp, lower, upper] = [0, 0, 0, 0, 0];
   const edges = new Map<string, number>();
   // Each directed edge: its face's normal, and the face's third corner.
   const faces = new Map<string, [number[], number[]]>();
@@ -893,10 +901,15 @@ function inspect(stl: Buffer, most = 45) {
     const along = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
     const length = Math.hypot(...along);
     const sharpish = dot(n1, n2) < 0.5 && dot(n1, [w[0] - p[0], w[1] - p[1], w[2] - p[2]]) <= 1e-6;
-    // The edges we round run straight up, as the finisher counts them (see UPRIGHT in ui/engine/brep.ts).
-    if (sharpish && Math.abs(along[2]) > 0.99 * length) sharp += length;
+    if (!sharpish) continue;
+    if (Math.abs(along[2]) > 0.99 * length) sharp += length;
+    // A lower chamfer faces up into the opening. The upper one faces the bed.
+    if (Math.abs(Math.abs(along[2]) / length - slope) < 0.001) {
+      if (n1[2] + n2[2] > 0) lower += length;
+      else upper += length;
+    }
   }
-  return { grams: (volume / 1000) * 1.25, overhang, leaks, sharp };
+  return { grams: (volume / 1000) * 1.25, overhang, leaks, sharp, lower, upper };
 }
 
 /** A 150 x 30 x 100 mm device with its four vertical edges chamfered 5 mm, as a GLB in meters. */

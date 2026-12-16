@@ -14,11 +14,14 @@ type Source = { shape: Uint8Array; transform: number[]; volume: number; size: Bu
 export type Job =
   | { bed: Part['bed']; tree: string }
   | { bed: Part['bed']; base: Uint8Array; holes: string }
-  | { source: Source; round: boolean; skip?: Span[] }
+  | { source: Source; round: boolean; skip?: Skip }
   | { source: Source; at: Vec3 };
 
 /** A corner by where it runs: from, to, and how long. */
 export type Span = { a: Vec3; b: Vec3; length: number };
+
+/** After a hang, first leave off the chamfers, then try small batches, skipping any that hang. */
+export type Skip = 'chamfers' | Span[];
 
 /** Why an edge is no corner we round; null for one that is. */
 export type Why = { why: string | null };
@@ -57,11 +60,12 @@ let k: OcctKernel;
 const DENSITY = 1.25;
 // The loose box can overstate the size of curved surfaces slightly, even on a sound part.
 const SOUND = 0.01;
-// Two rounds on a narrow wall must leave a flat between them. Snap down to a known radius.
-const [SHARE, RADII] = [0.45, [1, 0.75, 0.5, 0.25]];
-// Allow the draft on a joint. Edges leaning over 15° often fail to round or hang the kernel.
+// Opposite rounds that meet exactly consume the face between them. Leave a small flat on it.
+const [MIN_ROUND, MAX_ROUND, FLAT] = [0.25, 1, 0.02];
+// Allow the draft on a joint, and a degree over the usual 55° for a chamfer on a sloping wall.
 const UPRIGHT = Math.cos((15 * Math.PI) / 180);
-/** After a group fails, try BATCH corners of one radius at a time. After FAILS failures without the kernel
+const CHAMFER = Math.cos((56 * Math.PI) / 180);
+/** After a group fails, try BATCH corners at a time. After FAILS failures without the kernel
  *  identifying a corner, the smallest and shortest stay sharp, the same ones on every machine. */
 const [BATCH, FAILS] = [16, 12];
 // We fit lines and arcs to roughly the resolution of the original outlines.
@@ -217,7 +221,7 @@ function welded({ positions, indices }: { positions: Float32Array; indices: Uint
     }
     // Three edges are round a triangle that's missing, whatever its size; more could be round anything, unless small.
     const across = [0, 1, 2].map((c) => hole.map((n) => points[3 * n + c])).map((xs) => Math.max(...xs) - Math.min(...xs));
-    if (hole.length > 3 && Math.hypot(...across) > 2 * RADII[0]) throw open;
+    if (hole.length > 3 && Math.hypot(...across) > 2 * MAX_ROUND) throw open;
     hole.forEach((n) => round.delete(n));
     for (let i = 2; i < hole.length; i++) triangle(hole[0], hole[i - 1], hole[i]);
   }
@@ -405,7 +409,7 @@ function closed(faces: ShapeHandle[]): ShapeHandle {
   return k.getVolume(solid) < 0 ? k.reverseShape(solid) : solid;
 }
 
-type Corner = Span & { edge: ShapeHandle; radius: number };
+type Corner = Span & { edge: ShapeHandle; radius: number; upright?: Corner };
 
 const cross = (a: Vec3, b: Vec3) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
 const dot = (a: Vec3, b: Vec3) => a.x * b.x + a.y * b.y + a.z * b.z;
@@ -418,9 +422,9 @@ function off(p: Vec3, { a, b, length }: Span): number {
   return Math.hypot(from.x, from.y, from.z);
 }
 
-// We round protruding, nearly upright edges with room on both faces. A neighboring round can shorten a failed
-// edge, so we skip it by its midpoint. Cache the expensive face checks on edges that keep both endpoints.
-function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, string | number>()): (Corner & { why?: string })[] {
+// We round upright corners and follow them down lower chamfers. A neighboring round can shorten a failed
+// edge, so we skip it by its midpoint. Cache the face checks on upright edges that keep both endpoints.
+function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, string | number>(), chamfers = true) {
   // Each edge with the faces it's between, by its hash, which two edges can share.
   const sides = new Map<number, { edge: ShapeHandle; faces: ShapeHandle[] }[]>();
   for (const f of k.getSubShapes(solid, 'face')) {
@@ -444,7 +448,7 @@ function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, strin
     return k.surfaceNormal(f, u, w);
   };
   const neighbors = new Map<string, Vec3[]>();
-  const lines = [];
+  const lines = [], slopes = [];
   for (const { edge, faces } of [...sides.values()].flat()) {
     if (faces.length !== 2 || k.curveType(edge) !== 'line') continue;
     const { first, last } = k.curveParameters(edge);
@@ -455,9 +459,14 @@ function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, strin
       if (!neighbors.has(here)) neighbors.set(here, []);
       neighbors.get(here)!.push(q);
     }
-    lines.push({ edge, faces, a, b, at });
+    const d = add(b, a, -1);
+    const length = Math.hypot(d.x, d.y, d.z);
+    const slope = Math.abs(d.z) < UPRIGHT * length;
+    const line = { edge, faces, a, b, at, d, length, slope };
+    if (!slope) lines.push(line);
+    else if (chamfers) slopes.push(line);
   }
-  // A step at the end of a square corner can block a round, as where the tongue tie lands.
+  // A step at the end of a corner can block a round, as where the tongue tie lands.
   // Follow the face in from the corner. Only a turn back out of that face blocks it.
   const along = (a: Vec3, b: Vec3, direction: Vec3) => {
     const d = add(b, a, -1);
@@ -468,23 +477,33 @@ function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, strin
     let limit = Infinity;
     for (const tip of neighbors.get(pointKey(end))!) {
       const run = along(end, tip, into);
-      if (run < 1e-7 || run > RADII[0]) continue;
+      if (run < 1e-7) continue;
       if (neighbors.get(pointKey(tip))!.some((p) => along(tip, p, normal))) limit = Math.min(limit, run);
     }
     return limit;
   };
-  return lines.map(({ edge, faces, a, b, at }) => {
-    const d = add(b, a, -1);
-    const length = Math.hypot(d.x, d.y, d.z);
+  // Check uprights first. A chamfer can only continue the round at the foot of an upright.
+  const feet = new Map<string, Corner>();
+  return lines.concat(slopes).map(({ edge, faces, a, b, at, d, length, slope }) => {
+    const [foot, top] = a.z < b.z ? [a, b] : [b, a];
+    const upright = slope ? feet.get(pointKey(top)) : undefined;
     // Its round, or why it has none.
     const look = (): string | number => {
-      if (length < 2 * RADII.at(-1)!) return 'it’s shorter than a round is wide';
+      if (length < 2 * MIN_ROUND) return 'it’s shorter than a round is wide';
       if (Math.abs(d.z) < 0.2 * length) return 'it lies flat: a layer has no corner along it';
-      if (Math.abs(d.z) < UPRIGHT * length) return 'it leans too far: we only round edges that run about straight up as the part prints';
+      if (Math.abs(d.z) < CHAMFER * length) return 'it leans too far for a round';
+      if (slope && !upright) return 'only a lower chamfer continuing an upright corner gets a round';
+      if (upright) {
+        const flat = neighbors.get(pointKey(foot))!.filter((p) => Math.abs(p.z - foot.z) < 1e-5);
+        if (flat.length < 2 || flat.some((p) => Math.hypot(p.x - foot.x, p.y - foot.y) < 2 * upright.radius))
+          return 'too little flat space at the foot of the chamfer';
+      }
       const m = at(0.5);
       const [f, g] = faces;
       const [n1, n2] = [normal(f, m), normal(g, m)];
-      if (dot(n1, n2) > Math.cos(Math.PI / 6)) return 'its faces meet almost flat';
+      if (upright && Math.min(n1.z, n2.z) < -1e-5) return 'rounding this slope could lengthen a bridge';
+      const cosine = Math.max(-1, dot(n1, n2));
+      if (cosine > Math.cos(Math.PI / 6)) return 'its faces meet almost flat';
       // Into each face from the edge: standing out, one runs away from where the other faces.
       const into = (face: ShapeHandle, n: Vec3) => {
         const c = cross(n, d);
@@ -493,60 +512,81 @@ function edges(solid: ShapeHandle, failed: Span[], ruled = new Map<string, strin
       };
       const [c1, c2] = [into(f, n1), into(g, n2)];
       if (dot(c1, n2) >= 0) return 'it’s an inside corner: we round the ones that stand out';
-      const limit = Math.abs(dot(n1, n2)) < 1e-6
-        ? Math.min(room(a, c1, n1), room(b, c1, n1), room(a, c2, n2), room(b, c2, n2))
-        : Infinity;
-      if (limit <= RADII.at(-1)! + 1e-6) return 'a step at its end leaves no room for a round';
+      // A round takes its radius along a square corner, more on an acute one. Reserve half the face
+      // for the opposite corner. The two tangency points must leave a flat between them.
+      const reach = Math.max(1, Math.tan(Math.acos(cosine) / 2));
+      const limit = Math.min(room(a, c1, n1), room(b, c1, n1), room(a, c2, n2), room(b, c2, n2));
+      let hi = Math.min(MAX_ROUND, length / 2, (limit - FLAT / 2) / reach);
+      if (hi < MIN_ROUND) return 'a step at its end leaves no room for a round';
       const samples = [at(0.1), m, at(0.9)];
-      const wide = (r: number) =>
-        r + 1e-6 < limit && length >= 2 * r &&
-        samples.every((point) => on(f, add(point, c1, r / SHARE)) && on(g, add(point, c2, r / SHARE)));
-      return RADII.find(wide) ?? 'a face beside it is too narrow for a round';
+      const fits = (r: number) => {
+        const width = 2 * r * reach + FLAT;
+        return samples.every((p) => on(f, add(p, c1, width)) && on(g, add(p, c2, width)));
+      };
+      if (upright) {
+        const r = upright.radius;
+        return r <= hi && fits(r) ? r : 'the upright’s round is too wide for this slope';
+      }
+      if (fits(hi)) return hi;
+      let lo = MIN_ROUND;
+      if (!fits(lo)) return 'a face beside it is too narrow for a round';
+      while (hi - lo > LINE) {
+        const r = (lo + hi) / 2;
+        if (fits(r)) lo = r;
+        else hi = r;
+      }
+      return lo;
     };
     // Its round is the one it has as built: once the edge next to it on a thin wall is rounded, the wall's end is
     // narrower.
     const where = `${pointKey(a)},${pointKey(b)}`;
     const said = ruled.get(where) ?? look();
-    ruled.set(where, said);
+    if (!slope) ruled.set(where, said);
     const middle = failed.length && typeof said === 'number' ? at(0.5) : null;
     const gone = middle && failed.some((f) => off(middle, f) < 1e-3);
     const why = typeof said === 'string' ? said : gone ? 'the kernel couldn’t round it' : undefined;
-    return { edge, a, b, length, radius: typeof said === 'number' ? said : 0, why };
+    const corner = { edge, a, b, length, upright, radius: typeof said === 'number' ? said : 0, why };
+    if (chamfers && !why && Math.hypot(d.x, d.y) <= 1e-5) feet.set(pointKey(foot), corner);
+    return corner;
   });
 }
 
-/** The corners of a solid to round, the biggest rounds first and of those the longest. */
-const corners = (solid: ShapeHandle, failed: Span[], ruled: Map<string, string | number>): Corner[] =>
-  edges(solid, failed, ruled)
-    .filter((e) => !e.why)
-    .sort((p, q) => q.radius - p.radius || q.length - p.length);
-
 // We round leaning ribs before the upright corners at their feet. Together they often fail.
-// If the kernel names a bad edge we try a smaller radius in the affected layers. Otherwise, or after a hang,
-// we halve batches of one radius until we isolate the edge to leave sharp.
-function rounded(solid: ShapeHandle, source: Source, skip?: Span[]) {
-  const failed = [...(skip ?? [])];
+// A failing corner can have a matching one at the other end of the wall. Halve the radius on corners
+// of the same size starting or ending together. If that fails, halve batches to isolate a bad edge.
+function rounded(solid: ShapeHandle, source: Source, skip?: Skip): { solid: ShapeHandle; mesh?: Mesh } {
+  const failed = Array.isArray(skip) ? [...skip] : [];
   const ruled = new Map<string, string | number>();
   let part: { solid: ShapeHandle; mesh?: Mesh } = { solid };
-  let [todo, batch] = [corners(solid, failed, ruled), BATCH];
-  let grouped = !skip;
+  let grouped = !Array.isArray(skip);
+  const corners = (): Corner[] => edges(part.solid, failed, ruled, grouped && !skip)
+    .filter((e) => !e.why)
+    .sort((p, q) => q.radius - p.radius || q.length - p.length);
+  let [todo, batch] = [corners(), BATCH];
   let retry: Corner[] = [];
-  const radius = (c: Corner) => {
+  const radius = (edge: Corner) => {
+    const c = edge.upright ?? edge;
     const [lo, hi] = [Math.min(c.a.z, c.b.z), Math.max(c.a.z, c.b.z)];
-    const near = retry.some(({ a, b }) => Math.min(a.z, b.z) < hi && Math.max(a.z, b.z) > lo);
-    return near ? RADII.at(-1)! : c.radius;
+    const match = retry.some(
+      ({ a, b, radius }) => radius === c.radius && (Math.abs(Math.min(a.z, b.z) - lo) < 1e-4 || Math.abs(Math.max(a.z, b.z) - hi) < 1e-4),
+    );
+    return match ? Math.max(MIN_ROUND, c.radius / 2) : c.radius;
   };
   for (let fails = 0; todo.length && fails < FAILS; ) {
-    const leaning = grouped && !part.mesh ? todo.filter(({ a, b }) => Math.hypot(a.x - b.x, a.y - b.y) > 1e-5) : [];
-    const some = grouped ? (leaning.length ? leaning : todo) : todo.slice(0, batch).filter((c) => c.radius === todo[0].radius);
+    const leaning = grouped && !part.mesh
+      ? todo.filter(({ a, b, upright }) => !upright && Math.hypot(a.x - b.x, a.y - b.y) > 1e-5)
+      : [];
+    const some = grouped ? (leaning.length ? leaning : todo) : todo.slice(0, batch);
+    const chamfers = some.some((c) => c.upright);
     // Even a failed fillet can leave the input invalid. Keep a clean copy until we know the result.
     const before = part.mesh && k.toBREPBinary(part.solid);
     let next: typeof part | undefined;
     let faulty: Corner[] = [];
     try {
-      // The kernel can loop on a round for good, and only whoever started us can stop that: we say what we're on.
-      self.postMessage({ grouped, trying: some.map(({ a, b, length }) => ({ a, b, length })) });
-      const solid = k.fillet(part.solid, some.map((e) => e.edge), grouped ? some.map(radius) : some[0].radius);
+      // Only the caller can stop a stuck kernel. Tell it what to skip on a fresh worker.
+      const onHang: Skip = grouped ? (chamfers ? 'chamfers' : []) : some.map(({ a, b, length }) => ({ a, b, length }));
+      self.postMessage({ onHang });
+      const solid = k.fillet(part.solid, some.map((e) => e.edge), some.map(radius));
       // Before meshing it: one that went wrong can reach out to no end, and take the mesher with it.
       const box = k.getBoundingBox(solid, { precise: false });
       const within = [box.xmax - box.xmin, box.ymax - box.ymin, box.zmax - box.zmin].every((across, i) => across < source.size[i] + 1);
@@ -560,19 +600,25 @@ function rounded(solid: ShapeHandle, source: Source, skip?: Span[]) {
       faulty = some.filter((c) => named.includes(c.edge));
     } finally {
       // The clock is for the try alone: what comes after it, on a big part, can take longer, and never loops.
-      self.postMessage({ trying: [] });
+      self.postMessage({ onHang: null });
     }
     // An edge next to a round is no longer the edge it was: after one, we look for what's left. Until then the
     // edges are the ones we have.
     if (next) {
-      [part, todo, batch] = [next, corners(next.solid, failed, ruled), BATCH];
+      part = next;
       grouped = leaning.length > 0;
+      [todo, batch] = [corners(), BATCH];
       retry = [];
       continue;
     }
     if (grouped) {
-      if (!retry.length && faulty.length) retry = faulty;
-      else grouped = false;
+      if (!retry.length && faulty.length && !faulty.some((c) => c.upright)) retry = faulty;
+      // A bad chamfer must never cost us the upright rounds or their retry budget.
+      else if (chamfers) return rounded(placed(source), source, 'chamfers');
+      else {
+        grouped = false;
+        todo = todo.filter((c) => !c.upright);
+      }
     } else {
       if (!faulty.length) fails++;
       if (some.length === 1) faulty = some;
@@ -582,7 +628,7 @@ function rounded(solid: ShapeHandle, source: Source, skip?: Span[]) {
     }
     if (!k.isValid(part.solid)) {
       part.solid = before ? k.fromBREPBinary(before) : placed(source);
-      todo = corners(part.solid, failed, ruled);
+      todo = corners();
     }
   }
   return part;

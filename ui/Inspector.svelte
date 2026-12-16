@@ -406,7 +406,7 @@
         {@render num('Collar depth', project.build, 'collarDepth', 1, { hint: 'How deep the cage plugs into the faceplate' })}
         {@render num('Cage back', project.build, 'back', 0.5, { hint: 'How deep the cage’s back is: the struts the device’s back rests on, and the walls round them' })}
         {@render toggle('Open cage walls', project.build, 'vents', 'Big openings: less filament, more air')}
-        {@render toggle('Round edges', project.build, 'round', 'Round upright corners by 0.25 to 1 mm where there’s room. Turn off to see the edges as built.')}
+        {@render toggle('Round edges', project.build, 'round', 'Round upright corners by 0.25 to 1 mm and follow lower chamfers where there’s room. Turn off to see the edges as built.')}
         {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'Maximum lean from vertical for the cage’s openings, tab and tie posts, and the latch’s catches. Faceplate tongues and grooves use up to 55° to keep each layer supported.' })}
         {@render num('Air under device', project.build, 'air', 0.5, { hint: 'For vents in its bottom: the device rests on ledges along the cage sides; 0 lays it on the floor' })}
       </section>

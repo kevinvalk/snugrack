@@ -186,8 +186,8 @@ pub struct Build {
     /// The printer's build volume: width, depth and height. A part too big for it, even turned or across it, is a
     /// problem, but for the plate of a row with no devices.
     pub bed: [f64; 3],
-    /// Round the edges that run straight up as a part prints, the corners its layers have; without, those stay as
-    /// built, sharp: easier to see what made what. Corners the core rounds in its outlines stay round either way.
+    /// Round upright corners and the lower chamfers they run into as the part prints.
+    /// Corners the core rounds in its outlines stay round either way.
     pub round: bool,
 }
 
