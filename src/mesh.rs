@@ -58,16 +58,19 @@ pub fn normalize(positions: &[f32], o: &Orientation) -> (Vec<Tri>, DAffine3) {
     // The rows are the device's axes in model coordinates: across, up and front.
     let turn = DMat3::from_cols(up.cross(front), up, front).transpose();
     let pre = DAffine3::from_mat3(turn * 1000.0 * o.scale);
-    let points: Vec<DVec3> = positions
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|&[x, y, z]| pre.transform_point3(DVec3::new(x.into(), y.into(), z.into())))
-        .collect();
-    let (min, max) = bounds(points.iter().copied());
+    let (vertices, _) = positions.as_chunks::<3>();
+    let (faces, _) = vertices.as_chunks::<3>();
+    let mut tris: Vec<Tri> =
+        faces.iter().map(|f| f.map(|p| pre.transform_point3(glam::Vec3::from_array(p).as_dvec3()))).collect();
+    let (min, max) = bounds(tris.iter().flatten().copied());
     let shift = DVec3::new(-(min.x + max.x) / 2.0, -min.y, -max.z);
-    let tris = points.as_chunks::<3>().0.iter().map(|t| t.map(|p| p + shift)).collect();
+    tris.iter_mut().flatten().for_each(|p| *p += shift);
     (tris, DAffine3::from_translation(shift) * pre)
+}
+
+pub fn cuboid([w, h, d]: [f64; 3]) -> Vec<Tri> {
+    let face = crate::poly::rounded_rect(-w / 2.0, 0.0, w / 2.0, h, 0.0);
+    loft(&[(0.0, face.clone()), (-d, face)])
 }
 
 /// A device lofted through convex outlines with as many points each, `(z, outline)` front first:

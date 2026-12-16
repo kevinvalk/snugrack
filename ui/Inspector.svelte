@@ -406,7 +406,7 @@
         {@render num('Collar depth', project.build, 'collarDepth', 1, { hint: 'How deep the cage plugs into the faceplate' })}
         {@render num('Cage back', project.build, 'back', 0.5, { hint: 'How deep the cage’s back is: the struts the device’s back rests on, and the walls round them' })}
         {@render toggle('Open cage walls', project.build, 'vents', 'Big openings: less filament, more air')}
-        {@render toggle('Round edges', project.build, 'round', 'Round the edges that run straight up as a part prints by 0.5 mm, as each part is finished. Off, every edge stays as built, sharp: easier to see what made what')}
+        {@render toggle('Round edges', project.build, 'round', 'Round upright corners by 0.25 to 1 mm where there’s room. Turn off to see the edges as built.')}
         {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'How far from vertical anything that overhangs as it prints may lean: the tops of the cage’s openings, its tab and the posts its tongues’ ties land on; the point the latch’s nubs catch with and the seam’s tongue on the faceplate. 45° prints anywhere, most printers manage 60°' })}
         {@render num('Air under device', project.build, 'air', 0.5, { hint: 'For vents in its bottom: the device rests on ledges along the cage sides; 0 lays it on the floor' })}
       </section>

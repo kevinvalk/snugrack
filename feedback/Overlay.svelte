@@ -3,7 +3,7 @@
   // interface, or write a free one. Each goes to .feedback/ with what it points at, the code that
   // made it, the app as it was and a screenshot of each spot; the agent's answers come back here.
   import { MessageSquarePlus, Box, MousePointerClick, Plus, X } from '@lucide/svelte';
-  import { get, set } from 'idb-keyval';
+  import { get } from 'idb-keyval';
   import { domToPng } from 'modern-screenshot';
   import { onMount, tick } from 'svelte';
   import { Matrix4, Vector3 } from 'three';
@@ -56,7 +56,7 @@
   const shown = $derived(
     notes
       .filter((n) => work.archive || n.status === 'open' || (work.open && work.kept.includes(n.id)) || work.replies[n.id] || work.editing[n.id] !== undefined)
-      .sort((a, b) => b.id.localeCompare(a.id)),
+      .sort((a, b) => Number(b.id) - Number(a.id)),
   );
   const open = $derived(notes.filter((n) => n.status === 'open').map((n) => n.id));
 
@@ -311,15 +311,12 @@
         // Only in a browser the agent drives: in the user's, it would take the place of their work.
         if (!navigator.webdriver) throw new Error('Only an app of the agent’s own opens a note’s document.');
         const { doc, selection } = args.note.page;
-        const fetched = Object.keys(doc.models).map(async (id) => {
+        const files: Record<string, Uint8Array> = {};
+        const ready = Promise.all(Object.keys(doc.models).map(async (id) => {
           const file = await fetch(`/__feedback/models/${id}`);
-          if (file.ok) await set(id, new Uint8Array(await file.arrayBuffer()));
-        });
-        await Promise.all(fetched);
-        await studio.open(doc);
-        studio.selection = selection;
-        // Until the design of it starts, which the app sees to, the last one's status would pass for its own.
-        studio.status = { busy: true };
+          if (file.ok) files[id] = new Uint8Array(await file.arrayBuffer());
+        }));
+        await studio.open(ready.then(() => ({ doc, files })), false, selection);
       } else throw new Error(`Unknown command ${command}`);
       import.meta.hot?.send('feedback:answer', { call, ok: true, value });
     } catch (e) {

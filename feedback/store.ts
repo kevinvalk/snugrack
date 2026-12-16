@@ -2,7 +2,8 @@
 // their documents hold, once each, so a note's document opens again as it was. The dev server writes them as the
 // user pins notes; the MCP server reads them and writes the agent's replies.
 
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Doc, Selection } from '../ui/studio.svelte.ts';
 import type { Camera, Layer, Probe, Section } from '../ui/viewport/viewer.ts';
@@ -43,7 +44,7 @@ export const shot = (id: string, n = 0) => join(DIR, n ? `${id}.${n + 1}.png` : 
 export async function list(): Promise<Note[]> {
   const files = await readdir(DIR).catch(() => [] as string[]);
   const notes = await Promise.all(files.filter((f) => f.endsWith('.json')).map((f) => get(f.slice(0, -5))));
-  return notes.sort((a, b) => a.id.localeCompare(b.id));
+  return notes.sort((a, b) => Number(a.id) - Number(b.id));
 }
 
 export async function get(id: string): Promise<Note> {
@@ -55,12 +56,32 @@ export async function get(id: string): Promise<Note> {
 /** Store a new note with its screenshots, numbered after the last one. */
 export async function create(note: Omit<Note, 'id' | 'status'>, pngs: Buffer[]): Promise<Note> {
   await mkdir(DIR, { recursive: true });
-  const last = (await list()).at(-1);
-  const id = String((last ? Number(last.id) : 0) + 1).padStart(3, '0');
-  const stored: Note = { id, status: 'open', ...note };
-  await Promise.all(pngs.map((png, n) => writeFile(shot(id, n), png)));
-  await save(stored);
-  return stored;
+  const ids = (await readdir(DIR)).filter((file) => /^\d+\.json$/.test(file)).map((file) => Number(file.slice(0, -5)));
+  for (let n = Math.max(0, ...ids) + 1; ; n++) {
+    const id = String(n).padStart(3, '0');
+    const stored: Note = { ...note, id, status: 'open' };
+    // Two tabs may have picked the same number. Claim it before writing any screenshots and publish last.
+    const pending = join(DIR, `${id}.pending`);
+    const path = join(DIR, `${id}.json`);
+    try {
+      await writeFile(pending, JSON.stringify(stored, null, 2), { flag: 'wx' });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw e;
+    }
+    if (existsSync(path)) {
+      await rm(pending);
+      continue;
+    }
+    try {
+      await Promise.all(pngs.map((png, i) => writeFile(shot(id, i), png)));
+      await rename(pending, path);
+      return stored;
+    } catch (e) {
+      await rm(pending, { force: true });
+      throw e;
+    }
+  }
 }
 
 export type Change = { say?: Omit<Turn, 'at'>; text?: string; spots?: Spot[]; status?: Note['status'] };

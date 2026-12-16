@@ -5,15 +5,16 @@ use crate::csg::Axis;
 use crate::mount::tests::{along, extruded, vents};
 use crate::mount::{EPS, RIDGE};
 use crate::poly::Shapes;
-use crate::project::Project;
+use crate::project::Settings;
 
 /// A deep device with room behind it has a long cage: its side openings run its length, behind where the device
 /// rests too, closed only round the shoulders it rests on and over its back corners, and where they'd be taller than
 /// TALL, braces a rail wide split them, as evenly as they go. The top and bottom ones stay whole.
 #[test]
 fn long_side_openings_are_braced() {
-    let p = Project::default();
-    let fit = crate::Device::boxed([60.0, 30.0, 200.0]).fit(&p, Some([0.0, 100.0, 0.0, 0.0])).unwrap();
+    let p = Settings::default();
+    let fit =
+        crate::Device::boxed([60.0, 30.0, 200.0]).fit(Settings { room: Some([0.0, 100.0, 0.0, 0.0]), ..p }).unwrap();
     let m = fit.module(43.65);
     let held = [fit.z_rest - SHOULDER - LAND - RAIL, fit.z_rest + CLOSED * 200.0];
     assert_eq!(vents(&m, "side openings").count(), 2);
@@ -38,8 +39,8 @@ fn long_side_openings_are_braced() {
 /// device, give or take the clearance, the side openings leave them closed.
 #[test]
 fn the_side_walls_hold_the_back_corners() {
-    let p = Project::default();
-    let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap();
     let m = fit.module(44.0);
     let zs: Vec<f64> = vents(&m, "side openings").flat_map(|v| v.openings.iter().flatten().map(|q| q[1])).collect();
     let back = -fit.recess - fit.size.z;
@@ -55,24 +56,17 @@ fn the_side_walls_hold_the_back_corners() {
 #[test]
 fn the_openings_pass_beside_the_tongues() {
     for air in [0.0, 2.0] {
-        let mut p = Project::default();
+        let mut p = Settings::default();
         p.build.air = air;
         // Deep enough for the openings to step out behind the tongues, all the way to the sides.
-        let fit = crate::Device::boxed([150.0, 30.0, 150.0]).fit(&p, None).unwrap();
+        let fit = crate::Device::boxed([150.0, 30.0, 150.0]).fit(p).unwrap();
         let m = fit.module(60.0);
         let (lo, hi) = poly::bounds(&fit.cavity).unwrap();
         let front = -p.build.plate - p.build.collar_depth - BAND;
         // What the latch cuts and adds in the walls' (z, x), with the y of their middle: through the wall as they
         // are, and each pad as a box, less its end.
-        let ends: Vec<(f64, f64, Shapes)> = m
-            .cage
-            .find("pad end")
-            .into_iter()
-            .filter_map(|s| match s {
-                Solid::Extrude { contours, lo, hi, .. } => Some((*lo, *hi, vec![contours.clone()])),
-                _ => None,
-            })
-            .collect();
+        let ends: Vec<_> =
+            m.cage.prisms("pad end").into_iter().map(|(lo, hi, cs)| (lo, hi, vec![cs.to_vec()])).collect();
         let latch = ["tongue cut", "latch pad", "latch hole"].map(|n| m.cage.find(n)).concat();
         // What's cut along x only trims a pad.
         let latch: Vec<(f64, Shapes)> = latch
@@ -80,7 +74,7 @@ fn the_openings_pass_beside_the_tongues() {
             .filter_map(|s| match s {
                 Solid::Extrude { axis: Axis::Y, contours, lo, hi } => Some(((lo + hi) / 2.0, vec![contours.clone()])),
                 Solid::Extrude { axis: Axis::Z, contours, lo, hi } => {
-                    let (a, b) = poly::bounds(&vec![contours.clone()]).unwrap();
+                    let (a, b) = poly::bounds(contours).unwrap();
                     let y = (a[1] + b[1]) / 2.0;
                     let own = ends.iter().filter(|(l, h, _)| (*l..*h).contains(&y));
                     Some((y, own.fold(poly::rect(*lo, a[0], *hi, b[0]), |pad, (.., end)| poly::difference(&pad, end))))
@@ -90,7 +84,7 @@ fn the_openings_pass_beside_the_tongues() {
             .collect();
         for (name, top) in [("top openings", true), ("bottom openings", false)] {
             let vent = vents(&m, name).next().unwrap_or_else(|| panic!("{air}: no {name}"));
-            let (a, b) = poly::bounds(&vec![vent.openings.clone()]).unwrap();
+            let (a, b) = poly::bounds(&vent.openings).unwrap();
             let reach = |o: &Contour| o.iter().map(|q| q[1]).fold(f64::NEG_INFINITY, f64::max);
             let all = vent.openings.iter();
             assert!(all.clone().all(|o| (reach(o) - front).abs() < 1e-6), "{air} {name}: one stops short");
@@ -108,7 +102,7 @@ fn the_openings_pass_beside_the_tongues() {
                 let round = vent.corners[vent.corners.len() - 1].0;
                 // Up the right side, then down the left, round to the floor's start.
                 let mut sides: Vec<_> =
-                    vents(&m, "side openings").map(|v| poly::bounds(&vec![v.openings.clone()]).unwrap()).collect();
+                    vents(&m, "side openings").map(|v| poly::bounds(&v.openings).unwrap()).collect();
                 sides.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
                 let [(right, _), (_, left)] = sides[..] else { panic!("{name}: {sides:?}") };
                 let gaps = [right[0] - b[0], a[0] + round - left[0]];
@@ -155,9 +149,9 @@ fn the_openings_lean_no_further_than_the_overhang() {
     outline.push([-100.0, 15.0]);
     let device = crate::Device::from(extruded(outline));
     for overhang in [45.0, 60.0] {
-        let mut p = Project::default();
+        let mut p = Settings::default();
         p.build.overhang = overhang;
-        let m = device.fit(&p, None).unwrap().module(60.0);
+        let m = device.fit(p).unwrap().module(60.0);
         let lean = 1.0 / overhang.to_radians().tan();
         let mut round = 0;
         for vent in &m.vents {
@@ -221,9 +215,9 @@ fn the_openings_are_closed_round_any_corner() {
     let cases = [(2.0, false, 0.0, 55.0), (5.0, false, 3.0, 55.0), (8.0, false, 2.0, 60.0), (12.0, false, 3.0, 45.0)];
     for (r, cut, air, overhang) in cases.into_iter().chain([(10.0, true, 0.0, 55.0), (14.0, true, 3.0, 45.0)]) {
         let outline = cornered(r, cut);
-        let mut p = Project::default();
+        let mut p = Settings::default();
         (p.build.air, p.build.overhang) = (air, overhang);
-        let m = crate::Device::from(extruded(outline)).fit(&p, None).unwrap().module(80.0);
+        let m = crate::Device::from(extruded(outline)).fit(p).unwrap().module(80.0);
         for vent in &m.vents {
             let Solid::Union { children } = vent.cut(p.build.wall) else { panic!("a cut in one piece") };
             let mut ends = Vec::new();
@@ -242,7 +236,7 @@ fn the_openings_are_closed_round_any_corner() {
             }
             // Where the openings run on round a corner, the shares either side have points in common, inside the
             // wall and out.
-            let spans = vent.openings.iter().filter_map(|o| poly::bounds(&vec![vec![o.clone()]]));
+            let spans = vent.openings.iter().filter_map(poly::bounds);
             let spans: Vec<_> = spans.map(|(a, b)| (a[0] + 1e-6, b[0] - 1e-6)).collect();
             let crossed = vent.corners.iter().filter(|c| spans.iter().any(|(a, b)| c.0 > *a && c.0 < *b)).count();
             let joins = shared.values().filter(|of| of.len() > 1).count();
@@ -259,7 +253,7 @@ fn the_openings_are_closed_round_any_corner() {
 #[test]
 fn the_openings_end_where_the_wall_runs_straight() {
     for r in [5.0, 8.0, 12.0] {
-        let m = crate::Device::from(extruded(cornered(r, false))).fit(&Project::default(), None).unwrap().module(80.0);
+        let m = crate::Device::from(extruded(cornered(r, false))).fit(Settings::default()).unwrap().module(80.0);
         assert!(!m.vents.is_empty());
         for vent in &m.vents {
             let straight = |u: f64| {
@@ -267,7 +261,7 @@ fn the_openings_end_where_the_wall_runs_straight() {
                 vent.corners.windows(2).any(|w| w[1].0 - w[0].0 >= 2.0 * ROUND && within(w))
             };
             for o in &vent.openings {
-                let (a, b) = poly::bounds(&vec![vec![o.clone()]]).unwrap();
+                let (a, b) = poly::bounds(o).unwrap();
                 assert!(straight(a[0]) && straight(b[0]), "{r} {}: an opening from {} to {}", vent.name, a[0], b[0]);
             }
         }
@@ -283,8 +277,8 @@ fn the_side_openings_run_down_round_a_faceted_curve() {
     let mut outline: Contour = curve.iter().map(|q| [-q[0], q[1]]).rev().collect();
     outline.extend(curve);
     outline.extend([[90.0, 32.0], [-90.0, 32.0]]);
-    let p = Project::default();
-    let m = crate::Device::from(extruded(outline)).fit(&p, None).unwrap().module(80.0);
+    let p = Settings::default();
+    let m = crate::Device::from(extruded(outline)).fit(p).unwrap().module(80.0);
     let sides: Vec<&Vent> = m.vents.iter().filter(|v| v.name == "side openings").collect();
     assert_eq!(sides.len(), 2);
     for vent in sides {
@@ -299,7 +293,7 @@ fn the_side_openings_run_down_round_a_faceted_curve() {
         let (lo, hi) = vent
             .openings
             .iter()
-            .filter_map(|o| poly::bounds(&vec![vec![o.clone()]]))
+            .filter_map(poly::bounds)
             .fold((f64::MAX, f64::MIN), |(lo, hi), (a, b)| (lo.min(a[0]), hi.max(b[0])));
         assert!(lo < flat.0 - 5.0 || hi > flat.1 + 5.0, "{flat:?}: openings from {lo} to {hi}");
     }
@@ -352,9 +346,9 @@ fn openings_end_square_to_their_wall() {
         [-100.0, 5.0],
     ];
     let sloped = [[-100.0, 0.0], [100.0, 0.0], [100.0, 22.0], [80.0, 30.0], [-80.0, 30.0], [-100.0, 22.0]];
-    let p = Project::default();
+    let p = Settings::default();
     for outline in [chamfered.to_vec(), sloped.to_vec()] {
-        let m = crate::Device::from(extruded(outline)).fit(&p, None).unwrap().module(60.0);
+        let m = crate::Device::from(extruded(outline)).fit(p).unwrap().module(60.0);
         for vent in &m.vents {
             let corners: Vec<DVec2> = vent.corners.iter().map(|c| DVec2::from(c.1)).collect();
             for piece in vent.cut(p.build.wall).labeled("cut").find("cut") {
@@ -385,9 +379,9 @@ fn openings_end_square_to_their_wall() {
 #[test]
 fn the_columns_between_openings_are_wide_and_ridged() {
     for air in [0.0, 2.0, 3.0] {
-        let mut p = Project::default();
+        let mut p = Settings::default();
         p.build.air = air;
-        let fit = crate::Device::boxed([300.0, 30.0, 100.0]).fit(&p, None).unwrap();
+        let fit = crate::Device::boxed([300.0, 30.0, 100.0]).fit(p).unwrap();
         let m = fit.module(60.0);
         // Each ridge: its outline's bounds, from where to where along the cage, and how wide it is
         // a quarter of a fillet above the floor.
@@ -398,9 +392,9 @@ fn the_columns_between_openings_are_wide_and_ridged() {
             .into_iter()
             .map(|r| match r {
                 Solid::Extrude { axis: Axis::Z, contours, lo, hi } => {
-                    let (a, b) = poly::bounds(&vec![contours.clone()]).unwrap();
+                    let (a, b) = poly::bounds(contours).unwrap();
                     let line = poly::rect(a[0], floor + ROUND / 4.0 - 0.01, b[0], floor + ROUND / 4.0 + 0.01);
-                    ((a, b), *lo, *hi, poly::intersection(&vec![contours.clone()], &line).area() / 0.02)
+                    ((a, b), *lo, *hi, poly::intersection(contours, &line).area() / 0.02)
                 }
                 _ => panic!("a ridge is a prism"),
             })
@@ -410,16 +404,13 @@ fn the_columns_between_openings_are_wide_and_ridged() {
             .find("floor ribs")
             .into_iter()
             .map(|r| match r {
-                Solid::Extrude { axis: Axis::Z, contours, lo, hi } => {
-                    (poly::bounds(&vec![contours.clone()]).unwrap(), *lo, *hi)
-                }
+                Solid::Extrude { axis: Axis::Z, contours, lo, hi } => (poly::bounds(contours).unwrap(), *lo, *hi),
                 _ => panic!("a rib is a prism"),
             })
             .collect();
         for name in ["top openings", "bottom openings"] {
             let vent = vents(&m, name).next().unwrap();
-            let mut spans: Vec<(P2, P2)> =
-                vent.openings.iter().map(|o| poly::bounds(&vec![vec![o.clone()]]).unwrap()).collect();
+            let mut spans: Vec<(P2, P2)> = vent.openings.iter().map(|o| poly::bounds(o).unwrap()).collect();
             spans.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
             assert!(spans.len() > 1, "{air} {name}: one opening");
             for w in spans.windows(2) {
@@ -473,10 +464,10 @@ fn on(vent: &Vent, s: f64) -> DVec2 {
 /// openings mirror each other, each bridging over the side itself, however long the bevel below it.
 #[test]
 fn the_side_openings_mirror_each_other() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
     let face = vec![[-36.2, 0.0], [35.5, 0.0], [50.0, 14.5], [50.0, 34.0], [-50.0, 34.0], [-50.0, 13.8]];
-    let m = crate::Device::from(extruded(face)).fit(&p, None).unwrap().module(43.65);
+    let m = crate::Device::from(extruded(face)).fit(p).unwrap().module(43.65);
     let sides: Vec<&Vent> = vents(&m, "side openings").collect();
     assert_eq!(sides.len(), 2);
     for vent in sides {

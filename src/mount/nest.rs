@@ -2,9 +2,8 @@
 
 use super::{FAIR, NOTCH, samples};
 use crate::csg::Solid;
-use crate::mesh::Tri;
 use crate::poly::{self, Contour, P2, Shapes};
-use crate::project::Project;
+use crate::project::Settings;
 use crate::silhouette::Sweep;
 use glam::DVec2;
 
@@ -25,22 +24,18 @@ const LAYER: f64 = 0.2;
 /// has come no further sees `depth` behind the plate's front, with its z. In front of the face the opening is the
 /// face's outline less a lip of width `lip`.
 pub(super) fn looks(
-    tris: &[Tri],
-    p: &Project,
+    start: &Sweep,
+    p: &Settings,
     recess: f64,
     face: f64,
     lip: f64,
 ) -> (Sweep, impl Fn(&mut Sweep, f64) -> (f64, Shapes)) {
-    // Only the part of the device in the plate counts, and each look is far quicker without the rest.
-    let deepest = (p.build.plate - recess).max(face);
-    let ahead: Vec<Tri> = tris.iter().filter(|t| t.iter().any(|v| v.z >= -deepest)).copied().collect();
+    let front = start.through((p.build.plate - recess).max(face));
     let clearance = p.fit.nest;
     // A port at the edge of the face, whose mouth the rounding closes round just behind it, is a notch at the face,
     // which we'd fill, and a hole a hair deeper, which we cut: plate a hair thick in its mouth. We cut what closes
     // within a layer from the front, and leave what closes deeper to the plate, as a rim that prints.
-    let mut behind = Sweep::front(&ahead);
-    behind.to(face + LAYER);
-    let holes = behind.holes;
+    let holes = front.clone().holes(face + LAYER);
     let look = move |sweep: &mut Sweep, depth: f64| {
         let s = poly::union(&poly::tidy(sweep.to((depth - recess).max(face + FLAT))), &holes);
         // Not faired: each look would straighten its own way, and on the shallow slopes at the front
@@ -52,7 +47,7 @@ pub(super) fn looks(
         let hole = if depth - recess <= face { poly::offset(&hole, -lip) } else { hole };
         (-depth, poly::fill_holes(&poly::tidy(&hole), 0.0))
     };
-    (Sweep::front(&ahead), look)
+    (front, look)
 }
 
 /// The nest: the looks through a plate `plate` thick that its surface, running straight from each to the next,

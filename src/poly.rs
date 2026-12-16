@@ -6,11 +6,14 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::float::single::SingleFloatOverlay;
 use i_overlay::i_shape::float::area::Area;
+use i_overlay::i_shape::source::float::resource::ShapeResource;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
 
+#[tsify::declare]
 pub type P2 = [f64; 2];
+#[tsify::declare]
 pub type Contour = Vec<P2>;
 pub type Shapes = Vec<Vec<Contour>>;
 
@@ -30,15 +33,15 @@ pub fn union_polygons(polys: impl IntoIterator<Item = Contour>) -> Shapes {
     contours.simplify_shape(FillRule::NonZero)
 }
 
-pub fn union(a: &Shapes, b: &Shapes) -> Shapes {
+pub fn union(a: &impl ShapeResource<P2>, b: &impl ShapeResource<P2>) -> Shapes {
     a.overlay(b, OverlayRule::Union, FillRule::NonZero)
 }
 
-pub fn difference(a: &Shapes, b: &Shapes) -> Shapes {
+pub fn difference(a: &impl ShapeResource<P2>, b: &impl ShapeResource<P2>) -> Shapes {
     a.overlay(b, OverlayRule::Difference, FillRule::NonZero)
 }
 
-pub fn intersection(a: &Shapes, b: &Shapes) -> Shapes {
+pub fn intersection(a: &impl ShapeResource<P2>, b: &impl ShapeResource<P2>) -> Shapes {
     a.overlay(b, OverlayRule::Intersect, FillRule::NonZero)
 }
 
@@ -80,8 +83,8 @@ pub fn crossings(s: &[Contour], along: usize, at: f64) -> Vec<(f64, f64)> {
     edges.filter_map(crossing).collect()
 }
 
-pub fn bounds(s: &Shapes) -> Option<(P2, P2)> {
-    let points = s.iter().flatten().flatten();
+pub fn bounds(s: &(impl ShapeResource<P2> + ?Sized)) -> Option<(P2, P2)> {
+    let points = s.iter_paths().flatten();
     let (lo, hi) = points.fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| {
         ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])])
     });
@@ -213,169 +216,53 @@ fn chord(pts: &[P2], tolerance: f64) -> Contour {
     }
 }
 
-pub fn translate(s: &Shapes, dx: f64, dy: f64) -> Vec<Contour> {
-    s.iter().flatten().map(|c| c.iter().map(|p| [p[0] + dx, p[1] + dy]).collect()).collect()
+pub fn translate(s: &(impl ShapeResource<P2> + ?Sized), dx: f64, dy: f64) -> Vec<Contour> {
+    s.iter_paths().map(|c| c.iter().map(|p| [p[0] + dx, p[1] + dy]).collect()).collect()
 }
 
-/// A plain font, its strokes on a grid four wide: figures six tall, the letters a part says what made it with four
-/// tall, and below the line two. Each stroke runs from point to point.
-const STROKES: [(char, &[&[P2]]); 21] = [
-    (
-        '0',
-        &[&[
-            [1.0, 0.0],
-            [3.0, 0.0],
-            [4.0, 1.0],
-            [4.0, 5.0],
-            [3.0, 6.0],
-            [1.0, 6.0],
-            [0.0, 5.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-        ]],
-    ),
-    ('1', &[&[[0.5, 5.0], [2.0, 6.0], [2.0, 0.0]], &[[0.5, 0.0], [3.5, 0.0]]]),
-    ('2', &[&[[0.0, 5.0], [1.0, 6.0], [3.0, 6.0], [4.0, 5.0], [4.0, 4.0], [0.0, 0.0], [4.0, 0.0]]]),
-    (
-        '3',
-        &[
-            &[
-                [0.0, 5.0],
-                [1.0, 6.0],
-                [3.0, 6.0],
-                [4.0, 5.0],
-                [4.0, 4.0],
-                [3.0, 3.0],
-                [4.0, 2.0],
-                [4.0, 1.0],
-                [3.0, 0.0],
-                [1.0, 0.0],
-                [0.0, 1.0],
-            ],
-            &[[1.5, 3.0], [3.0, 3.0]],
+/// The label font on a four by six grid. Lowercase letters can descend two units below the line.
+#[rustfmt::skip]
+fn glyph(c: char) -> &'static [&'static [P2]] {
+    match c {
+        '0' => &[&[[1., 0.], [3., 0.], [4., 1.], [4., 5.], [3., 6.], [1., 6.], [0., 5.], [0., 1.], [1., 0.]]],
+        '1' => &[&[[0.5, 5.], [2., 6.], [2., 0.]], &[[0.5, 0.], [3.5, 0.]]],
+        '2' => &[&[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [0., 0.], [4., 0.]]],
+        '3' => &[
+            &[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.], [4., 2.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]],
+            &[[1.5, 3.], [3., 3.]],
         ],
-    ),
-    ('4', &[&[[3.0, 0.0], [3.0, 6.0], [0.0, 2.0], [4.0, 2.0]]]),
-    (
-        '5',
-        &[&[
-            [4.0, 6.0],
-            [0.0, 6.0],
-            [0.0, 3.5],
-            [3.0, 3.5],
-            [4.0, 2.5],
-            [4.0, 1.0],
-            [3.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-        ]],
-    ),
-    (
-        '6',
-        &[&[
-            [3.5, 6.0],
-            [1.0, 6.0],
-            [0.0, 5.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [3.0, 0.0],
-            [4.0, 1.0],
-            [4.0, 2.5],
-            [3.0, 3.5],
-            [0.0, 3.5],
-        ]],
-    ),
-    ('7', &[&[[0.0, 6.0], [4.0, 6.0], [1.5, 0.0]]]),
-    (
-        '8',
-        &[&[
-            [1.0, 3.0],
-            [0.0, 4.0],
-            [0.0, 5.0],
-            [1.0, 6.0],
-            [3.0, 6.0],
-            [4.0, 5.0],
-            [4.0, 4.0],
-            [3.0, 3.0],
-            [1.0, 3.0],
-            [0.0, 2.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [3.0, 0.0],
-            [4.0, 1.0],
-            [4.0, 2.0],
-            [3.0, 3.0],
-        ]],
-    ),
-    (
-        '9',
-        &[&[
-            [4.0, 2.5],
-            [1.0, 2.5],
-            [0.0, 3.5],
-            [0.0, 5.0],
-            [1.0, 6.0],
-            [3.0, 6.0],
-            [4.0, 5.0],
-            [4.0, 1.0],
-            [3.0, 0.0],
-            [0.5, 0.0],
-        ]],
-    ),
-    ('.', &[&[[2.0, 0.0], [2.0, 0.1]]]),
-    (
-        'a',
-        &[
-            &[[0.5, 4.0], [3.0, 4.0], [4.0, 3.0], [4.0, 0.0]],
-            &[[4.0, 2.0], [1.0, 2.0], [0.0, 1.0], [1.0, 0.0], [4.0, 0.0]],
+        '4' => &[&[[3., 0.], [3., 6.], [0., 2.], [4., 2.]]],
+        '5' => &[&[[4., 6.], [0., 6.], [0., 3.5], [3., 3.5], [4., 2.5], [4., 1.], [3., 0.], [1., 0.], [0., 1.]]],
+        '6' => &[
+            &[[3.5, 6.], [1., 6.], [0., 5.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 2.5], [3., 3.5], [0., 3.5]],
         ],
-    ),
-    ('c', &[&[[4.0, 4.0], [1.0, 4.0], [0.0, 3.0], [0.0, 1.0], [1.0, 0.0], [4.0, 0.0]]]),
-    (
-        'e',
-        &[&[
-            [0.0, 2.0],
-            [4.0, 2.0],
-            [4.0, 3.0],
-            [3.0, 4.0],
-            [1.0, 4.0],
-            [0.0, 3.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-            [4.0, 0.0],
-        ]],
-    ),
-    (
-        'g',
-        &[
-            &[[4.0, 3.0], [3.0, 4.0], [1.0, 4.0], [0.0, 3.0], [0.0, 1.0], [1.0, 0.0], [3.0, 0.0], [4.0, 1.0]],
-            &[[4.0, 4.0], [4.0, -1.0], [3.0, -2.0], [0.5, -2.0]],
+        '7' => &[&[[0., 6.], [4., 6.], [1.5, 0.]]],
+        '8' => &[
+            &[[1., 3.], [0., 4.], [0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.], [1., 3.],
+              [0., 2.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 2.], [3., 3.]],
         ],
-    ),
-    ('l', &[&[[1.0, 6.0], [2.0, 6.0], [2.0, 1.0], [3.0, 0.0]]]),
-    ('n', &[&[[0.0, 0.0], [0.0, 4.0]], &[[0.0, 3.0], [1.0, 4.0], [3.0, 4.0], [4.0, 3.0], [4.0, 0.0]]]),
-    (
-        'o',
-        &[&[
-            [1.0, 0.0],
-            [3.0, 0.0],
-            [4.0, 1.0],
-            [4.0, 3.0],
-            [3.0, 4.0],
-            [1.0, 4.0],
-            [0.0, 3.0],
-            [0.0, 1.0],
-            [1.0, 0.0],
-        ]],
-    ),
-    ('r', &[&[[0.0, 0.0], [0.0, 4.0]], &[[0.0, 3.0], [1.0, 4.0], [3.5, 4.0]]]),
-    ('s', &[&[[4.0, 4.0], [1.0, 4.0], [0.0, 3.0], [1.0, 2.0], [3.0, 2.0], [4.0, 1.0], [3.0, 0.0], [0.0, 0.0]]]),
-    ('t', &[&[[1.5, 6.0], [1.5, 1.0], [2.5, 0.0], [3.5, 0.0]], &[[0.0, 4.0], [3.0, 4.0]]]),
-];
+        '9' => &[
+            &[[4., 2.5], [1., 2.5], [0., 3.5], [0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 1.], [3., 0.], [0.5, 0.]],
+        ],
+        '.' => &[&[[2., 0.], [2., 0.1]]],
+        'a' => &[&[[0.5, 4.], [3., 4.], [4., 3.], [4., 0.]], &[[4., 2.], [1., 2.], [0., 1.], [1., 0.], [4., 0.]]],
+        'c' => &[&[[4., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.], [4., 0.]]],
+        'e' => &[&[[0., 2.], [4., 2.], [4., 3.], [3., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.], [4., 0.]]],
+        'g' => &[
+            &[[4., 3.], [3., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.], [3., 0.], [4., 1.]],
+            &[[4., 4.], [4., -1.], [3., -2.], [0.5, -2.]],
+        ],
+        'l' => &[&[[1., 6.], [2., 6.], [2., 1.], [3., 0.]]],
+        'n' => &[&[[0., 0.], [0., 4.]], &[[0., 3.], [1., 4.], [3., 4.], [4., 3.], [4., 0.]]],
+        'o' => &[&[[1., 0.], [3., 0.], [4., 1.], [4., 3.], [3., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.]]],
+        'r' => &[&[[0., 0.], [0., 4.]], &[[0., 3.], [1., 4.], [3.5, 4.]]],
+        's' => &[&[[4., 4.], [1., 4.], [0., 3.], [1., 2.], [3., 2.], [4., 1.], [3., 0.], [0., 0.]]],
+        't' => &[&[[1.5, 6.], [1.5, 1.], [2.5, 0.], [3.5, 0.]], &[[0., 4.], [3., 4.]]],
+        _ => &[],
+    }
+}
 
-/// Lines of text as outlines to cut it with: figures `height` tall, in strokes `stroke` wide with round ends (see
-/// [`STROKES`]; a letter it doesn't have is a space), left to right, the first line on top, the last on the line.
-/// Each letter takes as much room across as its strokes do and GAP more, a space SPACE; lines stand LINE apart.
+/// Outlines for engraving. We measure height on the digits and give unknown characters a space.
 pub fn text(lines: &[String], height: f64, stroke: f64) -> Shapes {
     const GAP: f64 = 2.5;
     const SPACE: f64 = 2.0;
@@ -385,13 +272,11 @@ pub fn text(lines: &[String], height: f64, stroke: f64) -> Shapes {
     for (n, line) in lines.iter().rev().enumerate() {
         let mut x = 0.0;
         for c in line.chars() {
-            let strokes = STROKES.iter().find(|(d, _)| *d == c).map_or(&[][..], |(_, strokes)| *strokes);
-            if strokes.is_empty() {
+            let strokes = glyph(c);
+            let Some(([lo, _], [hi, _])) = bounds(strokes) else {
                 x += SPACE;
                 continue;
-            }
-            let xs = strokes.iter().flat_map(|path| path.iter().map(|p| p[0]));
-            let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            };
             let at = |p: &P2| [(x + p[0] - lo) * unit, (LINE * n as f64 + p[1]) * unit];
             paths.extend(strokes.iter().map(|path| path.iter().map(at).collect()));
             x += hi - lo + GAP;
@@ -407,7 +292,6 @@ pub fn text(lines: &[String], height: f64, stroke: f64) -> Shapes {
 
 // ---- outlines ----------------------------------------------------------------------------
 
-/// A rectangle, as a shape of its own.
 /// An outline run counterclockwise, as every lone one along z is, so that one that isn't shows a mistake.
 pub fn counterclockwise(mut c: Contour) -> Contour {
     if c.area() < 0.0 {

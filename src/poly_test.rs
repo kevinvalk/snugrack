@@ -23,14 +23,12 @@ fn letters_stand_apart() {
     let said = text(&["collar 0.2".to_string()], height, stroke);
     // c, o, l, l, a, r, 0, the point and 2: each a shape of its own, as far apart across as down.
     assert_eq!(said.len(), 9);
-    let mut spans: Vec<(f64, f64)> =
-        said.iter().map(|s| bounds(&vec![s.clone()]).map(|(a, b)| (a[0], b[0])).unwrap()).collect();
+    let mut spans: Vec<(f64, f64)> = said.iter().map(|s| bounds(s).map(|(a, b)| (a[0], b[0])).unwrap()).collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert!(spans.windows(2).all(|w| w[1].0 - w[0].1 > 0.4), "{spans:?}");
     // The tail of the g clear of the l below it: the line under starts its letters' tops below 1.5 heights.
     let said = text(&["cage".to_string(), "collar".to_string()], height, stroke);
-    let (upper, lower): (Shapes, Shapes) =
-        said.into_iter().partition(|s| bounds(&vec![s.clone()]).unwrap().1[1] > 1.5 * height);
+    let (upper, lower): (Shapes, Shapes) = said.into_iter().partition(|s| bounds(s).unwrap().1[1] > 1.5 * height);
     let [upper, lower] = [upper, lower].map(|s| offset(&s, 0.2));
     assert!(intersection(&upper, &lower).area() < 1e-6, "lines less than 0.4 mm apart");
 }

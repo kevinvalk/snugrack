@@ -1,3 +1,4 @@
+use super::joint::*;
 use super::*;
 use crate::mesh;
 use crate::project::{Blank, Build, Fit, Hole, Override, Row};
@@ -40,8 +41,8 @@ fn a_latch_test_is_the_smallest_box_that_latches() {
     // Even as narrow as it is, its tab stands clear of the tongues' cuts, a millimeter or more, and its fillets
     // clear of them too.
     let cage = &a.parts[1].solid;
-    let across = |c: &[crate::poly::Contour]| crate::poly::bounds(&vec![c.to_vec()]).map(|(lo, hi)| (lo[1], hi[1]));
-    let (lo, hi) = crate::poly::bounds(&vec![cage.profiles("tab")]).expect("a tab");
+    let across = |c: &[crate::poly::Contour]| crate::poly::bounds(c).map(|(lo, hi)| (lo[1], hi[1]));
+    let (lo, hi) = crate::poly::bounds(&cage.profiles("tab")).expect("a tab");
     for (_, _, c) in cage.prisms("tongue cut") {
         let (a, b) = across(c).unwrap();
         assert!(a >= hi[0] - ROUND + 1.0 - 1e-6 || b <= lo[0] + ROUND - 1.0 + 1e-6, "a tongue cut from {a} to {b}");
@@ -50,7 +51,7 @@ fn a_latch_test_is_the_smallest_box_that_latches() {
     assert_eq!(a.parts.iter().map(|part| part.kind).collect::<Vec<_>>(), [PartKind::Faceplate, PartKind::Cage]);
     assert!(!a.parts[0].solid.find("latch nub").is_empty() && !a.parts[1].solid.find("tongue cut").is_empty());
     let width = a.rows[0].devices[0].as_ref().unwrap().size[0];
-    let narrower = Device::boxed([width - 1.0, 20.0, 200.0]).fit(&p, None).unwrap().module(U);
+    let narrower = Device::boxed([width - 1.0, 20.0, 200.0]).fit(p.settings("latch test")).unwrap().module(U);
     let through = narrower.latch.is_some_and(|depth| depth >= p.build.wall);
     assert!(!through, "{width} mm wide, and a millimeter less latches as well");
     let mut stiff = p.clone();
@@ -69,8 +70,8 @@ fn a_proud_led_does_not_close_the_opening() {
     // In the device frame the frontmost point is at z = 0, so that's the LED; the face is behind it.
     let shift = |by: glam::DVec3| move |t: mesh::Tri| t.map(|p| p + by);
     let mut tris: Vec<mesh::Tri> =
-        Device::boxed([150.0, 30.0, 100.0]).tris.into_iter().map(shift(glam::DVec3::new(0.0, 0.0, -0.2))).collect();
-    tris.extend(Device::boxed([2.0, 2.0, 0.2]).tris.into_iter().map(shift(glam::DVec3::new(0.0, 14.0, 0.0))));
+        mesh::cuboid([150.0, 30.0, 100.0]).into_iter().map(shift(glam::DVec3::new(0.0, 0.0, -0.2))).collect();
+    tris.extend(mesh::cuboid([2.0, 2.0, 0.2]).into_iter().map(shift(glam::DVec3::new(0.0, 14.0, 0.0))));
     let models = HashMap::from([("led".to_string(), Device::from(tris))]);
     let p = Project { rows: vec![Row { devices: vec!["led".into()], ..Row::default() }], ..Project::default() };
     let device = generate(&p, &models).rows[0].devices[0].clone().unwrap();
@@ -97,8 +98,8 @@ fn rounded_front_sits_flush_and_box_gets_a_lip() {
 
 /// The prisms labeled `name`: from, to, their outlines and the outlines' bounds.
 fn prisms(s: &Solid, name: &str) -> Vec<(f64, f64, poly::Contour, (poly::P2, poly::P2))> {
-    let each = s.prisms(name).into_iter().flat_map(|(lo, hi, cs)| cs.iter().map(move |c| (lo, hi, c.clone())));
-    each.map(|(lo, hi, c)| (lo, hi, c.clone(), poly::bounds(&vec![vec![c]]).unwrap())).collect()
+    let each = s.prisms(name).into_iter().flat_map(|(lo, hi, cs)| cs.iter().map(move |c| (lo, hi, c)));
+    each.map(|(lo, hi, c)| (lo, hi, c.clone(), poly::bounds(c).unwrap())).collect()
 }
 
 /// Every joint is two ribs, one either side of the seam, meeting at it, DEPTH deep and a wall thick, chamfered into
@@ -188,7 +189,7 @@ fn joints_are_two_ribs_and_a_clip_that_squeezes_them() {
         let [(k0, k1, kl), (.., kr)] = &keepers[..] else { panic!("{} keepers", keepers.len()) };
         assert!(k0 == y0 && k1 == y1, "keepers from {k0} to {k1}");
         let stops = found("joint stop", 0, seam);
-        let (lo, hi) = poly::bounds(&stops.iter().map(|(.., c)| vec![c.clone()]).collect()).unwrap();
+        let (lo, hi) = poly::bounds(&stops.iter().map(|(.., c)| c.clone()).collect::<Vec<_>>()).unwrap();
         let far = |c: &poly::Contour| c.iter().map(|q| (q[1] - seam).abs()).fold(0.0, f64::max);
         assert!(lo[1] == y1 - STOP && hi[1] == *y1, "a stop from {} to {}", lo[1], hi[1]);
         assert!(
@@ -327,7 +328,7 @@ fn joints_are_two_ribs_and_a_clip_that_squeezes_them() {
                 "a groove from {g0} to {g1}, a nub from {n0} to {n1}"
             );
             let beside = |f: f64, d: f64| poly::rect(f.min(f + d), nub_y - 3.0, f.max(f + d), nub_y + 3.0);
-            let rib = poly::union(&vec![vec![nub.clone()]], &beside(face, -out));
+            let rib = poly::union(nub, &beside(face, -out));
             let arm = poly::difference(&beside(arm_face, out * 2.0), &home);
             assert_eq!((kinks(rib), kinks(arm)), (vec![], vec![]), "sharp where a nub meets its face");
         }
@@ -373,18 +374,18 @@ fn collars_are_webbed_to_what_is_beside_them() {
         let middle = (edge[1] + top[1]) / 2.0;
         // The collar's half towards the joint.
         let half = poly::rect(face[0], -100.0, (face[0] + far[0]) / 2.0, 100.0);
-        let (lo, hi) = poly::bounds(&poly::intersection(&vec![vec![collar.clone()]], &half)).unwrap();
+        let (lo, hi) = poly::bounds(&poly::intersection(collar, &half)).unwrap();
         let mut ys = Vec::new();
         for (z0, z1, ring, ([x0, _], [x1, _])) in &webs[1] {
             // WEB thick, halfway between the clip's way and the collar.
             let x = (edge[0] + joint_room(b.wall) + face[0]) / 2.0;
-            let across = poly::intersection(&vec![vec![ring.clone()]], &poly::rect(x - 0.01, -100.0, x + 0.01, 100.0));
+            let across = poly::intersection(ring, &poly::rect(x - 0.01, -100.0, x + 0.01, 100.0));
             let (lo, hi) = poly::bounds(&across).unwrap();
             assert!((hi[1] - lo[1] - WEB).abs() < 2.0 * poly::RESOLUTION, "{id}: {} thick", hi[1] - lo[1]);
             ys.push((lo[1] + hi[1]) / 2.0);
             // Off the collar, it's more than its straight strip: it meets the collar's side in fillets.
             let off = |s: &poly::Shapes| {
-                let rest = poly::difference(s, &vec![vec![collar.clone()]]);
+                let rest = poly::difference(s, collar);
                 let edges = rest.iter().flatten().flat_map(|c| c.iter().zip(c.iter().cycle().skip(1)));
                 edges.map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>() / 2.0
             };
@@ -567,6 +568,24 @@ fn a_device_without_room_for_the_latch_is_left_unlatched() {
     }
 }
 
+#[test]
+fn a_skipped_device_does_not_hide_the_next_plates_posts() {
+    let models = HashMap::from(["a", "b"].map(|id| (id.into(), Device::boxed([80.0, 20.0, 60.0]))));
+    let mut p = Project::default();
+    p.build.split = false;
+    p.build.bed = [500.0, 500.0, 60.0];
+    p.blanks.push(Blank { model: "b".into(), front: 80.0, back: 0.0, left: 0.0, right: 0.0 });
+    p.rows[0].devices = vec!["missing".into(), "a".into(), "b".into()];
+    let a = generate(&p, &models);
+    let plates = a.parts.iter().filter(|part| part.kind == PartKind::Faceplate);
+    assert_eq!(plates.map(|part| part.device).collect::<Vec<_>>(), [Some(1), Some(2)]);
+    assert!(
+        a.warnings
+            .iter()
+            .any(|w| w.device == Some(2) && matches!(w.issue, Issue::TooBig { part: PartKind::Faceplate, .. }))
+    );
+}
+
 /// A rack that fits its devices: narrower than 19" for one, wider for four, nothing left out.
 /// Its rails are as far apart as its widest row needs, that row's ends included, whatever the
 /// other rows' ends need.
@@ -705,7 +724,7 @@ fn a_collar_sits_right_by_the_rail() {
         rows: vec![Row { devices: vec!["box".into()], left: Side::Ear, align: Align::Left, ..Row::default() }],
         ..Project::default()
     };
-    let edge = device.fit(&p, None).unwrap().reach()[0];
+    let edge = device.fit(p.settings("box")).unwrap().reach()[0];
     let models = HashMap::from([("box".to_string(), device)]);
     let center = |p: &Project| generate(p, &models).rows[0].devices[0].as_ref().unwrap().matrix[12];
     let rails = RackWidth::Inch19.dimensions().rail_opening;
@@ -930,8 +949,8 @@ fn keepers_come_out_of_collars_in_rounds() {
                     &poly::rect(k0, lo[1], k1, hi[1]),
                     &poly::rect(seam - far + b.wall, lo[1], seam + far - b.wall, hi[1]),
                 );
-                let both = poly::union(&keeper, &vec![collars.clone()]);
-                let off = poly::difference(&vec![vec![ring.clone()]], &both);
+                let both = poly::union(&keeper, &collars);
+                let off = poly::difference(ring, &both);
                 let area: f64 = off
                     .iter()
                     .flatten()
@@ -974,6 +993,9 @@ fn faceplates_are_as_few_pieces_as_fit_the_bed() {
         assert_eq!(a.warnings, [], "{split} on {bed:?}");
         // A clip per joint: one for each clipped-on ear, and one between pieces.
         assert_eq!(count(&a, PartKind::Clip), count(&a, PartKind::Faceplate) + 1, "{split} on {bed:?}");
+        let mut seams: Vec<_> = a.parts.iter().filter(|p| p.kind == PartKind::Clip).map(|p| p.origin[0]).collect();
+        seams.sort_by(f64::total_cmp);
+        assert_eq!(a.rows[0].seams, seams);
         let at: Vec<_> = a.rows[0].devices.iter().map(|d| d.as_ref().unwrap().origin).collect();
         (count(&a, PartKind::Faceplate), at)
     };

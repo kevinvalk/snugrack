@@ -7,15 +7,18 @@
 //! (see [`pocket`]), whatever layer height it's printed at. The cage prints back down: a tube the
 //! device slides into, open wherever it can be, ending in struts the device's back rests on.
 
+use std::rc::Rc;
+
 use glam::{DVec2, DVec3};
 use i_overlay::i_shape::float::area::Area;
 
 use crate::csg::Solid;
 use crate::mesh::{Tri, bounds};
 use crate::poly::{self, Contour, P2, Shapes};
-use crate::project::{Build, Fit, Project};
+use crate::project::{Build, Fit, Settings};
 use crate::rack::{Front, Issue};
 use crate::silhouette::Sweep;
+use crate::{Last, cached};
 
 mod latch;
 mod nest;
@@ -126,6 +129,8 @@ pub struct DeviceFit {
     /// Where a device that's round below rests on the floor run flat under it (see [`cavity`]): its lowest line,
     /// across, which the floor's openings leave a column under.
     keel: Option<f64>,
+    /// Moving a hole or a whole row leaves the mount at this panel height unchanged.
+    module: Last<f64, Rc<Module>>,
 }
 
 /// What stands out of a wall along the cage, as a gusset in front of a strut does: its outline at its tallest, the
@@ -137,6 +142,7 @@ type Rise = (Contour, f64, f64, Vec<(f64, f64)>);
 /// of all that's behind each millimeter up to RAIL in front of it.
 pub struct Profile {
     pub size: DVec3,
+    front: Sweep,
     face: f64,
     back: f64,
     outline: Shapes,
@@ -152,19 +158,30 @@ impl Profile {
         let back = face(&rear);
         // What stands out behind the back face by more than a step: on a flat back, nothing. Then the outline,
         // a slab at a time.
-        let depths = std::iter::once(back - 2.0 * FACE_STEP).chain(samples(size.z, SLAB).into_iter().map(|d| back + d));
-        let mut silhouettes: Vec<Shapes> = depths.map(|depth| poly::tidy(rear.to(depth))).collect();
-        let outline = silhouettes.last().cloned().unwrap_or_default();
-        let near = silhouettes.drain(1..).take(RAIL as usize + 1).collect();
-        let behind = silhouettes.pop().unwrap_or_default();
-        Profile { size, face: face(&Sweep::front(tris)), back, outline, behind, near }
+        let behind = poly::tidy(rear.to(back - 2.0 * FACE_STEP));
+        // We still sweep every slab, but only the ones near the rails and the final outline need tidying.
+        let depths = samples(size.z, SLAB);
+        let mut near = Vec::new();
+        for &depth in &depths[..depths.len() - 1] {
+            let seen = rear.to(back + depth);
+            if depth <= RAIL {
+                near.push(poly::tidy(seen));
+            }
+        }
+        let outline = poly::tidy(rear.to(back + size.z));
+        if size.z <= RAIL {
+            near.push(outline.clone());
+        }
+        let front = Sweep::front(tris);
+        Profile { size, face: face(&front), front, back, outline, behind, near }
     }
 }
 
 impl DeviceFit {
     /// None where there's nothing to fit: no outline, or none left inside the clearance. With `room` for its cables in
     /// front, behind, left and right, it's behind a blank faceplate.
-    pub fn new(tris: &[Tri], profile: &Profile, p: &Project, room: Option<[f64; 4]>) -> Option<DeviceFit> {
+    pub fn new(profile: &Profile, p: &Settings) -> Option<DeviceFit> {
+        let room = p.room;
         let (size, face) = (profile.size, profile.face);
         // How far the front opening is inset from the device's outline: what holds it.
         let margin = |opening: &Shapes| {
@@ -176,9 +193,9 @@ impl DeviceFit {
             // do (see `posts`).
             Some([front, ..]) => (p.build.plate + front.max(0.0), Vec::new(), Front::Blank),
             None => {
-                let (front, flush) = looks(tris, p, -face, face, 0.0);
+                let (front, flush) = looks(&profile.front, p, -face, face, 0.0);
                 if margin(&flush(&mut front.clone(), 0.0).1).max_element() < MIN_RETENTION {
-                    let (front, behind) = looks(tris, p, LIP_DEPTH - face, face, LIP);
+                    let (front, behind) = looks(&profile.front, p, LIP_DEPTH - face, face, LIP);
                     (LIP_DEPTH - face, nest(front, behind, p.build.plate), Front::Lip)
                 } else {
                     (-face, nest(front, flush, p.build.plate), Front::Flush)
@@ -209,6 +226,7 @@ impl DeviceFit {
             z_back,
             latch,
             keel,
+            module: Last::default(),
         })
     }
 
@@ -233,7 +251,11 @@ impl DeviceFit {
     /// The device's mount on a panel `height` tall, in a frame of its own: the device's middle at x = 0, the
     /// panel's at y = 0, which the cage is centered on, and its front at z = 0. Where the panel is in the rack is
     /// the rack's to say: the same device on as tall a panel is the same mount.
-    pub fn module(&self, height: f64) -> Module {
+    pub fn module(&self, height: f64) -> Rc<Module> {
+        cached(&self.module, height, || Rc::new(self.build_module(height)))
+    }
+
+    fn build_module(&self, height: f64) -> Module {
         let (b, fit) = (&self.build, &self.fit);
         let (t, wall, g) = (b.plate, b.wall, fit.collar);
         let (clo, chi) = self.bounds();
@@ -318,7 +340,7 @@ impl DeviceFit {
         // that's thinnest, as under the pads.
         let (lo, hi) = poly::bounds(&outside).expect("a collar has an outline");
         let runs = poly::intersection(&outside, &poly::rect(lo[0], lo[1], hi[0], lo[1] + STRAIGHT));
-        let runs = runs.iter().filter_map(|s| poly::bounds(&vec![s.clone()])).map(|(a, b)| (a[0], b[0]));
+        let runs = runs.iter().filter_map(poly::bounds).map(|(a, b)| (a[0], b[0]));
         let (x0, x1) = runs.max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap_or_default();
         let over = poly::bounds(&poly::intersection(&inside, &poly::rect(x0, -height, x1, height)));
         let thick = over.map_or(0.0, |(a, _)| a[1] + shift.y - lo[1]);
@@ -390,6 +412,9 @@ impl DeviceFit {
     fn posts(&self, up: f64) -> Vec<Solid> {
         let (base, top, mid) = (-self.build.plate, -self.recess, self.size.y / 2.0 + up);
         let (room, tall) = ((self.size.x / 4.0).min(self.size.y / 2.0) - 1.0, base - top);
+        if self.front != Front::Blank || tall <= 0.0 || room <= self.build.wall / 2.0 {
+            return Vec::new();
+        }
         let tip = (POST / 2.0).min(room);
         let foot = tip + tall.min(POST).min(room - tip);
         let (lean, slant) = ((foot - tip) / tall, ((foot - tip) / tall).hypot(1.0));
@@ -406,8 +431,7 @@ impl DeviceFit {
         let x = self.size.x / 2.0 - 1.0 - feet[0][0];
         let outline = [vec![[0.0, base + EPS]], feet, vec![[tip, top], [0.0, top]]].concat();
         let post = |x: f64| Solid::Revolve { contour: outline.clone(), at: [x, mid] }.labeled("post");
-        let stands = self.front == Front::Blank && top < base && room > self.build.wall / 2.0;
-        [-x, x].into_iter().filter(|_| stands).map(post).collect()
+        [-x, x].map(post).into()
     }
 }
 
@@ -426,20 +450,29 @@ fn label(
     (face, thick, flat): (f64, f64, bool),
     up: bool,
 ) -> Option<Solid> {
-    let size = |lines: &[String]| {
-        let (lo, hi) = poly::bounds(&poly::text(lines, TEXT, STROKE)).expect("a label says something");
-        // The stroke is as wide at any size: only what it follows scales.
-        let scale = |room: f64, run: f64| TEXT * (room - 2.0 - STROKE) / (run - STROKE);
-        TEXT.min(scale(x1 - x0, hi[0] - lo[0])).min(scale(z1 - z0, hi[1] - lo[1]))
-    };
-    // Two lines where both come out as big: the last of the biggest.
-    let layouts = [vec![VERSION.to_string(), a.clone(), b.clone()], vec![VERSION.to_string(), format!("{a} {b}")]];
-    let lines = layouts.iter().max_by(|p, q| size(p).total_cmp(&size(q))).expect("a layout");
-    let size = size(lines);
-    if !(flat && size >= MIN_TEXT && thick >= 2.0 * SINK) {
+    if !flat || thick < 2.0 * SINK {
         return None;
     }
-    let says = poly::text(lines, size, STROKE);
+    let measure = |lines: Vec<String>| {
+        let text = poly::text(&lines, TEXT, STROKE);
+        let (lo, hi) = poly::bounds(&text).expect("a label says something");
+        // The stroke is as wide at any size. Only what it follows scales.
+        let scale = |room: f64, run: f64| TEXT * (room - 2.0 - STROKE) / (run - STROKE);
+        let size = TEXT.min(scale(x1 - x0, hi[0] - lo[0])).min(scale(z1 - z0, hi[1] - lo[1]));
+        (size, lines, text)
+    };
+    // Two lines win ties.
+    let two = measure(vec![VERSION.into(), format!("{a} {b}")]);
+    let (size, lines, text) = if two.0 == TEXT {
+        two
+    } else {
+        let three = measure(vec![VERSION.into(), a, b]);
+        if three.0 > two.0 { three } else { two }
+    };
+    if size < MIN_TEXT {
+        return None;
+    }
+    let says = if size == TEXT { text } else { poly::text(&lines, size, STROKE) };
     let (lo, hi) = poly::bounds(&says).expect("a label says something");
     // Seen from above, from behind, x runs to the left; from below, the front up, to the right.
     let (center, at) = ([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0], [(x0 + x1) / 2.0, (z0 + z1) / 2.0]);
@@ -458,10 +491,7 @@ fn ridge(mid: f64, face: f64, tall: f64, down: bool) -> Shapes {
     let (y0, y1) = span(near, far);
     let rib = poly::rounded_rect(mid - RIDGE / 2.0, y0, mid + RIDGE / 2.0, y1, ROUND.min(tall / 2.0));
     let (y0, y1) = span(near, face);
-    let rib = poly::closed(
-        &poly::union(&vec![vec![rib]], &poly::rect(mid - half - ROUND, y0, mid + half + ROUND, y1)),
-        ROUND,
-    );
+    let rib = poly::closed(&poly::union(&rib, &poly::rect(mid - half - ROUND, y0, mid + half + ROUND, y1)), ROUND);
     let (y0, y1) = span(near, far + s);
     poly::intersection(&rib, &poly::rect(mid - half, y0, mid + half, y1))
 }
@@ -532,7 +562,7 @@ fn face(start: &Sweep) -> f64 {
 /// the z where the cavity ends and where the device's back rests, and its keel (see [`DeviceFit`]).
 fn cavity(
     profile: &Profile,
-    p: &Project,
+    p: &Settings,
     rear: f64,
     room: [f64; 4],
 ) -> (Shapes, Shapes, Vec<Rise>, Vec<Rise>, [f64; 2], Option<f64>) {
@@ -577,7 +607,7 @@ fn cavity(
             let (x0, x1, lean) = (x - need / 2.0, x + need / 2.0, (mid - level).abs());
             let under = vec![[x0, level], [x1, level], [x1 + lean, mid], [x0 - lean, mid]];
             let within = poly::rect(lo[0], lo[1], hi[0], hi[1]);
-            outline = poly::union(&outline, &poly::intersection(&vec![vec![under]], &within));
+            outline = poly::union(&outline, &poly::intersection(&under, &within));
         }
     }
     // Room for cables is more of the same outline, so one tube holds both: out past the device's end, lower than the
@@ -608,7 +638,7 @@ fn cavity(
     // What stands on a wall reaches no further out than half into it: where the wall steps up beside it, as under a
     // ledge, or leans in over it, as round a curved device, it would come out of the cage's outside.
     let within = poly::offset(&outline, p.build.wall / 2.0);
-    let clipped = |shape: Contour| largest(poly::tidy(&poly::intersection(&vec![vec![shape]], &within)));
+    let clipped = |shape: Contour| largest(poly::tidy(&poly::intersection(&shape, &within)));
     if let (Some((lo, hi)), Some((left, right))) = (poly::bounds(&outline), device) {
         let width = right[0] - left[0];
         let bar = |x: f64| poly::rect(x - STRUT / 2.0, lo[1] - EPS, x + STRUT / 2.0, hi[1] + EPS);
@@ -616,8 +646,17 @@ fn cavity(
         let n = 2.0 * (width / SPACING / 2.0).round().max(1.0);
         for i in 0..n as usize {
             let mid = left[0] + (i as f64 + 0.5) * width / n;
-            let tries = (0..=(width / n / 4.0) as i32).flat_map(|d| [d, -d]).map(|d| mid + d as f64);
-            let x = tries.min_by(|a, b| blocked(*a).total_cmp(&blocked(*b))).unwrap_or(mid);
+            let (mut x, mut least) = (mid, blocked(mid));
+            for d in (1..=(width / n / 4.0) as i32).flat_map(|d| [d, -d]) {
+                if least == 0.0 {
+                    break;
+                }
+                let at = mid + d as f64;
+                let area = blocked(at);
+                if area < least {
+                    (x, least) = (at, area);
+                }
+            }
             let (a, b) = (x - STRUT / 2.0, x + STRUT / 2.0);
             let around = |d: f64| poly::rect(a - d, lo[1] - d, b + d, hi[1] + d);
             // Kept as far as a fillet can fill between it and the walls, where they rise, as by a ledge.
@@ -728,7 +767,7 @@ fn bump(x0: f64, x1: f64, face: f64, s: f64, height: f64, ends: [(f64, f64); 2])
     let [(left, l), (right, r)] = ends;
     let (u0, u1, fillet) = (x0 - l, x1 + r, l.max(r));
     let body = poly::sided_rect(x0, y0, x1, y1, left, right);
-    let body = poly::union(&vec![vec![body]], &poly::rect(u0, w0, u1, w1));
+    let body = poly::union(&body, &poly::rect(u0, w0, u1, w1));
     let shape = poly::tidy(&poly::intersection(&poly::closed(&body, fillet), &poly::rect(u0, b0, u1, b1)));
     largest(shape)
 }
@@ -758,7 +797,7 @@ fn swell(outline: &Shapes, x0: f64, x1: f64, face: f64, s: f64, height: f64) -> 
 /// under the wall's face, half as far as the bump reaches, so no edge of it lies on the face or on the bump's foot.
 fn rise(shape: &Contour, face: f64, s: f64, tips: &[(f64, f64)]) -> Solid {
     const UNDER: f64 = EPS / 2.0;
-    let (lo, hi) = poly::bounds(&vec![vec![shape.clone()]]).expect("a bump has an outline");
+    let (lo, hi) = poly::bounds(shape).expect("a bump has an outline");
     // It came out of the tidying, which snaps it to the grid, a hair taller or shorter than the tips at their
     // tallest: squashed to just that, its top is theirs.
     let height = tips.iter().map(|t| t.1).fold(0.0, f64::max);

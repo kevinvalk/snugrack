@@ -7,7 +7,7 @@ use i_overlay::i_shape::float::area::Area;
 use super::{DeviceFit, EPS, RAIL, ROUND, STRAIGHT, Vent, bump, rise, span};
 use crate::csg::Solid;
 use crate::poly::{self, P2, Shapes};
-use crate::project::{Build, Fit, Project};
+use crate::project::{Build, Fit, Settings};
 
 /// The collar's top and bottom are as thick as the walls where the panel leaves room, and no thinner
 /// than this with the latch, whose nubs they hold.
@@ -164,7 +164,8 @@ impl DeviceFit {
                     let base = out - s * k;
                     let ends = if d < 0.0 { [(ROUND, ROUND), (0.0, 0.0)] } else { [(0.0, 0.0), (ROUND, ROUND)] };
                     let pad = bump(p0, p1, base, s, k, ends);
-                    outline = poly::union(&outline, &vec![vec![pad.iter().map(|q| [q[0], q[1] - shift.y]).collect()]]);
+                    outline =
+                        poly::union(&outline, &pad.iter().map(|q| [q[0], q[1] - shift.y]).collect::<poly::Contour>());
                     // It ends halfway into the slit, which takes it there; past the root it stands over air, so on
                     // out to the corner, beyond its fillets, its end leans down from there.
                     let (corner, inward) = (outer + d * (ROUND + 1.0), stop - d * (ROUND + 1.0));
@@ -382,7 +383,7 @@ impl Latch {
     /// clearance; under the device, its air gives some of that room. Under the ledges the device rests
     /// on, the wall stands higher than over the air, and the pad fills it down to the tongue, so that the tongue's root
     /// holds.
-    pub(super) fn new(cavity: &Shapes, top: f64, p: &Project) -> Option<Latch> {
+    pub(super) fn new(cavity: &Shapes, top: f64, p: &Settings) -> Option<Latch> {
         let (lo, hi) = poly::bounds(cavity)?;
         let flat = |y0: f64, y1: f64| {
             let strip = poly::rect(lo[0] - 1.0, y0, hi[0] + 1.0, y1);

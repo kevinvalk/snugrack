@@ -7,7 +7,7 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 import type { PartMesh } from '../engine/engine.ts';
 import { clear, dot, featureAt, pixel, REACH, Ruler, SHARP, type Feature, type Measurement } from './measure.ts';
 import type { Place, Selection } from '../studio.svelte.ts';
-import type { PartKind } from '../wasm/snugrack.js';
+import type { PartKind, RowReport } from '../wasm/snugrack.js';
 
 export type Layer = 'device' | 'faceplate' | 'cage';
 export type ViewName = 'iso' | 'front' | 'top' | 'side' | 'back';
@@ -89,11 +89,13 @@ export class Viewer {
   private warn = theme('--color-warn');
   /** The devices shown, and where. */
   private placed = '';
+  private travel = { forward: 0, back: 0 };
+  private modelBounds = new WeakMap<THREE.Object3D, THREE.Box3>();
   private ruler = new Ruler(this.clip, this.devices, this.accent, (m) => this.on.measure(m));
   /** Round the selected hole, on the front of the faceplate it goes through, wherever the explode has moved that. */
   private ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(new THREE.EllipseCurve(0, 0, 1, 1).getPoints(64)), new THREE.LineBasicMaterial({ color: this.accent, depthTest: false }));
   /** A hole being dragged, and where to, in the rack frame as assembled. */
-  private moving: { hole: Hole; x: number; y: number } | null = null;
+  private moving: { hole: Hole; grab: THREE.Vector3; x: number; y: number } | null = null;
   /**
    * Each device's box in the rack, with the Set front tool: its sides are what there is to pick, so a port or a recess
    * in a front can't turn the pick to the side of its walls. Faint, the one under the pointer strong, over the parts.
@@ -155,51 +157,49 @@ export class Viewer {
       }
       this.dirty = false;
     });
-    // A click that didn't drag picks what's under the pointer.
-    let down = { x: 0, y: 0 };
-    host.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }));
-    // Pressing on a hole selects it and drags it, instead of the view, over the face it's on; letting go puts it there.
-    host.addEventListener(
-      'pointerdown',
-      (e) => {
-        const hole = e.button === 0 && (this.state.tool ?? 'hole') === 'hole' ? this.holeAt(this.ray(e)) : undefined;
-        if (!hole) return;
-        e.stopPropagation();
-        host.setPointerCapture(e.pointerId);
-        const from = { x: e.clientX, y: e.clientY };
-        this.on.pick({ row: hole.row, device: hole.device, hole: hole.hole });
-        this.moving = { hole, x: hole.x, y: hole.y };
-        const grab = this.onFace(this.ray(e), hole)!;
-        const move = (m: PointerEvent) => {
-          const at = this.onFace(this.ray(m), hole);
-          if (at && this.moving) {
-            const x = Math.min(Math.max(hole.x + at.x - grab.x, hole.span[0]), hole.span[1]);
-            [this.moving.x, this.moving.y] = [x, hole.y + at.y - grab.y];
-          }
-          this.apply();
-        };
-        const up = (u: PointerEvent) => {
-          host.removeEventListener('pointermove', move);
-          const moved = this.moving;
-          this.moving = null;
-          if (moved && Math.hypot(u.clientX - from.x, u.clientY - from.y) >= CLICK) this.on.move(hole, moved.x, moved.y);
-          this.apply();
-        };
-        host.addEventListener('pointermove', move);
-        host.addEventListener('pointerup', up, { once: true });
-      },
-      { capture: true },
-    );
-    // Before the controls see a zoom or a drag, which they listen for on the canvas inside.
+    // Capture a hole before the orbit controls on the canvas see the press.
+    let down: PointerEvent | undefined;
+    host.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      down = e;
+      if (this.state.tool && this.state.tool !== 'hole') return;
+      const ray = this.ray(e);
+      const hole = this.holeAt(ray);
+      if (!hole) return;
+      e.stopPropagation();
+      host.setPointerCapture(e.pointerId);
+      this.on.pick({ row: hole.row, device: hole.device, hole: hole.hole });
+      this.moving = { hole, grab: this.onFace(ray, hole)!, x: hole.x, y: hole.y };
+    }, { capture: true });
     host.addEventListener('wheel', (e) => this.retarget(e), { capture: true, passive: true });
     host.addEventListener('pointerdown', (e) => this.retarget(e), { capture: true });
-    // The other buttons pan and orbit, whether they moved or not.
-    host.addEventListener('pointerup', (e) => {
-      if (e.button === 0 && !this.moving && Math.hypot(e.clientX - down.x, e.clientY - down.y) < CLICK) this.click(e);
-    });
+    const release = (e: PointerEvent) => {
+      if (e.pointerId !== down?.pointerId) return;
+      const moved = Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= CLICK;
+      const drag = this.moving;
+      down = undefined;
+      this.moving = null;
+      if (e.type === 'pointerup') {
+        if (drag && moved) this.on.move(drag.hole, drag.x, drag.y);
+        if (!drag && !moved) this.click(e);
+      }
+      if (drag) this.apply();
+    };
+    host.addEventListener('pointerup', release);
+    host.addEventListener('pointercancel', release);
+    host.addEventListener('lostpointercapture', release);
     // While measuring, what's under the pointer lights up: looked for once a frame at most.
     let pointer: PointerEvent | null = null;
     host.addEventListener('pointermove', (e) => {
+      if (this.moving && e.pointerId === down?.pointerId) {
+        const { hole, grab } = this.moving;
+        const at = this.onFace(this.ray(e), hole);
+        if (!at) return;
+        this.moving.x = THREE.MathUtils.clamp(hole.x + at.x - grab.x, hole.span[0], hole.span[1]);
+        this.moving.y = hole.y + at.y - grab.y;
+        this.apply();
+        return;
+      }
       if (e.buttons) return;
       if (!pointer) {
         requestAnimationFrame(() => {
@@ -237,36 +237,24 @@ export class Viewer {
     this.dirty = true;
   }
 
-  setParts(meshes: PartMesh[]) {
-    // A part that stays, as when a finished one takes the place of another, keeps what shows of it, and what's
-    // measured on it.
-    const old = new Map(this.parts.children.map((part) => [part.userData.mesh as PartMesh, part]));
-    const gone = this.parts.children.filter((part) => !meshes.includes(part.userData.mesh));
+  setParts(meshes: PartMesh[], rows: RowReport[]) {
+    // Moved parts and sharp parts that just gained a STEP keep their geometry and measurements.
+    const old = Map.groupBy(this.parts.children, (part) => (part.userData.mesh as PartMesh).positions);
+    this.parts.clear();
+    for (const mesh of meshes) {
+      const part = old.get(mesh.positions)?.shift() ?? this.part(mesh);
+      const { kind, row, device, placement } = mesh;
+      const base = new THREE.Matrix4().fromArray(placement);
+      const box = part.userData.local.clone().applyMatrix4(base) as THREE.Box3;
+      const seams = rows[row].seams;
+      const x = kind === 'clip' ? mesh.origin[0] : box.getCenter(new THREE.Vector3()).x;
+      const spread = seams.filter((s) => x > s).length - seams.length / 2 + (kind === 'clip' ? 0.5 : 0);
+      Object.assign(part.userData, { kind, layer: LAYER[kind], row, device, mesh, base, box, spread });
+      this.parts.add(part);
+    }
+    const gone = [...old.values()].flat();
     this.ruler.forget(gone);
     for (const part of gone) clear(part as THREE.Group);
-    this.parts.clear();
-    const rows = new Map<number, THREE.Box3[]>();
-    for (const p of meshes) {
-      const part = old.get(p) ?? this.part(p);
-      this.parts.add(part);
-      if (part.userData.layer === 'faceplate' && p.kind !== 'clip') rows.set(p.row, [...(rows.get(p.row) ?? []), part.userData.box]);
-    }
-    // A seam halfway between neighbors: a tongue reaches past it, the groove it goes into starts before it. Each part
-    // moves apart with the seams to its left, less half of them, so a row spreads out from its middle. A clip's middle
-    // is where its left piece ends, just short of its seam: it stays halfway between the two.
-    const seams = new Map(
-      [...rows].map(([row, boxes]) => {
-        boxes.sort((a, b) => a.min.x + a.max.x - b.min.x - b.max.x);
-        return [row, boxes.slice(1).map((b, i) => (boxes[i].max.x + b.min.x) / 2)];
-      }),
-    );
-    for (const part of this.parts.children) {
-      const at = seams.get(part.userData.row) ?? [];
-      const x = part.userData.box.getCenter(new THREE.Vector3()).x;
-      part.userData.spread = at.filter((s) => x > s).length - at.length / 2 + (part.userData.kind === 'clip' ? 0.5 : 0);
-    }
-    // Place the parts before measuring them; they arrive in print orientation.
-    this.apply();
     this.fitGrid();
   }
 
@@ -287,12 +275,11 @@ export class Viewer {
       new THREE.EdgesGeometry(geometry, SHARP),
       new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.25, clippingPlanes: [this.clip] }),
     );
-    const base = new THREE.Matrix4().fromArray(p.placement);
-    const box = geometry.boundingBox!.clone().applyMatrix4(base);
+    const local = geometry.boundingBox!;
     geometry.dispose();
     const part = new THREE.Group().add(surface, inside, edges);
     part.matrixAutoUpdate = false;
-    part.userData = { kind: p.kind, layer: LAYER[p.kind], row: p.row, device: p.device, mesh: p, base, box, offset: new THREE.Vector3() };
+    part.userData = { local, offset: new THREE.Vector3() };
     return part;
   }
 
@@ -317,9 +304,14 @@ export class Viewer {
       });
       this.devices.add(copy);
 
-      // Its matrix set by hand, the copy's world matrix only follows when forced to.
+      // We turn models by quarter turns only, so their local bounds stay exact in the rack.
+      let local = this.modelBounds.get(model);
+      if (!local) {
+        local = new THREE.Box3().setFromObject(model, true);
+        this.modelBounds.set(model, local);
+      }
       copy.updateMatrixWorld(true);
-      const bounds = new THREE.Box3().setFromObject(copy, true);
+      const bounds = local.clone().applyMatrix4(copy.matrix);
       const sides = new THREE.Mesh(new THREE.BoxGeometry(...bounds.getSize(new THREE.Vector3()).toArray()), this.tints);
       sides.position.copy(bounds.getCenter(new THREE.Vector3()));
       sides.userData = place;
@@ -370,7 +362,7 @@ export class Viewer {
     }
     this.devices.visible = !hidden.has('device');
     this.sides.visible = this.devices.visible && this.state.tool === 'front';
-    const { forward, back } = this.travel();
+    const { forward, back } = this.travel;
     const [out, apart] = [Math.min(this.state.explode / OUT, 1), Math.max((this.state.explode - OUT) / (1 - OUT), 0)];
     for (const part of this.parts.children) {
       const { layer, kind, row, device, base, spread, offset } = part.userData as Part & { layer: Layer; base: THREE.Matrix4; spread: number; offset: THREE.Vector3 };
@@ -399,19 +391,6 @@ export class Viewer {
     if (device) this.outline.box.setFromObject(device);
     this.ruler.draw();
     this.dirty = true;
-  }
-
-  /**
-   * How far faceplates slide forward to clear the front of every device and cage, and cages back to clear the back of
-   * every device and faceplate, as assembled: nothing passes through anything on the way.
-   */
-  private travel() {
-    const box = (layer: Layer) => this.parts.children.reduce((all, p) => (p.userData.layer === layer ? all.union(p.userData.box) : all), new THREE.Box3());
-    const [plates, cages, devices] = [box('faceplate'), box('cage'), new THREE.Box3().setFromObject(this.devices)];
-    // An empty box runs from +Infinity to -Infinity, so what's missing never holds anything back.
-    const forward = Math.max(devices.max.z, cages.max.z) - plates.min.z;
-    const back = cages.max.z - Math.min(devices.min.z, plates.min.z);
-    return { forward: Math.max(forward, 0) + CLEAR, back: Math.max(back, 0) + CLEAR };
   }
 
   /** How far the explode has moved a part, by its place in the rack; nothing if it's gone. */
@@ -454,15 +433,24 @@ export class Viewer {
    * under it: lines every 10 mm, heavier every 50, on round numbers. Then a section cuts at its share of the new extent.
    */
   private fitGrid() {
-    const extent = new THREE.Box3().setFromObject(this.parts).union(new THREE.Box3().setFromObject(this.devices));
+    // Exploding clears the deepest plate and furthest cage. Only the assembled bounds affect travel.
+    const extent = new THREE.Box3().setFromObject(this.devices);
+    const plates = new THREE.Box3(), cages = new THREE.Box3();
+    for (const { userData: part } of this.parts.children) (part.layer === 'cage' ? cages : plates).union(part.box);
+    this.travel.forward = Math.max(0, Math.max(extent.max.z, cages.max.z) - plates.min.z) + CLEAR;
+    this.travel.back = Math.max(0, cages.max.z - Math.min(extent.min.z, plates.min.z)) + CLEAR;
+    extent.union(plates).union(cages);
     if (!extent.isEmpty()) this.bounds = extent;
-    clear(this.grid);
     const { min, max } = this.bounds;
     const size = Math.ceil((Math.max(max.x - min.x, max.z - min.z) * 1.5) / 100) * 100 || 600;
-    for (const [step, opacity] of [[10, 0.18], [50, 0.4]]) {
-      const lines = new THREE.GridHelper(size, size / step, GRID, GRID);
-      Object.assign(lines.material, { transparent: true, opacity, depthWrite: false });
-      this.grid.add(lines);
+    if (this.grid.userData.size !== size) {
+      this.grid.userData.size = size;
+      clear(this.grid);
+      for (const [step, opacity] of [[10, 0.18], [50, 0.4]]) {
+        const lines = new THREE.GridHelper(size, size / step, GRID, GRID);
+        Object.assign(lines.material, { transparent: true, opacity, depthWrite: false });
+        this.grid.add(lines);
+      }
     }
     const round = (v: number) => Math.round(v / 50) * 50;
     this.grid.position.set(round((min.x + max.x) / 2), min.y - 0.5, round((min.z + max.z) / 2));

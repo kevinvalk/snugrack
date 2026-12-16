@@ -3,6 +3,7 @@
 //! a bolted-on ear as one of its own.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use glam::{DMat4, DVec3};
@@ -11,9 +12,12 @@ use tsify::Tsify;
 
 use crate::Device;
 use crate::csg::Solid;
-use crate::mount::{DeviceFit, EPS, Module, ROUND};
+use crate::mount::{DeviceFit, ROUND};
 use crate::poly;
-use crate::project::{Align, Blank, Panel, Project, RackWidth, Row, Side, U};
+use crate::project::{Align, Build, Panel, Project, RackWidth, Row, Side, U};
+
+mod joint;
+use joint::{DEPTH, TONGUE, clip, joint_room, seam};
 
 /// Between neighboring rows' panels, half at each edge, so stacked rows don't bind.
 const PANEL_GAP: f64 = 0.8;
@@ -27,36 +31,6 @@ const EAR_HOLES: [f64; 2] = [6.35, 38.1];
 /// panel can shift sideways to meet rails a little off their nominal spacing.
 const EAR_HOLE: f64 = 6.6;
 const EAR_SLOT: f64 = 3.0;
-/// Neighboring pieces join without tools, for good: a seam only ever joins the two pieces made for it. Each has a rib
-/// along the seam behind the plate, a wall thick and DEPTH deep, shallow so the clip on it stays stiff, chamfered ROOT
-/// into the plate, where it would break. Beside each rib a keeper, a wall that leans, makes a slot, which runs from
-/// the panel's bottom up to a wall STOP tall across its top. A clip slides up over both ribs from the bottom, its arms
-/// filling the slots less SLIDE all round, except where they lie on the ribs: its channel is SQUEEZE narrower than the
-/// two, so its arms press the seam shut. Leaning with the keepers, each arm is ARM thick at its back and SLANT more at
-/// its end, so the clip can't come off backwards. Its lower end is closed, ARM tall, and the ribs start on it; near
-/// the top a catch NUB high on each rib, a ramp leaning RAMP from the rib's face below and a face leaning HOLD above,
-/// snaps into a groove in each arm that's SLIDE bigger but on that face, which it holds the clip by: so both pieces
-/// stand on the clip's end, and their edges line up. The clip's top stops SLIDE short of the wall. Its back is ARM
-/// thick, PLAY behind the ribs', and the ribs' lower ends are chamfered LEAD, so it finds its way on. The clip prints
-/// lying on its back, so it slides along its layers rather than over them, as it would standing; its arms then bend
-/// across them, which they do once. All of the joint leans DRAFT per millimeter back from the plate at the panel's top
-/// and bottom, from the plate's front, so none of it stands past the panel there.
-const DEPTH: f64 = 8.0;
-const ARM: f64 = 3.0;
-const SQUEEZE: f64 = 0.2;
-const PLAY: f64 = 0.3;
-const NUB: f64 = 0.3;
-const RAMP: f64 = 30.0;
-const HOLD: f64 = 60.0;
-const LEAD: f64 = 1.0;
-const SLANT: f64 = 1.5;
-const ROOT: f64 = 1.0;
-const STOP: f64 = 5.0;
-const SLIDE: f64 = 0.2;
-const DRAFT: f64 = 0.05;
-/// The seam's tongue: how far it reaches past the joint face, and the gap its groove leaves.
-const TONGUE: f64 = 1.5;
-const TONGUE_GAP: f64 = 0.2;
 /// Room beside a collar at a row's end that neither clips on nor has an ear in its piece.
 const MARGIN: f64 = 8.0;
 /// How far from the rack, and from each other, devices left out of their row show.
@@ -150,29 +124,21 @@ pub enum Issue {
         height: f64,
         row: f64,
     },
-    /// The device, with the room around its collar, is wider than what's left of its row between the ears and the
-    /// rails, or standing on its own, wider than the rail opening, so it's left out.
+    /// A mounted device must clear its neighbors and ears. A standalone device only has to clear the rails.
     TooWide {
         width: f64,
         room: f64,
     },
     /// The device has no outline to fit, as a model scaled to nothing hasn't, so it's left out.
     NoOutline,
-    /// There's no room for the latch, so it's left out and the cage only slides into its collar:
-    /// what it needs and what there is across, up and deep, for nubs as shallow as still latch. Across, the device's
-    /// top and underside must run flat for long enough for two tongues each, which bend without cracking, and the top
-    /// for the tab between them; up, the row must
-    /// hold the cage, the pads over its tongues and the collar; deep, the tongues must end in
-    /// front of the cage's back.
+    /// Compare the shallowest working latch with the space available. We need flat runs for two tongues
+    /// and the tab, height for the pads and collar, and depth for the tongues ahead of the cage's back.
     Unlatched {
         need: [f64; 3],
         room: [f64; 3],
     },
-    /// The part fits the printer's bed no way, not even turned on it or across it: its size as it prints, across, along
-    /// and up from the bed, and the bed's.
-    /// Which of its ends, left and right, run on to the panel's edge, as a rack ear that's part of the piece does; and
-    /// what of it could go to make it smaller: room round its device, spread out or for cables, or of an ear, the
-    /// room between it and the devices.
+    /// Even rotated, the part exceeds the bed. We report which ears could detach and how much width
+    /// could be saved by reducing gaps or cable room.
     TooBig {
         part: PartKind,
         size: [f64; 3],
@@ -186,17 +152,15 @@ pub enum Issue {
 pub struct RowReport {
     /// By index in the row; none where the device is left out.
     pub devices: Vec<Option<DeviceReport>>,
-    /// Where each device left out of it shows instead, by index in the row, source model to rack frame: beside the
-    /// rack, at its row, its front at the panel's, so that it can be set right.
+    /// Source to rack transforms for omitted devices. We show them beside their row so they can be adjusted.
     pub aside: Vec<Option<[f64; 16]>>,
-    /// The width its devices take, room for collars and joints included, and the width it has
-    /// between the ears or the rails; with a device standing on its own, its width and the rail opening.
+    /// Width used, including collars and joints, and space available between the ears or rails.
     pub width: f64,
     pub room: f64,
-    /// What's left of the room, from left to right: before the first device, between each two, and
-    /// after the last. Empty for an empty row, and one with a device standing on its own.
+    /// Gaps before, between and after mounted devices. Empty for a standalone device or an empty row.
     pub gaps: Vec<f64>,
-    /// The units it takes.
+    /// Where neighboring pieces part in the exploded view, from left to right.
+    pub seams: Vec<f64>,
     pub units: u32,
 }
 
@@ -212,8 +176,7 @@ pub struct DeviceReport {
     /// How far the front opening is inset from the device's outline, sideways and vertically.
     pub retention: [f64; 2],
     pub front: Front,
-    /// How far its cage's latch nubs reach into its tongues: through them, where there's room. None where it isn't
-    /// latched, or has no cage.
+    /// How far the nubs reach into the tongues, if latched.
     pub latch: Option<f64>,
 }
 
@@ -225,15 +188,8 @@ pub enum Front {
     Flush,
     /// The nest, set back behind a lip because the device is box-shaped at the front.
     Lip,
-    /// The back of a blank faceplate, or posts on it where there's room for cables in front (see
-    /// [`crate::project::Blank`]).
+    /// A blank plate, with posts when the device needs clearance in front.
     Blank,
-}
-
-/// Room either side of a joint, behind the panel, where a collar may start: its rib, the clip's arm, its slide and half
-/// of the keeper, whose other half reaches on into the collar's wall to be one with it.
-fn joint_room(wall: f64) -> f64 {
-    1.5 * wall + ARM + SLANT + SLIDE
 }
 
 /// What an end of a row keeps clear of its rail, behind the panel: a bolted-on ear's joint, keeper and all, or a gap.
@@ -245,28 +201,23 @@ fn inset(side: Side, wall: f64) -> f64 {
     }
 }
 
-/// A faceplate and a cage to try the latch with, made with the project's settings: for the smallest box that
-/// latches, 20 mm tall, on a plain panel of its own, which ends just past its collar. A rack takes hours to print;
-/// these, a fraction of that.
+/// The smallest 20 mm tall box that latches saves printing a rack to try the settings.
 pub fn latch_test(p: &Project) -> Assembly {
     let one = Row { left: Side::Plain, right: Side::Plain, devices: vec!["latch test".into()], ..Row::default() };
-    let p = Project {
+    let mut p = Project {
         rack: RackWidth::Fit,
         rows: vec![one],
-        holes: vec![],
-        blanks: vec![],
-        overrides: vec![],
-        ..p.clone()
+        fit: p.fit,
+        build: Build { split: false, ..p.build },
+        ..Project::default()
     };
-    let mut p = Project { build: crate::project::Build { split: false, ..p.build }, ..p };
-    // What its latch lacks across, up and deep, nubs right through its tongues, we add and try again: across and deep
-    // a whole millimeter at a time, so a setting changed a hair changes the box by none, or by a millimeter; up, a
-    // unit of panel.
+    let settings = p.settings("latch test");
+    // Grow by whole millimeters or rack units until the nubs reach right through the tongues.
     let mut size = [40.0, 20.0, 30.0];
     loop {
         let device = Device::boxed(size);
         let height = p.rows[0].units as f64 * U - PANEL_GAP;
-        let (need, room) = device.fit(&p, None).map_or(([0.0; 3], [0.0; 3]), |f| f.latch_room(p.build.wall, height));
+        let (need, room) = device.fit(settings).map_or(([0.0; 3], [0.0; 3]), |f| f.latch_room(p.build.wall, height));
         let [across, up, deep] = [0, 1, 2].map(|i| (need[i] - room[i]).max(0.0).ceil());
         if [across, up, deep] == [0.0; 3] {
             let mut a = generate(&p, &HashMap::from([("latch test".to_string(), device)]));
@@ -280,30 +231,90 @@ pub fn latch_test(p: &Project) -> Assembly {
     }
 }
 
-pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
-    let layout = |rack| layout(p, models, rack);
-    if p.rack != RackWidth::Fit {
-        return layout(p.rack);
+/// Between two collars we always leave room for a joint, so moving a seam moves no device.
+fn margins(row: &Row, k: usize, n: usize, joint: f64) -> (f64, f64) {
+    let room = |side, end| match (side, end) {
+        (Side::Ear, true) => 0.0,
+        (Side::Plain, true) => MARGIN,
+        _ => joint,
+    };
+    (room(row.left, k == 0), room(row.right, k + 1 == n))
+}
+
+type Fitted<'a> = (usize, &'a Device, Rc<DeviceFit>);
+
+/// A row measured without building a part. The automatic rack width needs every row before we place the first.
+#[derive(Default)]
+struct Measured<'a> {
+    width: f64,
+    standing: Option<&'a Device>,
+    devices: Vec<Fitted<'a>>,
+    aside: Vec<(usize, &'a Device)>,
+    warnings: Vec<Warning>,
+}
+
+fn measure<'a>(p: &Project, r: usize, models: &'a HashMap<String, Device>) -> Measured<'a> {
+    let row = &p.rows[r];
+    let mut measured = Measured::default();
+    let height = row.units.max(1) as f64 * U - PANEL_GAP;
+    let (lo, hi) = limits(row, p.rack.dimensions(), p.build.wall);
+    let room = if p.rack == RackWidth::Fit { f64::INFINITY } else { hi - lo };
+    let joint = joint_room(p.build.wall);
+    let mut inner = 0.0;
+    let mut too_wide = Vec::new();
+    for (i, id) in row.devices.iter().enumerate() {
+        if row.racked && i > 0 {
+            break;
+        }
+        let warn = |issue| Warning { row: r, device: Some(i), issue };
+        let Some(device) = models.get(id) else {
+            measured.warnings.push(warn(Issue::MissingModel { id: id.clone() }));
+            continue;
+        };
+        if row.racked {
+            measured.standing = Some(device);
+            measured.width = device.profile.size.x;
+            break;
+        }
+        let Some(fit) = device.fit(p.settings(id)) else {
+            measured.warnings.push(warn(Issue::NoOutline));
+            continue;
+        };
+        // Include the end margin on the last device. If another fits we replace it with a joint.
+        let n = measured.devices.len();
+        let (left, right) = margins(row, n, n + 1, joint);
+        let width = left + fit.reach().iter().sum::<f64>();
+        let after = inner + (width + right);
+        let tall = fit.height();
+        if tall > height {
+            measured.warnings.push(warn(Issue::TooTall { height: tall, row: height }));
+        } else if after > room {
+            too_wide
+                .push(warn(Issue::TooWide { width: after - measured.width, room: (room - measured.width).max(0.0) }));
+        } else {
+            measured.width = after;
+            inner += width + joint;
+            measured.devices.push((i, device, fit));
+            continue;
+        }
+        measured.aside.push((i, device));
     }
-    // What each row needs, laid out between rails too far apart to matter: a panel its devices and its ends' room
-    // either side, a device standing on its own its width.
-    let roomy = layout(RackWidth::Custom { rail_opening: 1e5 });
-    if roomy.rows.iter().all(|r| r.width == 0.0) {
-        return layout(RackWidth::Inch10);
-    }
-    let need = roomy.rows.iter().zip(&p.rows).map(|(r, row)| match row.racked {
-        true => r.width,
-        false => r.width + inset(row.left, p.build.wall) + inset(row.right, p.build.wall),
-    });
-    let need = need.fold(0.0, f64::max) + 0.01;
-    // Rails up to a centimeter narrower than a 19" rack's are a 19" rack: a few millimeters off standard buys nothing
-    // and makes a rack that a millimeter off in the build or the measuring won't take.
-    let inch19 = RackWidth::Inch19.dimensions().rail_opening;
-    layout(if (inch19 - 10.0..=inch19).contains(&need) {
-        RackWidth::Inch19
-    } else {
-        RackWidth::Custom { rail_opening: need }
-    })
+    measured.warnings.extend(too_wide);
+    measured
+}
+
+fn ear(side: Side) -> bool {
+    matches!(side, Side::Ear | Side::BoltedEar)
+}
+
+/// Behind the panel we stay between the rails. At the front we leave 2 mm beside each ear's slots.
+fn limits(row: &Row, panel: Panel, wall: f64) -> (f64, f64) {
+    let limit = |side| {
+        let slot = (panel.hole_spacing - EAR_HOLE - EAR_SLOT) / 2.0 - 2.0;
+        let edge = if ear(side) { slot } else { panel.width / 2.0 };
+        edge.min(panel.rail_opening / 2.0 - inset(side, wall))
+    };
+    (-limit(row.left), limit(row.right))
 }
 
 /// Whether a part of `size` as it prints, across, along and up, fits a bed of `bed`, width, depth and height: as it
@@ -316,15 +327,37 @@ fn fits(size: [f64; 3], bed: [f64; 3]) -> bool {
     size[2] <= bed[2] && (flat || angled)
 }
 
-/// The design in a rack this wide, from the models by id.
-fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Assembly {
-    let panel = rack.dimensions();
+pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
+    let wall = p.build.wall;
+    let joint = joint_room(wall);
+    let measured: Vec<_> = (0..p.rows.len()).map(|r| measure(p, r, models)).collect();
+    let panel = if p.rack == RackWidth::Fit {
+        let need = p
+            .rows
+            .iter()
+            .zip(&measured)
+            .map(|(row, m)| if row.racked { m.width } else { m.width + inset(row.left, wall) + inset(row.right, wall) })
+            .fold(0.0, f64::max)
+            + 0.01;
+        // A few millimeters narrower than standard buys nothing and risks a rack that won't fit.
+        let inch19 = RackWidth::Inch19.dimensions().rail_opening;
+        if measured.iter().all(|m| m.width == 0.0) {
+            RackWidth::Inch10
+        } else if (inch19 - 10.0..=inch19).contains(&need) {
+            RackWidth::Inch19
+        } else {
+            RackWidth::Custom { rail_opening: need }
+        }
+    } else {
+        p.rack
+    }
+    .dimensions();
     let (half, hole_x, rails) = (panel.width / 2.0, panel.hole_spacing / 2.0, panel.rail_opening);
     let (mut parts, mut warnings, mut rows) = (Vec::new(), Vec::new(), Vec::new());
     let mut top = 0.0;
-    let room = |id: &String| p.blanks.iter().find(|b| &b.model == id).map(Blank::room);
-    for (r, row) in p.rows.iter().enumerate() {
-        let mut warn = |device, issue| warnings.push(Warning { row: r, device, issue });
+    for (r, (row, measured)) in p.rows.iter().zip(measured).enumerate() {
+        let Measured { standing, width: total, devices: fitted, aside, warnings: issues } = measured;
+        warnings.extend(issues);
         let report = |device: &Device, size: DVec3, retention, front, latch, shift: DVec3| DeviceReport {
             matrix: (DMat4::from_translation(shift) * DMat4::from(device.to_device)).to_cols_array(),
             origin: shift.to_array(),
@@ -336,21 +369,26 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         // A device standing on its own takes as many whole units as it's tall: centered, on its units' bottom, with
         // its front at the panel's. Nothing is printed for it.
         if row.racked {
-            let device = row.devices.first().map(|id| (id, models.get(id)));
-            let size = device.and_then(|(_, d)| d).map_or(DVec3::ZERO, |d| d.profile.size);
+            let size = standing.map_or(DVec3::ZERO, |d| d.profile.size);
             let units = ((size.y - UNIT_SLACK) / U).ceil().max(1.0) as u32;
             top -= units as f64 * U;
             let mut devices = vec![None; row.devices.len()];
-            match device {
-                Some((id, None)) => warn(Some(0), Issue::MissingModel { id: id.clone() }),
-                Some(_) if size.x > rails => warn(Some(0), Issue::TooWide { width: size.x, room: rails }),
-                Some((_, Some(d))) => {
-                    devices[0] = Some(report(d, size, [0.0; 2], Front::Flush, None, DVec3::new(0.0, top, 0.0)))
-                }
-                None => {}
+            if size.x > rails {
+                let issue = Issue::TooWide { width: size.x, room: rails };
+                warnings.push(Warning { row: r, device: Some(0), issue });
+            } else if let Some(d) = standing {
+                devices[0] = Some(report(d, size, [0.0; 2], Front::Flush, None, DVec3::new(0.0, top, 0.0)));
             }
             let aside = vec![None; row.devices.len()];
-            rows.push(RowReport { devices, aside, width: size.x, room: rails, gaps: Vec::new(), units });
+            rows.push(RowReport {
+                devices,
+                aside,
+                width: size.x,
+                room: rails,
+                gaps: Vec::new(),
+                seams: Vec::new(),
+                units,
+            });
             continue;
         }
         // The row's parts are built in frames of their own, up from the middle of its panel, which is this tall
@@ -361,75 +399,10 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         let (y0, y1) = (-height / 2.0, height / 2.0);
         top -= units as f64 * U;
 
-        // Lay the devices out side by side, each with its room either side of its collar.
-        // A device we have no model for, nothing to fit, or a cage that doesn't fit the row, is left
-        // out.
-        let mut aside = Vec::new();
-        let placed: Vec<_> = row
-            .devices
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| match models.get(id).map(|d| (d, d.fit(&p.own(id), room(id)))) {
-                None => {
-                    warn(Some(i), Issue::MissingModel { id: id.clone() });
-                    None
-                }
-                Some((_, None)) => {
-                    warn(Some(i), Issue::NoOutline);
-                    None
-                }
-                Some((d, Some(f))) => {
-                    if f.height() > height {
-                        warn(Some(i), Issue::TooTall { height: f.height(), row: height });
-                        aside.push((i, d));
-                        return None;
-                    }
-                    Some((i, d, f))
-                }
-            })
-            .collect();
-        let ear = |side: Side| matches!(side, Side::Ear | Side::BoltedEar);
         let ribbed = |side: Side| matches!(side, Side::BoltedEar | Side::Joiner);
-        // Where devices may go: up to 2 mm short of the ear's slots on an ear's side, to the panel's
-        // edge otherwise, and with everything behind the panel between the rails, a clipped-on ear's
-        // rib and clip included.
-        let limit = |side: Side| {
-            let panel = if ear(side) { hole_x - EAR_HOLE / 2.0 - EAR_SLOT / 2.0 - 2.0 } else { half };
-            panel.min(rails / 2.0 - inset(side, p.build.wall))
-        };
-        let (lo, hi) = (-limit(row.left), limit(row.right));
-        // Each device's room left and right of its collar: between two devices a joint's, whether or not one goes
-        // there, so that where the joints go moves nothing, and the row is laid out the same for any bed, split or
-        // not. At the row's ends, a joint's where one clips on, none by an ear that's part of the piece, as the collar
-        // may come right up to the rail, and a margin otherwise.
-        let joint = joint_room(p.build.wall);
-        let collar_room = |side: Side, end: bool| {
-            if !end || ribbed(side) {
-                joint
-            } else if side == Side::Ear {
-                0.0
-            } else {
-                MARGIN
-            }
-        };
-        let rooms = |n: usize| (0..n).map(move |k| (collar_room(row.left, k == 0), collar_room(row.right, k + 1 == n)));
-        let width = |fitted: &[(usize, &Device, Rc<DeviceFit>)]| -> f64 {
-            let rooms = fitted.iter().zip(rooms(fitted.len()));
-            rooms.map(|((_, _, f), (l, r))| l + f.reach().iter().sum::<f64>() + r).sum()
-        };
-        // Devices go in in order, as long as they fit. A device's width counts the room beside its collar, not just
-        // its cage.
-        let mut fitted = Vec::new();
-        for device in placed {
-            let (i, before) = (device.0, width(&fitted));
-            fitted.push(device);
-            let after = width(&fitted);
-            if after > hi - lo {
-                aside.extend(fitted.pop().map(|(i, d, _)| (i, d)));
-                warn(Some(i), Issue::TooWide { width: after - before, room: (hi - lo - before).max(0.0) });
-            }
-        }
-        let (n, total) = (fitted.len(), width(&fitted));
+        let (lo, hi) = limits(row, panel, wall);
+        let mut warn = |device, issue| warnings.push(Warning { row: r, device, issue });
+        let n = fitted.len();
         // Spread out, each device after the first starts its share of the spare width early: it widens the room
         // between a joint and the collar. The ends' shares widen the ears, moving their joints in from the rails, or
         // are bare plate.
@@ -442,91 +415,90 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         };
         let mut edges = vec![start];
         // Each device's mount, with the device's index, and where its middle is across.
-        let mut modules: Vec<(usize, f64, Module)> = Vec::new();
-        for (k, ((i, _, f), (l, r))) in fitted.iter().zip(rooms(n)).enumerate() {
+        let mut devices = vec![None; row.devices.len()];
+        let mut modules = Vec::with_capacity(n);
+        for (k, (i, device, f)) in fitted.into_iter().enumerate() {
+            let (l, r) = margins(row, k, n, joint);
             let x0 = *edges.last().unwrap() + if k > 0 { spread } else { 0.0 };
             let m = f.module(height);
             if let Some(issue) = m.issue.clone() {
-                warn(Some(*i), issue);
+                warn(Some(i), issue);
             }
             let [left, right] = f.reach();
-            modules.push((*i, x0 + l + left, m));
-            edges.push(x0 + l + left + right + r);
+            let x = x0 + l + left;
+            let at = m.shift + DVec3::new(x, middle, 0.0);
+            devices[i] = Some(report(device, f.size, f.retention, f.front, m.latch, at));
+            modules.push((i, x, m));
+            edges.push(x + right + r);
         }
 
         let (first, last) = (edges[0], *edges.last().unwrap());
         let gaps = if n == 0 { Vec::new() } else { [vec![first - lo], vec![spread; n - 1], vec![hi - last]].concat() };
 
-        // Where the piece of the a-th to the b-th device, b not included, runs across: an ear that's part of the row
-        // takes the end piece on to the panel's edge. How big it prints, front down: as wide as that, as tall as the
-        // panel, and as high as its collars, or its joints' ribs, stand off its plate.
-        let to_edge = |side: Side, x: f64, edge: f64| if side == Side::Ear { edge } else { x };
-        let extent = |a: usize, b: usize| {
-            let x0 = if a == 0 { to_edge(row.left, first, -half) } else { edges[a] };
-            (x0, if b == n { to_edge(row.right, last, half) } else { edges[b] })
-        };
+        // A built-in ear extends the first or last plate to the edge of the panel.
         let (t, bed) = (p.build.plate, p.build.bed);
-        let printed = |(x0, x1): (f64, f64), collars: bool, ribs: bool, posts: f64| {
-            let up = |on: bool, by: f64| if on { by } else { 0.0 };
-            [x1 - x0, height, t + up(collars, p.build.collar_depth).max(up(ribs, DEPTH)).max(posts)]
-        };
-        // How far the tallest posts of a run of modules stand off the plate.
-        let posts = |of: &mut dyn Iterator<Item = &Module>| of.map(|m| m.posts).fold(0.0, f64::max);
-        // Which ends of the piece of the a-th to the b-th device have a joint: where it meets another piece, and where
-        // the row's ends clip on.
-        let joints = |a: usize, b: usize| (a > 0 || ribbed(row.left), b < n || ribbed(row.right));
-        // Which devices start a piece: split, each; otherwise the next that wouldn't fit the bed on the piece before.
-        let mut firsts = vec![0];
-        for k in 1..n {
-            let a = *firsts.last().unwrap();
-            let (rib_l, rib_r) = joints(a, k + 1);
-            let tallest = posts(&mut modules.iter().filter(|(i, ..)| (a..=k).contains(i)).map(|(.., m)| m));
-            if p.build.split || !fits(printed(extent(a, k + 1), true, rib_l || rib_r, tallest), bed) {
-                firsts.push(k);
-            }
+        // A piece keeps the range of fitted modules it owns. The original row indices can have gaps.
+        struct Piece {
+            kind: PartKind,
+            range: Range<usize>,
+            extent: (f64, f64),
+            ribs: (bool, bool),
         }
-
-        // Faceplate pieces: (kind, device, x0, x1, rib left, rib right, room), each with a joint where it meets the
-        // next, and where the row's ends clip on. A piece shared by devices is its first's, which tells it from the
-        // row's other pieces, but the row's only one is the row's. A bolted-on ear is a piece of its own. The room is
-        // what of its width could go to make it smaller: the spare width its devices are spread out by, and their
-        // room for cables left and right; of an ear, the room between it and the devices.
+        let plate = |a, b| Piece {
+            kind: PartKind::Faceplate,
+            range: a..b,
+            extent: (
+                if a == 0 && row.left == Side::Ear { -half } else { edges[a] },
+                if b == n && row.right == Side::Ear { half } else { edges[b] },
+            ),
+            ribs: (a > 0 || ribbed(row.left), b < n || ribbed(row.right)),
+        };
+        let printed_size = |piece: &Piece| {
+            let mine = &modules[piece.range.clone()];
+            let posts = mine.iter().map(|(.., m)| m.posts).fold(0.0, f64::max);
+            let collar = if mine.is_empty() { 0.0 } else { p.build.collar_depth };
+            let rib = if piece.ribs.0 || piece.ribs.1 { DEPTH } else { 0.0 };
+            [piece.extent.1 - piece.extent.0, height, t + collar.max(rib).max(posts)]
+        };
         let mut pieces = Vec::new();
+        let mut seams = Vec::new();
         if modules.is_empty() {
-            pieces.push((PartKind::Faceplate, None, -half, half, false, false, 0.0));
+            pieces.push(Piece { kind: PartKind::Faceplate, range: 0..0, extent: (-half, half), ribs: (false, false) });
         } else {
-            for (j, &a) in firsts.iter().enumerate() {
-                let b = firsts.get(j + 1).copied().unwrap_or(n);
-                let (x0, x1) = extent(a, b);
-                let device = (b - a == 1 || firsts.len() > 1).then_some(modules[a].0);
-                let (rib_l, rib_r) = joints(a, b);
-                let spread = spread * (b - a - usize::from(a == 0)) as f64;
-                let cables = modules[a..b].iter().map(|(i, ..)| room(&row.devices[*i]).map_or(0.0, |r| r[2] + r[3]));
-                let room = spread + cables.sum::<f64>();
-                pieces.push((PartKind::Faceplate, device, x0, x1, rib_l, rib_r, room));
-            }
             if row.left == Side::BoltedEar {
-                pieces.push((PartKind::LeftEar, None, -half, first, false, true, first - lo));
+                seams.push(first);
+            }
+            let mut a = 0;
+            for (k, &edge) in edges.iter().enumerate().take(n).skip(1) {
+                if p.build.split || !fits(printed_size(&plate(a, k + 1)), bed) {
+                    pieces.push(plate(a, k));
+                    seams.push(edge);
+                    a = k;
+                }
+            }
+            pieces.push(plate(a, n));
+            if row.left == Side::BoltedEar {
+                pieces.push(Piece {
+                    kind: PartKind::LeftEar,
+                    range: 0..0,
+                    extent: (-half, first),
+                    ribs: (false, true),
+                });
             }
             if row.right == Side::BoltedEar {
-                pieces.push((PartKind::RightEar, None, last, half, true, false, hi - last));
+                seams.push(last);
+                pieces.push(Piece { kind: PartKind::RightEar, range: n..n, extent: (last, half), ribs: (true, false) });
             }
         }
 
-        let mut devices = vec![None; row.devices.len()];
-        for ((i, device, f), (_, x, m)) in fitted.iter().zip(&modules) {
-            let at = m.shift + DVec3::new(*x, middle, 0.0);
-            devices[*i] = Some(report(device, f.size, f.retention, f.front, m.latch, at));
-        }
         let (mut beside, mut x) = (vec![None; row.devices.len()], half + ASIDE);
-        aside.sort_by_key(|(i, _)| *i);
         for (i, d) in aside {
             let size = d.profile.size;
             let at = DVec3::new(x + size.x / 2.0, middle - size.y / 2.0, 0.0);
             beside[i] = Some((DMat4::from_translation(at) * DMat4::from(d.to_device)).to_cols_array());
             x += size.x + ASIDE;
         }
-        rows.push(RowReport { devices, aside: beside, width: total, room: hi - lo, gaps, units });
+        rows.push(RowReport { devices, aside: beside, width: total, room: hi - lo, gaps, seams, units });
 
         // Each device's cable holes, where it sits: across in the rack, up in the row, and how big round. All of one
         // stays between the rails: past them it opens onto a rail, where no cable passes. Not `clamp`, which panics
@@ -541,9 +513,7 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
                 })
             })
             .collect();
-        // A part that fits the bed no way is a problem of its device's, or of the row's. An empty row is one plate,
-        // which we don't check: as pieces, they'd have no device to tell them apart by, and the app tells parts apart
-        // by their row, kind and device.
+        // An empty row stays one plate. Without devices we couldn't tell its pieces apart.
         let empty = modules.is_empty();
         let mut check = |part: PartKind, device: Option<usize>, size: [f64; 3], ears: [bool; 2], room: f64| {
             if !fits(size, bed) && !empty {
@@ -551,25 +521,36 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             }
         };
         // Every joint in the row has the same clip.
-        let joint_clip = pieces.iter().any(|piece| piece.5).then(|| clip(p, (y0, y1)));
+        let joint_clip = pieces.iter().any(|piece| piece.ribs.1).then(|| clip(p, (y0, y1)));
         if let Some((_, size)) = joint_clip {
             check(PartKind::Clip, None, size, [false; 2], 0.0);
         }
-        for (kind, device, x0, x1, rib_l, rib_r, room) in pieces {
-            let mine: Vec<&(usize, f64, Module)> = modules.iter().filter(|(_, x, _)| *x > x0 && *x < x1).collect();
-            let alone = if let [(i, ..)] = mine[..] { Some(*i) } else { None };
+        for piece in pieces {
+            let size = printed_size(&piece);
+            let Piece { kind, range, extent: (x0, x1), ribs: (rib_l, rib_r) } = piece;
+            let mine = &modules[range.clone()];
+            let alone = if let [(i, ..)] = mine { Some(*i) } else { None };
+            let device = if mine.len() == n { alone } else { mine.first().map(|m| m.0) };
             let ears = [row.left == Side::Ear && x0 == -half, row.right == Side::Ear && x1 == half];
-            let tallest = posts(&mut mine.iter().map(|(.., m)| m));
-            check(kind, alone, printed((x0, x1), !mine.is_empty(), rib_l || rib_r, tallest), ears, room);
+            // What we could take off the width by packing tighter or leaving less room for cables.
+            let spare = match kind {
+                PartKind::LeftEar => first - lo,
+                PartKind::RightEar => hi - last,
+                _ => {
+                    let cables = mine.iter().map(|(i, ..)| p.room(&row.devices[*i]).map_or(0.0, |r| r[2] + r[3]));
+                    let gaps = range.len().saturating_sub(usize::from(range.start == 0));
+                    spread * gaps as f64 + cables.sum::<f64>()
+                }
+            };
+            check(kind, alone, size, ears, spare);
             // Each joint's clip goes with the piece left of it.
             let clip = joint_clip.as_ref().filter(|_| rib_r).map(|(solid, _)| {
-                let device = modules.iter().find(|(_, x, _)| *x > x1).map(|(i, ..)| *i);
+                let device = modules.get(range.end).map(|(i, ..)| *i);
                 let solid = solid.clone();
                 Part { row: r, kind: PartKind::Clip, device, bed: Face::Back, origin: [x1, middle], solid, holes: None }
             });
-            // The piece's own frame starts at its first device's middle, which that device's mount is built about,
-            // or without one at its joint. What's in it is placed to 1/1024 mm, a step a float holds exactly,
-            // so that the same piece elsewhere in the rack comes out the same to the last digit.
+            // Anchor to the first device or the joint. A 1/1024 mm grid is exact in binary, so moving
+            // the part elsewhere in the rack leaves the same local coordinates and cache key.
             let origin = mine.first().map_or(if rib_r { x1 } else { x0 }, |(_, x, _)| *x);
             let local = |x: f64| ((x - origin) * 1024.0).round() / 1024.0;
             let slots = [(-hole_x, row.left), (hole_x, row.right)].map(|(x, side)| (ear(side) && x > x0 && x < x1, x));
@@ -587,7 +568,7 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             let mut add = vec![Solid::prism_z(vec![plate], -t, 0.0).labeled("panel")];
             let mut cut = Vec::new();
             let across = |shapes: &poly::Shapes, by: f64| -> poly::Shapes {
-                shapes.iter().map(|shape| poly::translate(&vec![shape.clone()], by, 0.0)).collect()
+                shapes.iter().map(|shape| poly::translate(shape, by, 0.0)).collect()
             };
             let collars: Vec<poly::Shapes> = mine.iter().map(|(_, x, m)| across(&m.outside, local(*x))).collect();
             for (on, edge, right) in [(rib_l, x0, false), (rib_r, x1, true)] {
@@ -619,7 +600,7 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
                 let webs = webs(&collars, ends, (y0, y1), t, depth);
                 add.push(Solid::union(webs).labeled("collar web"));
             }
-            for ((_, x, m), collar) in mine.into_iter().zip(collars) {
+            for ((_, x, m), collar) in mine.iter().zip(collars) {
                 let by = local(*x);
                 let ring = Solid::prism_z(collar.concat(), z_collar, -t).labeled("collar");
                 add.extend([Solid::difference(ring, vec![m.hollow.clone().across(by)]), m.holds.clone().across(by)]);
@@ -629,7 +610,7 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
             let reached = cables.iter().filter(|(x, _, r)| x + r > reach0 && x - r < reach1);
             let holes: Vec<_> =
                 reached.map(|&(x, y, r)| poly::arc([local(x), y], r, 0.0, 360.0)[1..].to_vec()).collect();
-            let through = z_collar.min(-t - tallest) - 1.0;
+            let through = z_collar.min(-size[2]) - 1.0;
             let holes = (!holes.is_empty()).then(|| Solid::prism_z(holes, through, 1.0).labeled("cable holes"));
             let solid = Solid::difference(Solid::union(add), cut);
             parts.push(Part { row: r, kind, device, bed: Face::Front, origin: [origin, middle], solid, holes });
@@ -637,9 +618,17 @@ fn layout(p: &Project, models: &HashMap<String, Device>, rack: RackWidth) -> Ass
         }
         for (i, x, m) in modules {
             let (kind, device) = (PartKind::Cage, Some(i));
-            let room = room(&row.devices[i]).map_or(0.0, |r| r.iter().sum());
+            let room = p.room(&row.devices[i]).map_or(0.0, |r| r.iter().sum());
             check(kind, device, m.print, [false; 2], room);
-            parts.push(Part { row: r, kind, device, bed: Face::Back, origin: [x, middle], solid: m.cage, holes: None });
+            parts.push(Part {
+                row: r,
+                kind,
+                device,
+                bed: Face::Back,
+                origin: [x, middle],
+                solid: m.cage.clone(),
+                holes: None,
+            });
         }
     }
     Assembly { parts, warnings, rows, panel }
@@ -701,201 +690,10 @@ fn webs(collars: &[poly::Shapes], ends: [End; 2], (y0, y1): (f64, f64), t: f64, 
             // What it takes of a collar's wall away from it, round a bump in the collar's side, isn't the web.
             let strip = poly::rect(*l, a, *r, b);
             let web = poly::intersection(&poly::closed(&web, ROUND), &clip).into_iter();
-            let web = web.filter(|shape| !poly::intersection(&vec![shape.clone()], &strip).is_empty());
+            let web = web.filter(|shape| !poly::intersection(shape, &strip).is_empty());
             Solid::prism_z(web.flatten().collect(), z0, z1)
         })
         .collect()
-}
-
-/// A joint across, in how far from its seam things are at a height z: its plate `t` thick and the ribs' `back`.
-struct Joint {
-    t: f64,
-    wall: f64,
-    back: f64,
-}
-
-impl Joint {
-    fn new(p: &Project) -> Joint {
-        Joint { t: p.build.plate, wall: p.build.wall, back: -p.build.plate - DEPTH }
-    }
-
-    /// How thick a clip's arm is.
-    fn arm(&self, z: f64) -> f64 {
-        ARM + SLANT * (z - self.back) / (-self.t - self.back)
-    }
-
-    /// The keeper's face, past the rib, the arm and its slide.
-    fn keeper(&self, z: f64) -> f64 {
-        self.wall + self.arm(z) + SLIDE
-    }
-
-    /// The slot beside a rib, (distance from the seam, z), from its plate to a millimeter behind the clip's back: the
-    /// rib's face, but SLIDE nearer, then its chamfer, the plate, the keeper's chamfer and its face, and on behind.
-    fn slot(&self) -> poly::Contour {
-        let (t, wall, root, end) = (self.t, self.wall, -self.t - ROOT, self.back - PLAY - ARM - 1.0);
-        let face = self.keeper(self.back);
-        let heel = self.keeper(-t) - ROOT;
-        let at = [[wall - SLIDE, end], [wall - SLIDE, root - SLIDE], [wall + ROOT, -t], [heel, -t]];
-        poly::counterclockwise([&at[..], &[[self.keeper(root), root], [face, self.back], [face, end]]].concat())
-    }
-
-    /// Where along a rib that ends at y1 its catch's tip is, and up to which height: the clip's last three millimeters
-    /// ride over it, its arms' outer half, which bends most.
-    fn nub(&self, y1: f64) -> (f64, f64) {
-        (y1 - STOP - 3.0, -self.t - DEPTH / 2.0)
-    }
-
-    /// What a joint about its seam loses at the panel's top and bottom, from y0 to y1: from the plate's front on, as
-    /// far as the clip's back and either side a millimeter past its keepers. From the front, and not from the plate's
-    /// back, where the joint starts: the ends of the joint and of the plate behind it are one face then, which the
-    /// rounds of the keepers' corners can end on, where they couldn't on two meeting almost flat.
-    fn draft(&self, (y0, y1): (f64, f64)) -> Solid {
-        let far = self.back - PLAY - ARM - 1.0;
-        let end = |(y, out): (f64, f64)| {
-            let at = |z: f64| [y + out * DRAFT * z, z];
-            poly::counterclockwise(vec![at(1.0), [y + out, 1.0], [y + out, far], at(far)])
-        };
-        let wide = self.keeper(-self.t) + self.wall + 1.0;
-        Solid::prism_x([(y0, -1.0), (y1, 1.0)].map(end).to_vec(), -wide, wide).labeled("joint draft")
-    }
-}
-
-/// A catch `h` high on a face along y at x = `face`, standing out towards `out` (1 or -1), its tip at y = `c`: a ramp
-/// leaning RAMP from the face below the tip and a face leaning HOLD above it, rounded NUB where it turns, on a block a
-/// millimeter deep behind the face.
-fn catch(face: f64, out: f64, c: f64, h: f64) -> poly::Contour {
-    let run = |lean: f64| h / lean.to_radians().tan();
-    let (below, above) = (c - run(RAMP), c + run(HOLD));
-    let corners = [
-        [face - 1.0, below - 1.0],
-        [face, below - 1.0],
-        [face, below],
-        [face + h, c],
-        [face, above],
-        [face, above + 1.0],
-        [face - 1.0, above + 1.0],
-    ];
-    // The rounds end on the face to the last digit, which a cosine wouldn't leave them.
-    let on = |x: f64| if (x - face).abs() < 1e-9 { face } else { x };
-    poly::counterclockwise(
-        poly::fillet(&corners, NUB).into_iter().map(|[x, y]| [face + out * (on(x) - face), y]).collect(),
-    )
-}
-
-/// A joint's clip, about its seam at x = 0, in a row from y0 to y1: a U over both ribs, closed at its lower end, up to
-/// SLIDE short of their stop, each arm its slot shrunk by SLIDE but on the rib's face, which it lies on, and in by
-/// SQUEEZE / 2, which the ribs push back; its back behind theirs. Each arm has a groove its rib's catch snaps into.
-/// With how big it prints, on its back: across, along and up.
-fn clip(p: &Project, (y0, y1): (f64, f64)) -> (Solid, [f64; 3]) {
-    let j = Joint::new(p);
-    let (inner, back) = (j.back - PLAY, j.back - PLAY - ARM);
-    let inside = j.wall - SQUEEZE / 2.0;
-    let arm = poly::inset(&j.slot(), SLIDE);
-    let arms = [-1.0, 1.0].map(|side| {
-        let c = arm.iter().map(|&[d, z]| [z, side * (d - SQUEEZE / 2.0)]).collect();
-        vec![vec![poly::counterclockwise(c)]]
-    });
-    let behind = poly::rect(back - 1.0, -inside - 1.0, inner, inside + 1.0);
-    let u = poly::intersection(
-        &poly::union(&poly::union(&arms[0], &arms[1]), &behind),
-        &poly::rect(back, -100.0, 0.0, 100.0),
-    );
-    // The end the ribs stand on: from the middle of its back to as near the plate as its arms come, one face with
-    // theirs, and into the middle of each arm.
-    let reach = j.wall + ARM / 2.0;
-    let end = poly::rect(inner - ARM / 2.0, -reach, -j.t - SLIDE, reach);
-    // Each groove is a catch SLIDE higher, moved down until its upper face lies on its catch's, which holds it.
-    let (y, top) = j.nub(y1);
-    let y = y - SLIDE / HOLD.to_radians().tan();
-    let grooves = [-1.0, 1.0].map(|out| catch(out * inside, out, y, NUB + SLIDE)).to_vec();
-    let body = Solid::union(vec![
-        Solid::prism_y(u.concat(), y0, y1 - STOP - SLIDE).labeled("clip"),
-        Solid::prism_y(end.concat(), y0, y0 + ARM).labeled("clip end"),
-    ]);
-    let grooves = Solid::prism_z(grooves, top - SLIDE, -j.t + 1.0).labeled("clip grooves");
-    let (lo, hi) = poly::bounds(&u).unwrap_or_default();
-    let size = [hi[1] - lo[1], y1 - STOP - SLIDE - y0, hi[0] - lo[0]];
-    (Solid::difference(body, vec![grooves, j.draft((y0, y1))]), size)
-}
-
-/// What a joint at a piece's left or right edge adds and cuts, in a row from y0 to y1: its rib, from the clip's end
-/// up, with its catch and its lower end chamfered, its keeper and the stop across both at the top, all drafted at
-/// the panel's top and bottom, and the keeper rounded into the `collars` where it comes out of their walls; and on
-/// the right the tongue, on the left the groove.
-fn seam(
-    p: &Project,
-    (y0, y1): (f64, f64),
-    edge: f64,
-    right: bool,
-    collars: &[poly::Shapes],
-) -> (Vec<Solid>, Vec<Solid>) {
-    let j = Joint::new(p);
-    let (t, wall, back) = (j.t, j.wall, j.back);
-    let (mut add, mut cut) = (Vec::new(), Vec::new());
-    // From the joint face into the piece; a profile across, (depth, z), as the kernel takes one along y.
-    let into = if right { -1.0 } else { 1.0 };
-    let x = |d: f64| edge + into * d;
-    let across = |c: Vec<poly::P2>| poly::counterclockwise(c.into_iter().map(|[d, z]| [z, x(d)]).collect());
-    let (top, root) = (-t + EPS, -t - ROOT);
-    let rib = vec![[0.0, top], [0.0, back], [wall, back], [wall, root], [wall + ROOT, -t], [wall + ROOT, top]];
-    let heel = j.keeper(-t) - ROOT;
-    let far = j.keeper(-t) + wall;
-    let keeper = vec![[heel, top], [heel, -t], [j.keeper(root), root], [j.keeper(back), back], [far, back], [far, top]];
-    let floor = y0 + ARM;
-    add.push(Solid::prism_y(vec![across(rib)], floor, y1).labeled("joint rib"));
-    add.push(Solid::prism_y(vec![across(keeper)], y0, y1).labeled("joint keeper"));
-    let room = joint_room(wall);
-    let stop = poly::rect(x(0.0).min(x(room)), y1 - STOP, x(0.0).max(x(room)), y1).concat();
-    add.push(Solid::prism_z(stop, back, top).labeled("joint stop"));
-    let (y, high) = j.nub(y1);
-    add.push(Solid::prism_z(vec![catch(x(wall), into, y, NUB)], high, top).labeled("joint nub"));
-    // The keeper's outer half lies in the wall of a collar beside it: where it comes out, rounds join the two, from
-    // both sunk SINK, so that they cross their faces rather than run on along them, as a web's do, and not into the
-    // collar further in than a quarter wall, short of its hollow.
-    let zone = |a: f64, b: f64| poly::rect(x(a).min(x(b)), y0, x(a).max(x(b)), y1);
-    let keeper = zone(far - wall, far - SINK);
-    let near = collars.iter().filter(|c| !poly::intersection(c, &zone(far, far + ROUND)).is_empty());
-    let near = near.fold(Vec::new(), |all, c| poly::union(&all, c));
-    if !near.is_empty() {
-        let sunk = poly::union(&keeper, &poly::offset(&near, -SINK));
-        let reach = poly::intersection(&poly::closed(&sunk, ROUND), &zone(far - wall / 2.0, far + 3.0 * ROUND));
-        let rounds = poly::difference(&reach, &poly::offset(&near, -wall / 4.0));
-        let rounds = rounds.into_iter().filter(|shape| !poly::intersection(&vec![shape.clone()], &keeper).is_empty());
-        add.push(Solid::prism_z(rounds.flatten().collect(), back, top).labeled("keeper rounds"));
-    }
-    add = vec![Solid::difference(Solid::union(add), vec![j.draft((y0, y1)).across(edge)])];
-    // The lead the clip finds its way on by, as far down as the rib's root.
-    let lead = vec![[wall - LEAD - 1.0, floor - 1.0], [wall + 1.0, floor + LEAD + 1.0], [wall + 1.0, floor - 1.0]];
-    let lead = poly::counterclockwise(lead.into_iter().map(|[d, y]| [x(d), y]).collect());
-    cut.push(Solid::prism_z(vec![lead], back - 1.0, root).labeled("joint lead"));
-    // The tongue and its groove stop short of the plate's corners, blind as the slot is at the top.
-    let (ty0, ty1) = (y0 + CORNER + 1.0, y1 - CORNER - 1.0);
-    let at = |z: f64, c: poly::Contour| -> Vec<[f64; 3]> { c.into_iter().map(|[x, y]| [x, y, z]).collect() };
-    // The tongue, in the middle of the plate's thickness, its front chamfered on into the plate, leaning
-    // `Build::overhang`: the plate prints front down, and so the tongue needs no support.
-    let (zb, zf, lean) = (-0.75 * t, -0.25 * t, p.build.lean());
-    let reach = TONGUE.min((zf - zb) / lean);
-    // How far past the joint face, at a height: the groove is the tongue grown by the gap, its chamfer `slope` further
-    // along z.
-    // Past the joint face its chamfer runs on into the plate an eighth of the plate's thickness, or less where it leans
-    // so little that it would come nearer the front than that.
-    let g = if right { 0.0 } else { TONGUE_GAP };
-    let (slope, into) = (g * lean.hypot(1.0), -zf / 2.0 * lean.recip().min(1.0));
-    let mut steps = vec![
-        (zb - g, reach + g),
-        (zf + slope - lean * (reach + g), reach + g),
-        (zf + slope + lean * (into + g), -into - g),
-    ];
-    steps.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
-    let rings = steps
-        .into_iter()
-        .map(|(z, out)| at(z, poly::sided_rect(edge - 4.0, ty0 - g, edge + out, ty1 + g, 0.0, ROUND + g)));
-    if right {
-        add.push(Solid::loft(rings.collect()).labeled("tongue"));
-    } else {
-        cut.push(Solid::loft(rings.collect()).labeled("groove"));
-    }
-    (add, cut)
 }
 
 #[cfg(test)]

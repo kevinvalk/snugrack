@@ -7,6 +7,7 @@
 
   const RACKS: Record<RackWidth['kind'], string> = { inch19: '19″', inch10: '10″', fit: 'Fit', custom: 'Custom' };
 
+  const placed = $derived(new Set(studio.doc?.project.rows.flatMap((row) => row.devices)));
   const issues = (row: number, device: number | null) =>
     (studio.design?.warnings ?? []).filter((w) => w.row === row && w.device === device).map((w) => describe(w.issue));
   const selected = (s: Selection) => {
@@ -127,9 +128,9 @@
       <button class={action} aria-label="Remove {name(select)}" title="Remove (Delete)" onclick={() => studio.remove(select)}><Trash2 size={16} /></button>
     {:else}
       {#if studio.example}
-        <button class={action} aria-label="Open example" title="Open the example rack in place of this one" onclick={() => studio.replace(studio.example)}><BookOpen size={16} /></button>
+        <button class={action} aria-label="Open example" title="Open the example rack in place of this one" onclick={() => studio.open(studio.example)}><BookOpen size={16} /></button>
       {/if}
-      <button class={action} aria-label="New rack" title="Throw this rack away and start an empty one" onclick={() => studio.replace(null)}><FilePlus size={16} /></button>
+      <button class={action} aria-label="New rack" title="Throw this rack away and start an empty one" onclick={() => studio.open(null)}><FilePlus size={16} /></button>
     {/if}
   </div>
 {/snippet}
@@ -167,10 +168,15 @@
   <button class={item} popovertarget={menu}><Plus size={16} /> {label}</button>
   <div id={menu} popover class="mt-1 min-w-56 open:grid [position-area:bottom_span-right]">
     {#each Object.entries(models) as [id, m] (id)}
-      <button class="btn btn-quiet" popovertarget={menu} popovertargetaction="hide" onclick={() => studio.place(id, r)}>
-        {#if m.box}<Box size={16} />{:else}<HardDrive size={16} />{/if}
-        {m.name}
-      </button>
+      <div class="flex">
+        <button class="btn btn-quiet flex-1" popovertarget={menu} popovertargetaction="hide" onclick={() => studio.place(id, r)}>
+          {#if m.box}<Box size={16} />{:else}<HardDrive size={16} />{/if}
+          {m.name}
+        </button>
+        {#if !placed.has(id)}
+          <button class="btn btn-quiet" aria-label={`Forget ${m.name}`} title="Forget this unused model and its settings" onclick={() => studio.forget(id)}><Trash2 size={16} /></button>
+        {/if}
+      </div>
     {/each}
     {#if Object.keys(models).length}<hr class="my-1 border-line" />{/if}
     <label class="btn btn-quiet">

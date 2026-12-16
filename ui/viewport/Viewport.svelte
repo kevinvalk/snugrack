@@ -29,14 +29,13 @@
   // We frame the rack when its parts and devices change in number, not when a setting reshapes them.
   let framed = 0;
 
+  const rows = $derived(studio.design?.rows ?? []);
   const instances = $derived.by(() => {
-    const { design, scenes } = studio;
-    if (!design) return [];
     // Those left out show beside the rack, where they can be set right.
-    return design.rows.flatMap((report, r) =>
+    return rows.flatMap((report, r) =>
       report.devices.flatMap((placed, d) => {
         const id = studio.designed(r, d) ?? '';
-        const [object, matrix] = [scenes[id], placed?.matrix ?? report.aside[d]];
+        const [object, matrix] = [studio.loaded.get(id)?.scene, placed?.matrix ?? report.aside[d]];
         return matrix && object ? [{ model: object, matrix, place: { row: r, device: d } }] : [];
       }),
     );
@@ -45,9 +44,9 @@
   // In the rack frame, from where each device's own frame is. Where they are is the project's as it is, so a hole
   // moved stays put while the next design runs. Across, the core keeps all of one between the rails, so we show it
   // where it's cut, and a drag stops there.
+  const rails = $derived((studio.design?.panel.railOpening ?? Infinity) / 2);
   const holes = $derived.by(() => {
-    const rails = (studio.design?.panel.railOpening ?? Infinity) / 2;
-    return (studio.design?.rows ?? []).flatMap((report, row) =>
+    return rows.flatMap((report, row) =>
       report.devices.flatMap((placed, device) =>
         placed
           ? (studio.doc?.project.holes ?? [])
@@ -98,10 +97,8 @@
       },
     }));
     $effect(() => v.setDevices(instances));
-    $effect(() => {
-      const meshes = studio.design?.meshes;
-      if (meshes) v.setParts(meshes);
-    });
+    const meshes = $derived(studio.design?.meshes ?? []);
+    $effect(() => v.setParts(meshes, rows));
     // Last, so the view takes in both: a device with its own rack ears adds a model and no parts.
     $effect(() => {
       const count = (studio.design?.meshes.length ?? 0) + instances.length;
@@ -110,7 +107,8 @@
         framed = count;
       }
     });
-    $effect(() => v.set({ hidden: new Set(view.hidden), explode: view.explode, tool, holes, section: view.cut ? { axis: view.cut, at: view.at } : null, selected: studio.selection, warned: studio.design?.warnings ?? [] }));
+    const warnings = $derived(studio.design?.warnings ?? []);
+    $effect(() => v.set({ hidden: new Set(view.hidden), explode: view.explode, tool, holes, section: view.cut ? { axis: view.cut, at: view.at } : null, selected: studio.selection, warned: warnings }));
     return () => v.dispose();
   }
 

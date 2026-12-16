@@ -90,6 +90,13 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   const x = Number(await panel.getByLabel('X').inputValue());
   const [from, to] = [{ x: width * 0.25, y: height * 0.53 }, { x: width * 0.25 + 12, y: height * 0.53 }];
   const box = (await view.boundingBox())!;
+  // A canceled drag must not move the hole when the next pointer is released.
+  await page.mouse.move(box.x + from.x, box.y + from.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + to.x, box.y + to.y);
+  await view.dispatchEvent('pointercancel', { pointerId: 1 });
+  await page.mouse.up();
+  assert.equal(Number(await panel.getByLabel('X').inputValue()), x);
   await page.mouse.move(box.x + from.x, box.y + from.y);
   await page.mouse.down();
   await page.mouse.move(box.x + to.x, box.y + to.y, { steps: 4 });
@@ -348,7 +355,18 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
   const page = await open((page) => page.route('**/*.glb', (route) => route.fulfill({ body: standInDevice() })));
   const items = async (page: Page) => (await page.getByRole('navigation').locator('[data-node]').allTextContents()).map(oneLine);
 
+  // A full store must not report a successful save. The edit can be retried without retyping.
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function () {
+      Storage.prototype.setItem = save;
+      throw new DOMException('Full', 'QuotaExceededError');
+    };
+  });
   await page.getByLabel('Rack name').fill('Lab rack');
+  await page.getByText('Not saved in this browser').waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Retry save' }).click();
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('snugrack.doc')!).name), 'Lab rack');
   await importModel(page, 0, { name: 'device.glb', mimeType: 'model/gltf-binary', buffer: standInDevice() });
   await addBox(page, 0);
   await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
@@ -380,14 +398,34 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
   };
   await rackAction(page, 'New rack');
   assert.deepEqual(await items(page), rack);
+  // A file still being read when this rack goes away must never report a failure on the next one.
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = () => new Promise((_, reject) => {
+      File.prototype.arrayBuffer = read;
+      window.addEventListener('late', () => reject(new Error('Read failed')), { once: true });
+    });
+  });
+  await page.getByRole('button', { name: 'Add device' }).first().click();
+  await page.locator('#add-0 input[type=file]').setInputFiles({ name: 'late.glb', mimeType: 'model/gltf-binary', buffer: standInDevice() });
   answer = 'accept';
   await designed(page, () => rackAction(page, 'New rack'));
+  await page.evaluate(() => window.dispatchEvent(new Event('late')));
+  assert.equal(await page.getByText(/Couldn’t read late/).count(), 0);
   assert.deepEqual(await items(page), ['Rack 19″', 'Panel 1 1U']);
   assert.equal(await page.getByLabel('Rack name').inputValue(), 'My rack');
 
   // Opened, it asks too, and is back, and what went wrong before is over: here, a file that isn't a rack.
   await page.getByLabel('Open rack…').setInputFiles({ name: 'notes.snugrack', mimeType: 'application/zip', buffer: Buffer.from('not a rack') });
   await page.locator('[data-designs]').getByText('Couldn’t open notes.snugrack').waitFor({ timeout: 5_000 });
+  // A real archive with an unreadable project must not replace the open rack or its autosave.
+  const broken = JSON.parse(Buffer.from(json).toString());
+  broken.project.rows[0].align = 'sideways';
+  const buffer = Buffer.from(zipSync({ 'rack.json': Buffer.from(JSON.stringify(broken)) }));
+  await page.getByLabel('Open rack…').setInputFiles({ name: 'broken.snugrack', mimeType: 'application/zip', buffer });
+  await page.getByText('Couldn’t open broken.snugrack').waitFor({ timeout: 5_000 });
+  assert.equal(await page.getByLabel('Rack name').inputValue(), 'My rack');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('snugrack.doc')!).name), 'My rack');
   await designed(page, () => page.getByLabel('Open rack…').setInputFiles({ name: 'lab-rack.snugrack', mimeType: 'application/zip', buffer: saved }));
   assert.equal(await page.getByText('Couldn’t open').count(), 0);
   assert.deepEqual(asked, [
@@ -420,6 +458,32 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
       }),
   );
   assert.ok(!stored.includes('stray'), stored.join(', '));
+  // Removed devices stay available to add again until explicitly forgotten. The file then leaves the rack.
+  await page.getByRole('navigation').getByRole('button', { name: 'device', exact: true }).click();
+  await designed(page, () => page.getByRole('button', { name: 'Remove from panel' }).click());
+  await page.getByRole('button', { name: 'Add device' }).first().click();
+  const menu = page.locator('#add-0');
+  await menu.getByRole('button', { name: 'device', exact: true }).waitFor({ timeout: 5000 });
+  await menu.getByRole('button', { name: 'Forget device' }).click();
+  assert.equal(await menu.getByRole('button', { name: 'device', exact: true }).count(), 0);
+  const [trimmed] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save rack' }).click()]);
+  assert.deepEqual(Object.keys(unzipSync(await readFile((await trimmed.path())!))), ['rack.json']);
+  // A damaged autosave survives a failed start. Only an explicit reset replaces it.
+  await page.evaluate(() => localStorage.setItem('snugrack.doc', '{'));
+  await page.reload();
+  await page.getByText('Couldn’t open the saved rack').waitFor({ timeout: 5000 });
+  const reset = page.getByRole('button', { name: 'New rack' });
+  answer = 'dismiss';
+  await Promise.all([page.waitForEvent('dialog', { timeout: 5000 }), reset.click()]);
+  assert.equal(await page.evaluate(() => localStorage.getItem('snugrack.doc')), '{');
+  answer = 'accept';
+  await designed(page, () => reset.click());
+  assert.deepEqual(await items(page), ['Rack 19″', 'Panel 1 1U']);
+  // A failed download mustn't leave Try again tied to the same failed worker.
+  await page.route('**/snugrack_bg-*.wasm', (route) => route.abort(), { times: 1 });
+  await page.reload();
+  await designed(page, () => page.getByRole('button', { name: 'Try again' }).click({ timeout: 5000 }));
+  assert.deepEqual(await items(page), ['Rack 19″', 'Panel 1 1U']);
   await page.close();
 
   // As the example, a first visit opens it: in a browser of its own, which has none of its models but from the file,
@@ -547,12 +611,27 @@ test('finished parts have their edges rounded, or sharp as built', { timeout: 12
   // Rounding takes material off the corners that stand out, and most of what's sharp.
   assert.ok(round.leaks === 0 && sharp.leaks === 0);
   assert.ok(round.grams < sharp.grams, `${round.grams} g rounded, ${sharp.grams} g sharp`);
+  // The two long corners at the ties have room for a small round. Missing them adds 48.8 mm.
+  assert.ok(round.sharp < 340, `${round.sharp} mm sharp`);
   assert.ok(round.sharp < sharp.sharp / 2, `${round.sharp.toFixed(0)} mm sharp rounded, ${sharp.sharp.toFixed(0)} mm without`);
   await page.close();
 });
 
 test('an export is of the rack as it was, finished, whatever changes while it waits', { timeout: 120_000 }, async () => {
-  const page = await open();
+  const page = await open((page) => page.addInitScript(() => {
+    // Hold the finish jobs until the next design is on screen, even on a fast machine.
+    const send = Worker.prototype.postMessage;
+    const held: (() => void)[] = [];
+    Worker.prototype.postMessage = function (message, options?: Transferable[] | StructuredSerializeOptions) {
+      const post = () => send.call(this, message, Array.isArray(options) ? { transfer: options } : options);
+      if (message.round === true) held.push(post);
+      else post();
+    };
+    window.addEventListener('release', () => {
+      Worker.prototype.postMessage = send;
+      held.forEach((send) => send());
+    });
+  }));
   await addBox(page, 0);
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   // Asked for while its parts are being rounded, then rounding off: the design that follows wants none of that work.
@@ -560,8 +639,11 @@ test('an export is of the rack as it was, finished, whatever changes while it wa
   const file = page.waitForEvent('download');
   await page.getByRole('button', { name: /^All parts/ }).click();
   assert.ok(await page.getByText(/Finishing \d/).isVisible(), 'the parts were finished before the rack changed: nothing raced');
+  await page.getByLabel('Rack name').fill('Different rack');
   await designed(page, () => page.getByLabel('Round edges').uncheck());
+  await page.evaluate(() => window.dispatchEvent(new Event('release')));
   const { 'settings.txt': settings, ...files } = unzipSync(await readFile((await (await file).path())!));
+  assert.match(Buffer.from(settings).toString(), /^My rack,/);
   assert.match(Buffer.from(settings).toString(), /"round": true/);
   for (const name of Object.keys(files)) assert.ok(name.replace(/stl$/, 'step') in files, `${name} has no STEP file`);
   assert.equal(await page.getByText(/couldn’t be finished/).count(), 0);
@@ -608,6 +690,11 @@ test('real models', { skip: !process.env.SNUGRACK_MODELS, timeout: 600_000 }, as
     if (panel > 0) await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
     const started = performance.now();
     await importModel(page, panel, path);
+    // A tall model left beside a 1U panel would never exercise the cage or the slicer.
+    if ((await problems(page)).some((p) => p.includes(`Panel ${panel + 1},`) && p.includes('Make the panel taller'))) {
+      await page.getByRole('navigation').getByRole('button', { name: new RegExp(`^Panel ${panel + 1}\\b`) }).click();
+      await designed(page, () => page.getByRole('complementary').getByLabel('Height').fill('2'));
+    }
     console.log(`${path}: designed in ${((performance.now() - started) / 1000).toFixed(1)} s`);
   }
   for (const issue of await problems(page)) console.log(`warning: ${issue.trim()}`);
@@ -857,7 +944,10 @@ test('a panel’s faceplate is as few pieces as fit the printer bed', { timeout:
   // A new rack's empty panel is one plate, wider than the bed, which isn't a problem.
   assert.deepEqual(await problems(page), []);
   await addBox(page, 0);
+  const name = page.getByRole('complementary').getByLabel('Name', { exact: true });
+  await name.fill('A/B');
   await addBox(page, 0);
+  await name.fill('A B');
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   const panel = page.getByRole('complementary', { name: 'Properties' });
   await designed(page, () => panel.getByRole('combobox', { name: /^Width/ }).selectOption({ label: 'Fit the devices' }));

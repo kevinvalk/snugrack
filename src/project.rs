@@ -1,8 +1,6 @@
 //! What the user designs: a rack of rows, each holding devices side by side, or one device with its own rack
 //! ears. Millimeters throughout.
 
-use std::borrow::Cow;
-
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
 
@@ -109,13 +107,6 @@ pub struct Blank {
     pub right: f64,
 }
 
-impl Blank {
-    /// Its room in front, behind, left and right.
-    pub fn room(&self) -> [f64; 4] {
-        [self.front, self.back, self.left, self.right]
-    }
-}
-
 /// A device's own settings, for those that suit one device and not the next: each it has is used
 /// instead of the project's. Those of the panel, which its devices share, it can't have.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Tsify)]
@@ -213,23 +204,30 @@ impl Build {
     }
 }
 
+/// The settings a mount needs. A device's overrides never require copying the rest of the rack.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Settings {
+    pub fit: Fit,
+    pub build: Build,
+    /// A blank plate leaves this much space for cables in front, behind, left and right.
+    pub room: Option<[f64; 4]>,
+}
+
 impl Project {
-    /// The project as the device of model `id` sees it: its own build settings over the project's.
-    pub fn own(&self, id: &str) -> Cow<'_, Project> {
-        match self.overrides.iter().find(|o| o.model == id) {
-            Some(o) => {
-                let b = self.build;
-                let build = Build {
-                    air: o.air.unwrap_or(b.air),
-                    wall: o.wall.unwrap_or(b.wall),
-                    vents: o.vents.unwrap_or(b.vents),
-                    ..b
-                };
-                let fit = Fit { cage: o.cage.unwrap_or(self.fit.cage), ..self.fit };
-                Cow::Owned(Project { build, fit, ..self.clone() })
-            }
-            None => Cow::Borrowed(self),
+    pub fn room(&self, id: &str) -> Option<[f64; 4]> {
+        let b = self.blanks.iter().find(|b| b.model == id)?;
+        Some([b.front, b.back, b.left, b.right])
+    }
+
+    pub fn settings(&self, id: &str) -> Settings {
+        let (mut fit, mut build) = (self.fit, self.build);
+        if let Some(o) = self.overrides.iter().find(|o| o.model == id) {
+            fit.cage = o.cage.unwrap_or(fit.cage);
+            build.air = o.air.unwrap_or(build.air);
+            build.wall = o.wall.unwrap_or(build.wall);
+            build.vents = o.vents.unwrap_or(build.vents);
         }
+        Settings { fit, build, room: self.room(id) }
     }
 }
 

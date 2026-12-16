@@ -25,7 +25,7 @@ export default function feedback(): Plugin {
       });
       // SNUGRACK_FEEDBACK may put the notes outside the repo, which the server doesn't watch by itself.
       server.watcher.add(store.DIR);
-      server.watcher.on('all', (_, path) => path.startsWith(join(store.DIR, '/')) && server.ws.send('feedback:changed', {}));
+      server.watcher.on('all', (_, path) => path.startsWith(join(store.DIR, '/')) && path.endsWith('.json') && server.ws.send('feedback:changed', {}));
 
       server.middlewares.use('/__feedback', async (req, res) => {
         // CORS only hides answers from other sites, their simple POSTs still land: one could write notes the agent

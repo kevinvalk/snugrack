@@ -18,6 +18,8 @@ just its size, and lays out a whole rack of them at once.
    supply goes in as a box too (New power supply): it lies behind a blank faceplate, in a cage with room for its plugs
    and spare cable wherever you give it some: at either end, in front and behind. With room in front it sits that far
    behind the faceplate, against two posts on it. Any device can sit behind a blank faceplate that way.
+   **Add device** keeps each model and its settings for reuse. After removing its last copy, you can forget it there
+   to leave it out of the rack file.
 2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why. Set
    your **Printer bed** under Rack: a part too big for it, even turned or across it, says so too. **Faceplate pieces**
    cuts each panel's faceplate into one piece per device, or as few as fit the bed, neighbors sharing a piece where

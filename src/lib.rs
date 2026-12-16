@@ -20,21 +20,29 @@ use wasm_bindgen::prelude::*;
 
 use mesh::Orientation;
 use mount::{DeviceFit, Profile};
-use project::{Build, Fit, Project};
+use project::{Build, Project, Settings};
 use rack::Assembly;
 
 /// A device model in its own frame (see [`mesh`]), ready to design mounts for.
 pub struct Device {
-    tris: Vec<mesh::Tri>,
     /// Source model to device frame.
     to_device: DAffine3,
     /// The slow part of a fit, which no setting changes, so we do it once.
     profile: Profile,
     /// The last fit, for the settings it was for: most edits, a hole moved or a row reordered, change none of them.
-    fitted: RefCell<Option<Fitted>>,
+    fitted: Last<Settings, Option<Rc<DeviceFit>>>,
 }
 
-type Fitted = ((Fit, Build, Option<[f64; 4]>), Option<Rc<DeviceFit>>);
+/// We keep one result per device, so the cost of editing a rack doesn't grow with its history.
+type Last<K, V> = RefCell<Option<(K, V)>>;
+
+fn cached<K: PartialEq, V: Clone>(last: &Last<K, V>, key: K, make: impl FnOnce() -> V) -> V {
+    let mut last = last.borrow_mut();
+    match &*last {
+        Some((k, v)) if k == &key => v.clone(),
+        _ => last.insert((key, make())).1.clone(),
+    }
+}
 
 impl Device {
     /// `positions`: flat triangle list in meters, glTF's unit.
@@ -44,21 +52,15 @@ impl Device {
     }
 
     /// A plain box, for devices without a 3D model. Its source frame is the device frame.
-    pub fn boxed([w, h, d]: [f64; 3]) -> Self {
-        let face = poly::rounded_rect(-w / 2.0, 0.0, w / 2.0, h, 0.0);
-        Device::from(mesh::loft(&[(0.0, face.clone()), (-d, face)]))
+    pub fn boxed(size: [f64; 3]) -> Self {
+        Device::from(mesh::cuboid(size))
     }
 
-    /// None for a device with nothing to fit, as a model scaled to nothing has. Behind a blank faceplate, with `room`
-    /// for its cables in front, behind, left and right (see [`project::Blank`]).
-    fn fit(&self, p: &Project, room: Option<[f64; 4]>) -> Option<Rc<DeviceFit>> {
-        // Whether edges are rounded, and how plates split for what bed, is nothing to a fit.
-        let settings = (p.fit, Build { round: true, split: true, bed: [0.0; 3], ..p.build }, room);
-        let mut last = self.fitted.borrow_mut();
-        match &*last {
-            Some((made, fit)) if *made == settings => fit.clone(),
-            _ => last.insert((settings, DeviceFit::new(&self.tris, &self.profile, p, room).map(Rc::new))).1.clone(),
-        }
+    /// A model scaled to nothing has no outline to fit.
+    fn fit(&self, mut settings: Settings) -> Option<Rc<DeviceFit>> {
+        // Rounding and the printer bed affect the finished parts alone.
+        settings.build = Build { round: true, split: true, bed: [0.0; 3], ..settings.build };
+        cached(&self.fitted, settings, || DeviceFit::new(&self.profile, &settings).map(Rc::new))
     }
 }
 
@@ -66,7 +68,7 @@ impl Device {
 impl From<Vec<mesh::Tri>> for Device {
     fn from(tris: Vec<mesh::Tri>) -> Self {
         let profile = Profile::new(&tris);
-        Device { tris, to_device: DAffine3::IDENTITY, profile, fitted: RefCell::default() }
+        Device { to_device: DAffine3::IDENTITY, profile, fitted: Last::default() }
     }
 }
 
@@ -94,6 +96,10 @@ impl Models {
         self.0.insert(id, Device::boxed([width, height, depth]));
     }
 
+    pub fn remove(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+
     pub fn generate(&self, project: Ts<Project>) -> Result<Ts<Assembly>, JsError> {
         Ok(Ts::from_rust(&rack::generate(&project.to_rust()?, &self.0))?)
     }
@@ -105,7 +111,9 @@ pub fn latch_test(project: Ts<Project>) -> Result<Ts<Assembly>, JsError> {
     Ok(Ts::from_rust(&rack::latch_test(&project.to_rust()?))?)
 }
 
-#[wasm_bindgen(js_name = defaultProject)]
-pub fn default_project() -> Result<Ts<Project>, JsError> {
-    Ok(Ts::from_rust(&Project::default())?)
+/// Read a saved project through the same schema we design with, before replacing the open rack.
+#[wasm_bindgen(js_name = readProject)]
+pub fn read_project(saved: Option<Ts<Project>>) -> Result<Ts<Project>, JsError> {
+    let project = saved.map(|p| p.to_rust()).transpose()?.unwrap_or_default();
+    Ok(Ts::from_rust(&project)?)
 }

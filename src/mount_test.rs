@@ -17,8 +17,8 @@ pub(crate) fn extruded(outline: Contour) -> Vec<Tri> {
 #[test]
 fn a_device_with_rounded_edges_rests_on_something() {
     let tris = extruded(vec![[-45.0, 0.0], [45.0, 0.0], [50.0, 5.0], [50.0, 20.0], [-50.0, 20.0], [-50.0, 5.0]]);
-    let p = Project::default();
-    let fit = crate::Device::from(tris).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::from(tris).fit(p).unwrap();
     // Just under the underside, past its clearance: somewhere there must be material.
     let below = (-45..=45).map(|x| x as f64).filter(|&x| {
         let probe = poly::rect(x - 0.05, -p.fit.cage - 0.3, x + 0.05, -p.fit.cage - 0.2);
@@ -32,9 +32,9 @@ fn a_device_with_rounded_edges_rests_on_something() {
 #[test]
 fn the_cage_and_collar_are_smooth_round_a_rounded_device() {
     let tris = extruded(poly::rounded_rect(-50.0, 0.0, 50.0, 40.0, 10.0));
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
-    let fit = crate::Device::from(tris).fit(&p, None).unwrap();
+    let fit = crate::Device::from(tris).fit(p).unwrap();
     let collar = poly::offset(&fit.outer, p.fit.collar + p.build.wall);
     for (name, s) in [("cage", &fit.outer), ("collar", &collar)] {
         let ring = &s[0][0];
@@ -60,8 +60,8 @@ fn a_bump_is_round() {
 /// round all along but where it follows their square ends in the slits, and the tab.
 #[test]
 fn the_collar_is_round_inside_and_out() {
-    let p = Project::default();
-    let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap();
     let m = fit.module(60.0);
     assert!(!m.cage.find("latch pad").is_empty());
     let ends: Vec<f64> = full(&fit).at.iter().flatten().map(|&(.., stop)| stop).collect();
@@ -78,7 +78,7 @@ fn the_collar_is_round_inside_and_out() {
 /// they say nothing.
 #[test]
 fn each_part_says_what_made_it() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     (p.fit.cage, p.fit.nest) = (0.25, 0.4);
     let (t, z_collar) = (p.build.plate, -p.build.plate - p.build.collar_depth);
     let layouts = |a: &str, b: &str| {
@@ -90,12 +90,12 @@ fn each_part_says_what_made_it() {
     // power supply's behind a blank faceplate.
     let blank = Some([50.0, 30.0, 0.0, 0.0]);
     for (width, room, said) in [(150.0, None, true), (220.0, None, true), (105.0, None, false), (75.0, blank, false)] {
-        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(&p, room).unwrap();
+        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(Settings { room, ..p }).unwrap();
         let m = fit.module(60.0);
         let floor = poly::bounds(&fit.cavity).unwrap().0[1] + m.shift.y;
         let collar = poly::bounds(&m.outside).unwrap().0[1];
         // What the cage's label stands clear of, across: its floor's ridges, and its bottom tongues, in (z, x).
-        let bounds = |r: &Contour| poly::bounds(&vec![vec![r.clone()]]).unwrap();
+        let bounds = |r: &Contour| poly::bounds(r).unwrap();
         let mut ridges: Vec<(P2, P2)> = m.cage.profiles("floor ridges").iter().map(bounds).collect();
         let below = m.cage.prisms("tongue cut").into_iter().filter(|(_, hi, _)| *hi < m.shift.y);
         ridges.extend(below.flat_map(|(.., c)| c.iter().map(bounds).map(|(lo, hi)| ([lo[1], lo[0]], [hi[1], hi[0]]))));
@@ -149,7 +149,7 @@ fn each_part_says_what_made_it() {
     }
     // A collar no deeper than a label's margins says nothing, and still builds.
     p.build.collar_depth = 2.0;
-    let m = crate::Device::boxed([150.0, 30.0, 100.0]).fit(&p, None).unwrap().module(60.0);
+    let m = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap().module(60.0);
     assert!(m.hollow.prisms("label").is_empty(), "a label in a 2 mm collar");
 }
 
@@ -161,9 +161,9 @@ fn each_part_says_what_made_it() {
 /// opening's top, so the band beside it doesn't hang free as the cage prints.
 #[test]
 fn a_device_behind_a_blank_faceplate() {
-    let (p, room) = (Project::default(), 30.0);
+    let (p, room) = (Settings::default(), 30.0);
     let device = crate::Device::boxed([150.0, 30.0, 100.0]);
-    let fit = device.fit(&p, Some([room, 0.0, 0.0, 0.0])).unwrap();
+    let fit = device.fit(Settings { room: Some([room, 0.0, 0.0, 0.0]), ..p }).unwrap();
     let m = fit.module(60.0);
     let t = p.build.plate;
     assert_eq!(fit.front, Front::Blank);
@@ -188,11 +188,14 @@ fn a_device_behind_a_blank_faceplate() {
     }
     assert_eq!(m.posts, room);
     // A device too small for them has none.
-    let small = crate::Device::boxed([8.0, 30.0, 100.0]).fit(&p, Some([room, 0.0, 0.0, 0.0])).unwrap().module(60.0);
+    let small = crate::Device::boxed([8.0, 30.0, 100.0])
+        .fit(Settings { room: Some([room, 0.0, 0.0, 0.0]), ..p })
+        .unwrap()
+        .module(60.0);
     assert!(small.holds.find("post").is_empty() && small.posts == 0.0);
-    let against = device.fit(&p, Some([0.0; 4])).unwrap();
+    let against = device.fit(Settings { room: Some([0.0; 4]), ..p }).unwrap();
     assert!(against.recess == t && against.module(60.0).holds.find("post").is_empty());
-    assert!(device.fit(&p, None).unwrap().module(60.0).holds.find("post").is_empty());
+    assert!(device.fit(p).unwrap().module(60.0).holds.find("post").is_empty());
     let collar = p.build.z_collar();
     let (slots, open): (Vec<&Contour>, Vec<_>) =
         vents(&m, "side openings").flat_map(|v| v.openings.iter()).partition(|o| along(o)[1] == collar);
@@ -222,9 +225,9 @@ fn a_device_behind_a_blank_faceplate() {
 fn gussets_grow_with_the_air() {
     let device = crate::Device::boxed([150.0, 30.0, 100.0]);
     for air in [1.0, 3.0, 6.0, 9.0] {
-        let mut p = Project::default();
+        let mut p = Settings::default();
         p.build.air = air;
-        let fit = device.fit(&p, None).unwrap();
+        let fit = device.fit(p).unwrap();
         let below: Vec<f64> = fit.gussets.iter().filter(|g| g.2 > 0.0).map(|g| g.3[0].1).collect();
         let n = fit.struts.len();
         let tall = (air + FAIR).min(RAIL);
@@ -236,10 +239,10 @@ fn gussets_grow_with_the_air() {
 #[test]
 fn air_under_the_device_raises_the_cage() {
     let device = crate::Device::boxed([150.0, 30.0, 100.0]);
-    let mut p = Project::default();
-    let (tall, air) = (device.fit(&p, None).unwrap().height(), p.build.air);
+    let mut p = Settings::default();
+    let (tall, air) = (device.fit(p).unwrap().height(), p.build.air);
     p.build.air = 0.0;
-    assert!((tall - device.fit(&p, None).unwrap().height() - air).abs() < 0.05, "{tall}");
+    assert!((tall - device.fit(p).unwrap().height() - air).abs() < 0.05, "{tall}");
 }
 
 /// A flat back has nothing standing out behind it: an even number of struts, none in the middle, as near SPACING
@@ -248,9 +251,9 @@ fn air_under_the_device_raises_the_cage() {
 fn a_flat_back_gets_evenly_spaced_struts_in_fillets() {
     let widths = [(60.0, 2), (110.0, 2), (140.0, 2), (150.0, 4), (215.0, 4), (230.0, 4), (310.0, 6)];
     for ((width, n), air) in widths.into_iter().flat_map(|w| [0.0, 2.0, 3.0].map(|a| (w, a))) {
-        let mut p = Project::default();
+        let mut p = Settings::default();
         p.build.air = air;
-        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(&p, None).unwrap();
+        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(p).unwrap();
         assert_eq!(fit.struts.len(), n, "{width}");
         // Evenly, in the middle of equal shares of the width. On a narrow device a strut's fillets
         // also fill the cavity's corners nearby, so we measure each across a line through it: the
@@ -299,15 +302,15 @@ fn a_flat_back_gets_evenly_spaced_struts_in_fillets() {
 #[test]
 fn the_struts_meet_the_walls_smoothly() {
     for (width, air) in [(212.8, 3.0), (150.0, 2.0), (110.0, 3.0), (230.0, 2.0)] {
-        let mut p = Project::default();
+        let mut p = Settings::default();
         p.build.air = air;
-        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(&p, None).unwrap();
+        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(p).unwrap();
         let (lo, hi) = poly::bounds(&fit.cavity).unwrap();
         let walls = poly::difference(&poly::rect(lo[0] - 10.0, lo[1] - 10.0, hi[0] + 10.0, hi[1] + 10.0), &fit.cavity);
         let solid = poly::union(&walls, &fit.struts);
         let notches = poly::difference(&poly::closed(&solid, 0.9 * FILLET), &solid);
         for strut in &fit.struts {
-            let (a, b) = poly::bounds(&vec![strut.clone()]).unwrap();
+            let (a, b) = poly::bounds(strut).unwrap();
             let mid = (a[0] + b[0]) / 2.0;
             let reach = poly::rect(mid - STRUT / 2.0 - 2.0 * FILLET, lo[1], mid + STRUT / 2.0 + 2.0 * FILLET, hi[1]);
             // Arcs, drawn in straight pieces, leave slivers of a few hundredths.
@@ -327,9 +330,9 @@ fn gussets_run_up_the_walls_where_the_device_leaves_room() {
     let round = |d: f64| 6.0 - (36.0 - (6.0 - d).powi(2)).sqrt();
     let mut rings = vec![(0.0, 75.0, 15.0)];
     rings.extend((0..=12).map(|i| 6.0 - i as f64 / 2.0).map(|e| (e - 60.0, 75.0 - round(e), 15.0 - round(e))));
-    for (tris, top) in [(crate::Device::boxed([150.0, 30.0, 100.0]).tris, false), (lofted(&rings), true)] {
-        let p = Project::default();
-        let fit = crate::Device::from(tris.clone()).fit(&p, None).unwrap();
+    for (tris, top) in [(mesh::cuboid([150.0, 30.0, 100.0]), false), (lofted(&rings), true)] {
+        let p = Settings::default();
+        let fit = crate::Device::from(tris.clone()).fit(p).unwrap();
         let (below, above): (Vec<_>, Vec<_>) = fit.gussets.iter().partition(|g| g.2 > 0.0);
         let n = fit.struts.len();
         assert!(below.len() == n && below.iter().all(|g| g.3[0].1 >= p.build.air - 0.01), "{:?}", fit.gussets);
@@ -341,7 +344,7 @@ fn gussets_run_up_the_walls_where_the_device_leaves_room() {
             for u in (0..=(h / 0.05) as usize).map(|i| i as f64 * 0.05) {
                 let base = face - s * EPS;
                 let k = (h - u + EPS) / (h + EPS);
-                let section = vec![vec![shape.iter().map(|q| [q[0], base + (q[1] - base) * k]).collect()]];
+                let section: Contour = shape.iter().map(|q| [q[0], base + (q[1] - base) * k]).collect();
                 let device = poly::offset(&poly::tidy(Sweep::rear(&tris).to(fit.z_struts + u - rear)), p.fit.cage);
                 let hits = poly::intersection(&section, &device).area();
                 assert!(hits < 1e-3, "{top}: {hits} mm² of a gusset {h} tall in the device {u} mm in");
@@ -368,15 +371,15 @@ pub(crate) fn along(o: &Contour) -> [f64; 2] {
 /// struts.
 #[test]
 fn a_power_supply_has_room_for_its_cables() {
-    let p = Project::default();
+    let p = Settings::default();
     let (c, wall, t) = (p.fit.cage, p.build.wall, p.build.plate);
     let supply = crate::Device::boxed([150.0, 30.0, 60.0]);
-    let fit = supply.fit(&p, Some([0.0, 0.0, 40.0, 80.0])).unwrap();
+    let fit = supply.fit(Settings { room: Some([0.0, 0.0, 40.0, 80.0]), ..p }).unwrap();
     let m = fit.module(43.65);
     assert!(fit.front == Front::Blank && fit.recess == t && fit.shoulders.is_empty());
     assert!(m.nest.find("nest").is_empty() && m.issue.is_none(), "{:?}", m.issue);
     // The device's end, with its clearance, as the cage has it with no room there.
-    let plain = supply.fit(&p, Some([0.0; 4])).unwrap();
+    let plain = supply.fit(Settings { room: Some([0.0; 4]), ..p }).unwrap();
     let ((lo, hi), end) = (fit.bounds(), plain.bounds().1[0]);
     assert!((lo[0] + end + 40.0).abs() < 1e-3 && (hi[0] - end - 80.0).abs() < 1e-3, "{lo:?} {hi:?}");
     let reach = fit.reach();
@@ -391,17 +394,17 @@ fn a_power_supply_has_room_for_its_cables() {
     let straight = |f: &DeviceFit| f.latch_room(wall, 40.0).1[0];
     assert!((straight(&fit) - straight(&plain)).abs() < 0.01, "{} for {}", straight(&fit), straight(&plain));
     // With room in front too, it's off the plate, the rooms beside it as they were.
-    let both = supply.fit(&p, Some([30.0, 0.0, 40.0, 80.0])).unwrap();
+    let both = supply.fit(Settings { room: Some([30.0, 0.0, 40.0, 80.0]), ..p }).unwrap();
     assert!(both.recess == t + 30.0 && both.bounds() == fit.bounds() && both.reach() == fit.reach());
     // With room behind, the struts are that much further back, and where they were, a shoulder at each end of the
     // device's floor and ceiling reaches SHOULDER into it, leaning out to that from behind at 45 degrees, then LAND
     // flat. Each runs from half into the side wall to short of the openings; beside room for cables, where there's no
     // wall, it stands free a rail's half in from the device's end, rounded.
-    let deep = supply.fit(&p, Some([0.0, 20.0, 0.0, 40.0])).unwrap();
+    let deep = supply.fit(Settings { room: Some([0.0, 20.0, 0.0, 40.0]), ..p }).unwrap();
     assert!((fit.z_struts - deep.z_struts - 20.0).abs() < 1e-9 && deep.z_rest == fit.z_struts);
     let rests = |z: f64, h: f64| vec![(z - LAND - h, 0.0), (z - LAND, h), (z, h)];
     for (shape, _, s, tips) in &deep.shoulders {
-        let (a, b) = poly::bounds(&vec![vec![shape.clone()]]).unwrap();
+        let (a, b) = poly::bounds(shape).unwrap();
         let into = if *s > 0.0 { b[1] } else { 30.0 - a[1] };
         let (inner, outer) = if a[0] < 0.0 { (b[0], -a[0]) } else { (-a[0], b[0]) };
         let reach = if a[0] < 0.0 { end + wall / 2.0 } else { end - RAIL / 2.0 + ROUND };
@@ -411,7 +414,8 @@ fn a_power_supply_has_room_for_its_cables() {
     }
     // In shallow room they're no taller than half its depth less LAND, so they start in front of the struts, and
     // lower than half a millimeter there are none.
-    let shallow = |room: f64| supply.fit(&p, Some([0.0, room, 0.0, 0.0])).unwrap().shoulders.clone();
+    let shallow =
+        |room: f64| supply.fit(Settings { room: Some([0.0, room, 0.0, 0.0]), ..p }).unwrap().shoulders.clone();
     assert!(shallow(4.0).iter().all(|(.., tips)| tips[..] == rests(fit.z_struts, 1.0)));
     assert!(shallow(4.0).len() == 4 && shallow(2.9).is_empty());
     // The side walls stay closed round them, as they do behind the device with no room there.
@@ -423,14 +427,16 @@ fn a_power_supply_has_room_for_its_cables() {
     assert!((closed(&deep) - closed(&fit)).abs() < 1e-6 && closed(&deep) > 0.0, "{}", closed(&deep));
     // The shoulders are part of the cage, at each end of its floor and ceiling, on the wall the openings leave there:
     // with air under the device, on its ledges, and without, on its floor.
-    let mut flat = Project::default();
+    let mut flat = Settings::default();
     flat.build.air = 0.0;
-    for (p, fit) in [(&p, &deep), (&flat, &supply.fit(&flat, Some([30.0, 20.0, 40.0, 80.0])).unwrap())] {
+    for (p, fit) in
+        [(&p, &deep), (&flat, &supply.fit(Settings { room: Some([30.0, 20.0, 40.0, 80.0]), ..flat }).unwrap())]
+    {
         let m = fit.module(43.65);
         // In the cage each is its outline and what's cut over its slopes.
         assert!(fit.shoulders.len() == 4 && m.cage.find("device shoulders").len() == 8, "{:?}", fit.shoulders);
         for (shape, _, s, _) in &fit.shoulders {
-            let (a, b) = poly::bounds(&vec![vec![shape.clone()]]).unwrap();
+            let (a, b) = poly::bounds(shape).unwrap();
             let name = if *s > 0.0 { "bottom openings" } else { "top openings" };
             let vents: Vec<_> = vents(&m, name).collect();
             assert!(!vents.is_empty(), "no {name}");
@@ -456,7 +462,7 @@ fn a_power_supply_has_room_for_its_cables() {
         [30.0, 0.0, 40.0, 40.0],
     ];
     for room in rooms {
-        let m = supply.fit(&p, Some(room)).unwrap().module(43.65);
+        let m = supply.fit(Settings { room: Some(room), ..p }).unwrap().module(43.65);
         assert_eq!(vents(&m, "side openings").count(), 2, "with room {room:?}");
     }
 }
@@ -482,9 +488,9 @@ fn round_below(width: f64, height: f64, deep: f64) -> Contour {
 /// it all, so it's braced and has a rib under it.
 #[test]
 fn a_round_underside_gets_a_flat_for_its_tongues() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
-    let fit = crate::Device::from(extruded(round_below(110.0, 34.0, 17.0))).fit(&p, None).unwrap();
+    let fit = crate::Device::from(extruded(round_below(110.0, 34.0, 17.0))).fit(p).unwrap();
     let m = fit.module(60.0);
     assert_eq!((&m.issue, m.latch), (&None, Some(p.build.wall)));
     let ((lo, _), (_, need)) = (fit.bounds(), latch::flats(&p.fit, &p.build));
@@ -499,7 +505,7 @@ fn a_round_underside_gets_a_flat_for_its_tongues() {
     let [(s0, from), (_, to)] = [floor.corners[0], floor.corners[1]];
     let x = |u: f64| from[0] + (u - s0) * (to[0] - from[0]).signum();
     for o in &floor.openings {
-        let (a, b) = poly::bounds(&vec![vec![o.clone()]]).unwrap();
+        let (a, b) = poly::bounds(o).unwrap();
         let (a, b) = span(x(a[0]), x(b[0]));
         assert!(a > RAIL || b < -RAIL, "an opening from {a} to {b} under the device's lowest line");
     }
@@ -507,7 +513,7 @@ fn a_round_underside_gets_a_flat_for_its_tongues() {
     // it outside, as deep as the collar's bottom in front of it, from the back to a collar's clearance short of that,
     // or where a tongue runs over it, as on a taller panel, to where the floor's openings stop.
     let deep = |d: f64| (d, round_below(110.0, 34.0, 17.0));
-    let fit = crate::Device::from(mesh::loft(&[deep(0.0), deep(-200.0)])).fit(&p, None).unwrap();
+    let fit = crate::Device::from(mesh::loft(&[deep(0.0), deep(-200.0)])).fit(p).unwrap();
     let keel = fit.keel.unwrap();
     for (height, clear) in [(43.65, true), (60.0, false)] {
         let m = fit.module(height);
@@ -521,7 +527,7 @@ fn a_round_underside_gets_a_flat_for_its_tongues() {
         assert!(*lo == fit.z_back && (hi - end).abs() < 1e-6, "{height}: from {lo} to {hi}");
         let reach = RIDGE / 2.0 + ROUND;
         let collar = poly::intersection(&m.outside, &poly::rect(keel - reach, -height, keel + reach, height));
-        let ((a, b), (c, _)) = (poly::bounds(&vec![contours.clone()]).unwrap(), poly::bounds(&collar).unwrap());
+        let ((a, b), (c, _)) = (poly::bounds(contours).unwrap(), poly::bounds(&collar).unwrap());
         let face = fit.bounds().0[1] + m.shift.y - p.build.wall;
         let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
         assert!(near(a[0], keel - reach) && near(b[0], keel + reach), "{a:?} {b:?}");
@@ -533,12 +539,12 @@ fn a_round_underside_gets_a_flat_for_its_tongues() {
 /// openings: a device round below that's too narrow for the latch, whose floor stays round.
 #[test]
 fn a_round_floor_has_openings_in_both_sides() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
-    let m = crate::Device::from(extruded(round_below(60.0, 40.0, 20.0))).fit(&p, None).unwrap().module(88.1);
+    let m = crate::Device::from(extruded(round_below(60.0, 40.0, 20.0))).fit(p).unwrap().module(88.1);
     assert!(m.issue.is_some());
     let sides: Vec<&Vent> = vents(&m, "side openings").collect();
-    let across = |v: &Vent| poly::bounds(&vec![v.openings.clone()]).map(|(a, b)| b[0] - a[0]).unwrap();
+    let across = |v: &Vent| poly::bounds(&v.openings).map(|(a, b)| b[0] - a[0]).unwrap();
     let wide: Vec<f64> = sides.into_iter().map(across).collect();
     assert!(wide.len() == 2 && wide.iter().all(|w| *w > 2.0 * RAIL), "{wide:?}");
 }
@@ -547,17 +553,17 @@ fn a_round_floor_has_openings_in_both_sides() {
 /// wall that falls away to one side: they follow it, their feet on it all the way, rather than hang over it.
 #[test]
 fn gussets_follow_a_round_wall() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
     // Too narrow for the latch, so its floor stays round under its struts.
     let outline = round_below(60.0, 40.0, 20.0);
     let back: Contour = outline.iter().map(|[x, y]| [x * 0.8, 20.0 + (y - 20.0) * 0.8]).collect();
     let tris = mesh::loft(&[(0.0, outline.clone()), (-50.0, outline), (-60.0, back)]);
-    let fit = crate::Device::from(tris).fit(&p, None).unwrap();
+    let fit = crate::Device::from(tris).fit(p).unwrap();
     let below: Vec<&Rise> = fit.gussets.iter().filter(|g| g.2 > 0.0).collect();
     assert_eq!(below.len(), 2);
     for (shape, ..) in below {
-        let (a, b) = poly::bounds(&vec![vec![shape.clone()]]).unwrap();
+        let (a, b) = poly::bounds(shape).unwrap();
         let lowest =
             |s: &[Contour], x: f64| poly::crossings(s, 1, x).into_iter().map(|(y, _)| y).fold(f64::MAX, f64::min);
         for x in (1..10).map(|i| a[0] + (b[0] - a[0]) * i as f64 / 10.0) {
@@ -571,9 +577,9 @@ fn gussets_follow_a_round_wall() {
 /// stays round on them; and a top that's flat for as far as short nubs need keeps its corners, and gets those.
 #[test]
 fn a_wall_the_latch_can_do_with_stays_as_it_is() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 3.0;
-    let fit = crate::Device::from(extruded(round_below(86.0, 34.0, 17.0))).fit(&p, None).unwrap();
+    let fit = crate::Device::from(extruded(round_below(86.0, 34.0, 17.0))).fit(p).unwrap();
     let lowest =
         |x: f64| poly::crossings(&fit.cavity.concat(), 1, x).into_iter().map(|(y, _)| y).fold(f64::MAX, f64::min);
     let ledge = LEDGE / 2.0 - 43.0;
@@ -581,7 +587,7 @@ fn a_wall_the_latch_can_do_with_stays_as_it_is() {
 
     p.build.air = 0.0;
     let chamfered = vec![[-50.0, 0.0], [50.0, 0.0], [50.0, 19.0], [39.0, 30.0], [-39.0, 30.0], [-50.0, 19.0]];
-    let fit = crate::Device::from(extruded(chamfered)).fit(&p, None).unwrap();
+    let fit = crate::Device::from(extruded(chamfered)).fit(p).unwrap();
     let (_, hi) = fit.bounds();
     let top = poly::bounds(&poly::intersection(&fit.cavity, &poly::rect(-500.0, hi[1] - 0.01, 500.0, hi[1] + 1.0)));
     let (wide, latch) = (top.map(|(a, b)| b[0] - a[0]).unwrap(), fit.module(88.1).latch.unwrap());
@@ -591,13 +597,13 @@ fn a_wall_the_latch_can_do_with_stays_as_it_is() {
 /// Shoulders behind a device that's round below stay within its cage, whose side walls lean in over them.
 #[test]
 fn shoulders_stay_within_a_round_cage() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
     let device = crate::Device::from(extruded(round_below(110.0, 34.0, 17.0)));
-    let fit = device.fit(&p, Some([0.0, 30.0, 0.0, 0.0])).unwrap();
+    let fit = device.fit(Settings { room: Some([0.0, 30.0, 0.0, 0.0]), ..p }).unwrap();
     assert_eq!(fit.shoulders.len(), 4);
     for (shape, ..) in &fit.shoulders {
-        let outside = poly::difference(&vec![vec![shape.clone()]], &fit.outer).area();
+        let outside = poly::difference(shape, &fit.outer).area();
         assert!(outside < 0.01, "{outside} mm2 of it outside the cage");
     }
 }
@@ -605,12 +611,12 @@ fn shoulders_stay_within_a_round_cage() {
 /// A gusset beside a ledge, where the cage's outside steps up, stays within it.
 #[test]
 fn gussets_stay_within_the_cage_beside_a_ledge() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 6.0;
-    let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(&p, None).unwrap();
+    let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap();
     assert_eq!(fit.gussets.len(), 4);
     for (shape, ..) in &fit.gussets {
-        let outside = poly::difference(&vec![vec![shape.clone()]], &fit.outer).area();
+        let outside = poly::difference(shape, &fit.outer).area();
         assert!(outside < 0.01, "{outside} mm2 of it outside the cage");
     }
 }
@@ -619,10 +625,10 @@ fn gussets_stay_within_the_cage_beside_a_ledge() {
 /// a ledge's chamfer has a plain one, from the chamfer under it: only a device that slopes makes it follow the wall.
 #[test]
 fn a_strut_on_a_ledge_has_no_gusset() {
-    let p = Project::default();
-    let fit = crate::Device::boxed([44.0, 30.0, 100.0]).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::boxed([44.0, 30.0, 100.0]).fit(p).unwrap();
     assert!(fit.gussets.is_empty(), "{:?}", fit.gussets);
-    let fit = crate::Device::boxed([54.0, 30.0, 100.0]).fit(&p, None).unwrap();
+    let fit = crate::Device::boxed([54.0, 30.0, 100.0]).fit(p).unwrap();
     let ((lo, _), faces) = (fit.bounds(), fit.gussets.iter().map(|g| g.1));
     let over: Vec<f64> = faces.map(|face| face - lo[1]).collect();
     assert!(over.len() == 2 && over.iter().all(|d| *d > STRAIGHT), "{over:?}");
@@ -632,21 +638,21 @@ fn a_strut_on_a_ledge_has_no_gusset() {
 /// the high one, and with room beside it too. And none of them is a pinhole, as the roof left beyond the bridge.
 #[test]
 fn a_top_a_hair_off_level_keeps_its_openings() {
-    let mut p = Project::default();
+    let mut p = Settings::default();
     p.build.air = 0.0;
     for (left, right) in [(34.0, 34.0 + STRAIGHT), (34.0 + STRAIGHT, 34.0)] {
         let device = crate::Device::from(extruded(vec![[-55.0, 0.0], [55.0, 0.0], [55.0, right], [-55.0, left]]));
         for room in [None, Some([0.0, 0.0, 20.0, 0.0]), Some([0.0, 0.0, 0.0, 20.0])] {
-            let m = device.fit(&p, room).unwrap().module(88.1);
+            let m = device.fit(Settings { room, ..p }).unwrap().module(88.1);
             let count = |name| vents(&m, name).filter(|v| !v.openings.is_empty()).count();
             let counts = (count("bottom openings"), count("side openings"), count("top openings"));
             assert_eq!(counts, (1, 2, 1), "{left} {right} {room:?}");
         }
     }
     let device = crate::Device::from(extruded(poly::rounded_rect(-50.0, 0.0, 50.0, 30.0, 5.0)));
-    let m = device.fit(&p, Some([0.0, 24.0, 30.0, 0.0])).unwrap().module(88.1);
+    let m = device.fit(Settings { room: Some([0.0, 24.0, 30.0, 0.0]), ..p }).unwrap().module(88.1);
     for o in m.vents.iter().flat_map(|v| &v.openings) {
-        let (a, b) = poly::bounds(&vec![vec![o.clone()]]).unwrap();
+        let (a, b) = poly::bounds(o).unwrap();
         assert!((b[0] - a[0]).min(b[1] - a[1]) >= RAIL, "a pinhole from {a:?} to {b:?}");
     }
 }

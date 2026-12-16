@@ -147,27 +147,32 @@ impl Solid {
     }
 
     /// The same solid `by` further along x.
-    pub fn across(self, by: f64) -> Solid {
-        let all = |solids: Vec<Solid>| solids.into_iter().map(|s| s.across(by)).collect();
+    pub fn across(mut self, by: f64) -> Solid {
+        if by != 0.0 {
+            self.shift(by);
+        }
+        self
+    }
+
+    fn shift(&mut self, by: f64) {
         match self {
-            _ if by == 0.0 => self,
-            Solid::Extrude { axis: Axis::X, contours, lo, hi } => {
-                Solid::Extrude { axis: Axis::X, contours, lo: lo + by, hi: hi + by }
+            Solid::Extrude { axis: Axis::X, lo, hi, .. } => {
+                *lo += by;
+                *hi += by;
             }
             // Along y a profile is (z, x), along z (x, y).
-            Solid::Extrude { axis, mut contours, lo, hi } => {
-                let x = (axis == Axis::Y) as usize;
+            Solid::Extrude { axis, contours, .. } => {
+                let x = (*axis == Axis::Y) as usize;
                 contours.iter_mut().flatten().for_each(|p| p[x] += by);
-                Solid::Extrude { axis, contours, lo, hi }
             }
-            Solid::Loft { mut rings } => {
-                rings.iter_mut().flatten().for_each(|p| p[0] += by);
-                Solid::Loft { rings }
+            Solid::Loft { rings } => rings.iter_mut().flatten().for_each(|p| p[0] += by),
+            Solid::Revolve { at, .. } => at[0] += by,
+            Solid::Union { children } => children.iter_mut().for_each(|s| s.shift(by)),
+            Solid::Difference { base, cut } => {
+                base.shift(by);
+                cut.iter_mut().for_each(|s| s.shift(by));
             }
-            Solid::Revolve { contour, at: [x, y] } => Solid::Revolve { contour, at: [x + by, y] },
-            Solid::Union { children } => Solid::Union { children: all(children) },
-            Solid::Difference { base, cut } => Solid::Difference { base: Box::new(base.across(by)), cut: all(cut) },
-            Solid::Label { name, at, solid } => Solid::Label { name, at, solid: Box::new(solid.across(by)) },
+            Solid::Label { solid, .. } => solid.shift(by),
         }
     }
 

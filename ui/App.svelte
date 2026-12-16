@@ -11,13 +11,16 @@
 
   // Typing into a field shouldn't queue a design per keystroke.
   $effect(() => {
-    if (!$state.snapshot(studio.doc?.project)) return;
-    const t = setTimeout(() => studio.generate(), 200);
+    const { project } = studio;
+    if (!project) return;
+    const t = setTimeout(() => studio.generate(project), document.activeElement?.matches('input[type=number]') ? 200 : 0);
     return () => clearTimeout(t);
   });
 
   const meshes = $derived(studio.design?.meshes ?? []);
 </script>
+
+<svelte:window onbeforeunload={studio.saveError ? (e) => e.preventDefault() : undefined} />
 
 <svelte:head><title>{studio.doc ? `${studio.doc.name} · SnugRack` : 'SnugRack'}</title></svelte:head>
 
@@ -59,7 +62,7 @@
             aria-label="Open rack…"
             onchange={(e) => {
               const file = e.currentTarget.files?.[0];
-              if (file) studio.openFile(file);
+              if (file) studio.open(file);
               e.currentTarget.value = '';
             }}
           />
@@ -68,7 +71,10 @@
     {/if}
 
     <div class="col-start-3 flex min-w-0 items-center justify-end gap-2">
-      {#if studio.doc}
+      {#if studio.saveError}
+        <span class="text-danger" role="alert" title={studio.saveError}>Not saved in this browser</span>
+        <button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>
+      {:else if studio.doc}
         {#key studio.saves}
           <span class="animate-settle whitespace-nowrap text-muted max-lg:hidden" title="Your rack and its models stay in this browser, saved as you go. Nothing is uploaded.">Saved in this browser</span>
         {/key}
@@ -81,12 +87,14 @@
           <button class="btn btn-quiet" aria-label="Dismiss" title="Dismiss" onclick={() => (studio.notice = null)}><X size={16} /></button>
         {/if}
         {#if studio.downloading}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Downloading {studio.downloading === 1 ? 'a model' : `${studio.downloading} models`}…</span>{/if}
+        {#if studio.exporting}<span class="inline-flex items-center gap-1"><LoaderCircle size={14} class="animate-spin" /> Exporting…</span>{/if}
         {#if studio.testing}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Making the latch test…</span>{/if}
         {#if studio.status.busy}
           <LoaderCircle size={14} class="animate-spin" /> Designing…
         {:else if studio.status.error}
           <span class="text-danger">{studio.status.error}</span>
-          <button class="btn btn-quiet" onclick={() => studio.generate()}>Try again</button>
+          <button class="btn btn-quiet" onclick={() => studio.doc ? studio.generate() : studio.start()}>Try again</button>
+          {#if !studio.doc}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
         {:else if studio.status.ms !== undefined}
           {#key studio.designs}<span class="animate-settle max-sm:hidden">Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
           {#if studio.finishing}<span class="flex items-center gap-1.5 max-sm:hidden" title="The parts show as built, and are finished one by one: edges rounded, ready for STEP"><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}
@@ -107,7 +115,7 @@
       <button
         class="btn border-accent bg-accent text-white"
         popovertarget="export"
-        disabled={!meshes.length}
+        disabled={!meshes.length || studio.status.busy || !!studio.status.error || !studio.current || studio.exporting}
         title="Download the parts to print, as STL files. The rack itself saves in this browser as you go."
       >
         <Download size={16} /> Export STLs

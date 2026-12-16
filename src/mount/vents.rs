@@ -193,12 +193,8 @@ pub(super) fn columns(vents: &[Vent]) -> Vec<f64> {
             // The floor is the first stretch round.
             let [(s0, from), (_, to)] = [vent.corners[0], vent.corners[1]];
             let across = move |u: f64| from[0] + (u - s0) * (to[0] - from[0]).signum();
-            let mut spans: Vec<[f64; 2]> = vent
-                .openings
-                .iter()
-                .filter_map(|o| poly::bounds(&vec![vec![o.clone()]]))
-                .map(|(a, b)| [a[0], b[0]])
-                .collect();
+            let mut spans: Vec<[f64; 2]> =
+                vent.openings.iter().filter_map(poly::bounds).map(|(a, b)| [a[0], b[0]]).collect();
             spans.sort_by(|p, q| p[0].total_cmp(&q[0]));
             // A braced column has its openings in rows along the cage, each row across as the others.
             spans.dedup_by(|next, kept| next[0] <= kept[1]);
@@ -400,9 +396,8 @@ fn openings(
     let roof = [[l, top(l)], [b0, top(b0)], [b0, v1 + 1.0], [b1, v1 + 1.0], [b1, top(b1)], [r, top(r)]];
     let roof = [roof.to_vec(), vec![[r, v0 - 1.0], [l, v0 - 1.0]]].concat();
     // What the roof leaves of one beyond the bridge may be a pinhole: none smaller than we'd start.
-    let big =
-        |o: &Contour| poly::bounds(&vec![vec![o.clone()]]).is_some_and(|(a, b)| (b[0] - a[0]).min(b[1] - a[1]) >= RAIL);
-    poly::intersection(&poly::union_polygons(all), &vec![vec![roof]]).into_iter().flatten().filter(big).collect()
+    let big = |o: &Contour| poly::bounds(o).is_some_and(|(a, b)| (b[0] - a[0]).min(b[1] - a[1]) >= RAIL);
+    poly::intersection(&poly::union_polygons(all), &roof).into_iter().flatten().filter(big).collect()
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 // core analyzes, in meters as glTF defines; STL has no unit of its own, and CAD tools write
 // millimeters. Out: printable parts as binary STL. Both ways: racks as files of their own.
 
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zip, zipSync } from 'fflate';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACO_GLTF_CONFIG, DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -18,10 +18,10 @@ const PLASTIC = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.7
 
 const gltf = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath(DRACO_GLTF_CONFIG));
 
-interface LoadedModel {
+export interface LoadedModel {
   scene: THREE.Object3D;
   /** World-space triangles in meters, flat xyz per vertex. */
-  positions: Float32Array;
+  positions?: Float32Array;
 }
 
 export async function loadModel(name: string, data: ArrayBuffer): Promise<LoadedModel> {
@@ -34,21 +34,25 @@ export async function loadModel(name: string, data: ArrayBuffer): Promise<Loaded
     scene = (await gltf.parseAsync(data, '')).scene;
   }
   scene.updateMatrixWorld(true);
-  const out: number[] = [];
-  const v = new THREE.Vector3();
-  scene.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    const pos = mesh.geometry.getAttribute('position');
-    const idx = mesh.geometry.getIndex();
-    const n = idx ? idx.count : pos.count;
-    for (let i = 0; i < n; i++) {
-      v.fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(mesh.matrixWorld);
-      out.push(v.x, v.y, v.z);
-    }
+  const meshes: THREE.Mesh[] = [];
+  let count = 0;
+  scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    meshes.push(object);
+    count += (object.geometry.index ?? object.geometry.attributes.position).count;
   });
-  if (!out.length) throw new Error('This file has no triangles.');
-  return { scene, positions: new Float32Array(out) };
+  if (!count) throw new Error('This file has no triangles.');
+  const positions = new Float32Array(count * 3);
+  const v = new THREE.Vector3();
+  let at = 0;
+  for (const { geometry, matrixWorld } of meshes) {
+    const { index, attributes: { position } } = geometry;
+    for (let i = 0; i < (index ?? position).count; i++) {
+      v.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(matrixWorld).toArray(positions, at);
+      at += 3;
+    }
+  }
+  return { scene, positions };
 }
 
 /** A box device as the viewer shows it, in the device frame: centered, on y = 0, front at z = 0. */
@@ -65,6 +69,21 @@ export function stl({ positions, indices }: PartMesh, said: string): Uint8Array 
   const bytes = new Uint8Array(view.buffer);
   new TextEncoder().encodeInto(said, bytes.subarray(0, 80));
   return bytes;
+}
+
+/** The same basename for both files of a part, unique even where different names make the same slug. */
+export function packParts(parts: { mesh: PartMesh; name: string; header: string }[], settings: string) {
+  const files: Record<string, Uint8Array> = { 'settings.txt': strToU8(settings) };
+  for (const { mesh, name: title, header } of parts) {
+    const base = slug(title);
+    let name = base;
+    for (let n = 2; Object.hasOwn(files, `${name}.stl`); n++) name = `${base}-${n}`;
+    files[`${name}.stl`] = stl(mesh, header);
+    if (mesh.step) files[`${name}.step`] = strToU8(mesh.step);
+  }
+  return new Promise<Uint8Array>((resolve, reject) => {
+    zip(files, (error, bytes) => error ? reject(error) : resolve(bytes));
+  });
 }
 
 export function download(name: string, bytes: Uint8Array) {
@@ -102,7 +121,8 @@ export function packRack({ doc, files }: Rack): Uint8Array {
 }
 
 /** Only what a rack is made of, of a file that may be anyone's: a file of a model the rack hasn't would only take room. */
-export function unpackRack(bytes: Uint8Array): Rack {
+export async function unpackRack(file: Blob): Promise<Rack> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
   const { 'rack.json': json, ...files } = unzipSync(bytes, { filter: ({ name }) => name === 'rack.json' || name.startsWith('models/') });
   if (!json) throw new Error('This isn’t a rack: it has no rack.json.');
   const doc: Doc = JSON.parse(strFromU8(json));

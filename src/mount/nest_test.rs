@@ -3,7 +3,7 @@ use i_overlay::i_shape::float::area::Area;
 use std::f64::consts::TAU;
 
 use super::*;
-use crate::mesh;
+use crate::mesh::{self, Tri};
 use crate::mount::tests::lofted;
 use crate::silhouette::front_silhouettes;
 
@@ -13,10 +13,10 @@ use crate::silhouette::front_silhouettes;
 #[test]
 fn the_opening_at_the_front_is_the_face() {
     let mut tris = lofted(&[(-0.23, 40.0, 10.0), (-0.73, 45.0, 10.0), (-60.0, 45.0, 10.0)]);
-    let led = crate::Device::boxed([2.0, 2.0, 0.23]).tris.into_iter().map(|t| t.map(|p| p + DVec3::Y * 4.0));
+    let led = mesh::cuboid([2.0, 2.0, 0.23]).into_iter().map(|t| t.map(|p| p + DVec3::Y * 4.0));
     tris.extend(led);
-    let p = Project::default();
-    let fit = crate::Device::from(tris).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::from(tris).fit(p).unwrap();
     let (lo, hi) = poly::bounds(&fit.nest[0].1).unwrap();
     let extra = (hi[0] - lo[0] - 80.0) / 2.0 - p.fit.nest;
     assert!((0.0..=FAIR + 10.0 * FLAT + 1e-6).contains(&extra), "{extra} mm wider than the face and its clearance");
@@ -30,8 +30,8 @@ fn the_opening_at_the_front_is_all_of_a_face_a_hair_out_of_flat() {
     let flat = mesh::loft(&[(0.0, face.clone()), (-60.0, face)]);
     let off =
         flat.iter().map(|t| t.map(|q| if q.z == 0.0 && q.x > 0.0 && q.y == 0.0 { q - 3e-4 * DVec3::Z } else { q }));
-    let p = Project::default();
-    let opening = |tris: Vec<Tri>| crate::Device::from(tris).fit(&p, None).unwrap().nest[0].1.area();
+    let p = Settings::default();
+    let opening = |tris: Vec<Tri>| crate::Device::from(tris).fit(p).unwrap().nest[0].1.area();
     let (a, b) = (opening(off.collect()), opening(flat));
     assert!((a - b).abs() < 1e-3, "{a} mm² open at the front, {b} mm² in front of a flat face");
 }
@@ -64,8 +64,8 @@ fn the_nest_runs_straight_along_a_drafted_side() {
     };
     let tris = mesh::loft(&[(0.0, oval(40.0)), (-5.0, oval(54.0)), (-60.0, oval(54.0))]);
     follows(&tris);
-    let p = Project::default();
-    let fit = crate::Device::from(tris.clone()).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::from(tris.clone()).fit(p).unwrap();
     assert!(fit.nest.len() <= samples(p.build.plate, NEST_STEP).len(), "{} looks", fit.nest.len());
     for (z, look) in &fit.nest {
         let even = poly::offset(&front_silhouettes(&tris, &[-z - fit.recess])[0], p.fit.nest + FAIR);
@@ -79,8 +79,8 @@ fn the_nest_runs_straight_along_a_drafted_side() {
 /// All through the plate, the nest clears the device by most of its clearance, and by little
 /// more than that: the device as it is SEAT shallower and deeper, which is how far from home it may sit.
 fn follows(tris: &[Tri]) {
-    let p = Project::default();
-    let fit = crate::Device::from(tris.to_vec()).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::from(tris.to_vec()).fit(p).unwrap();
     let m = fit.module(60.0);
     let depths: Vec<f64> = (0..=(p.build.plate / 0.02).round() as usize).map(|i| i as f64 * 0.02).collect();
     let at = |by: f64| {
@@ -129,7 +129,7 @@ fn the_opening_at_the_front_clears_a_port_at_the_edge_of_the_face() {
         let shell = lofted(&depths.map(|d| (-deep - d, 44.0 + round(d), 9.0 + round(d))));
         tris.extend(shell.into_iter().filter(|t| t.iter().any(|v| v.z != t[0].z)));
 
-        let fit = crate::Device::from(tris).fit(&Project::default(), None).unwrap();
+        let fit = crate::Device::from(tris).fit(Settings::default()).unwrap();
         let plate = poly::difference(&poly::rect(40.0, -2.0, 44.0, 2.0), &fit.nest[0].1).area();
         assert!((plate < 1e-3) == clear, "{deep}: {plate} mm² of plate in front of the port's mouth");
         let (lo, hi) = poly::bounds(&fit.nest[0].1).unwrap();
@@ -151,8 +151,8 @@ fn the_lip_runs_round_a_face_that_is_only_a_rim() {
     };
     let walls = [slab(-50.0, 0.0, 50.0, 1.0), slab(-50.0, 19.0, 50.0, 20.0)];
     let sides = [slab(-50.0, 1.1, -49.0, 18.9), slab(49.0, 1.1, 50.0, 18.9)];
-    let p = Project::default();
-    let fit = crate::Device::from([walls, sides].concat().concat()).fit(&p, None).unwrap();
+    let p = Settings::default();
+    let fit = crate::Device::from([walls, sides].concat().concat()).fit(p).unwrap();
     assert_eq!(fit.front, crate::rack::Front::Lip);
     let grown = p.fit.nest + FAIR - super::super::LIP;
     let (lo, hi) = poly::bounds(&fit.nest[0].1).unwrap();
