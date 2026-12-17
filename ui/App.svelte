@@ -73,7 +73,7 @@
     <div class="col-start-3 flex min-w-0 items-center justify-end gap-2">
       {#if studio.saveError}
         <span class="text-danger" role="alert" title={studio.saveError}>Not saved in this browser</span>
-        <button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>
+        {#if !studio.temporary}<button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>{/if}
       {:else if studio.doc}
         {#key studio.saves}
           <span class="animate-settle whitespace-nowrap text-muted max-lg:hidden" title="Your rack and its models stay in this browser, saved as you go. Nothing is uploaded.">Saved in this browser</span>
@@ -94,7 +94,7 @@
         {:else if studio.status.error}
           <span class="text-danger">{studio.status.error}</span>
           <button class="btn btn-quiet" onclick={() => studio.doc ? studio.generate() : studio.start()}>Try again</button>
-          {#if !studio.doc}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
+          {#if !studio.doc && studio.defaults}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
         {:else if studio.status.ms !== undefined}
           {#key studio.designs}<span class="animate-settle max-sm:hidden">Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
           {#if studio.finishing}<span class="flex items-center gap-1.5 max-sm:hidden" title="The parts show as built, and are finished one by one: edges rounded, ready for STEP"><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}

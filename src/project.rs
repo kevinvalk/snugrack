@@ -177,8 +177,8 @@ pub struct Build {
     pub vents: bool,
     /// Air under the device, for vents in its bottom: it rests on ledges along the cage's sides.
     pub air: f64,
-    /// Maximum lean from vertical in degrees for the cage's openings, tab and tie posts, the latch's catches
-    /// and the faceplate's tongue and groove.
+    /// Maximum lean from vertical in degrees for the cage's openings, tab and tie posts and the latch's catches.
+    /// The faceplate's tongue and groove follow this limit up to 55° to avoid bridging along the seam.
     pub overhang: f64,
     /// Print each device's share of a row as its own piece, clipped to its neighbors; or else as few pieces as fit
     /// the bed. A row with no devices is one plate either way.

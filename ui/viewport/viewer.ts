@@ -247,6 +247,7 @@ export class Viewer {
       const base = new THREE.Matrix4().fromArray(placement);
       const box = part.userData.local.clone().applyMatrix4(base) as THREE.Box3;
       const seams = rows[row].seams;
+      // Tongues cross the seam, so we place pieces by their centers. Each clip stays halfway between its neighbors.
       const x = kind === 'clip' ? mesh.origin[0] : box.getCenter(new THREE.Vector3()).x;
       const spread = seams.filter((s) => x > s).length - seams.length / 2 + (kind === 'clip' ? 0.5 : 0);
       Object.assign(part.userData, { kind, layer: LAYER[kind], row, device, mesh, base, box, spread });
@@ -433,7 +434,7 @@ export class Viewer {
    * under it: lines every 10 mm, heavier every 50, on round numbers. Then a section cuts at its share of the new extent.
    */
   private fitGrid() {
-    // Exploding clears the deepest plate and furthest cage. Only the assembled bounds affect travel.
+    // An empty box runs from +Infinity to -Infinity, so an absent plate or cage never adds to the travel.
     const extent = new THREE.Box3().setFromObject(this.devices);
     const plates = new THREE.Box3(), cages = new THREE.Box3();
     for (const { userData: part } of this.parts.children) (part.layer === 'cage' ? cages : plates).union(part.box);

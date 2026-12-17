@@ -26,6 +26,7 @@ function worker<Req>(start: (isCurrent: () => boolean) => Worker, restore?: (fir
   const stop = (error = new Error('Stopped.')) => {
     active?.terminate();
     active = undefined;
+    // A worker can die with several calls in flight. None of them will ever get a reply.
     for (const reply of pending.values()) reply.reject(error);
     pending.clear();
   };
@@ -81,7 +82,7 @@ const builders = Array.from({ length: Math.min(6, Math.max(2, navigator.hardware
       void kernel.then((module) => {
         if (isCurrent()) worker.postMessage({ module });
       });
-      // Only a fillet can hang. Time each attempt independently.
+      // A large part can take longer than the deadline to finish. We only time individual fillet attempts.
       worker.addEventListener('message', ({ data: { onHang } }: MessageEvent<{ onHang?: Skip | null }>) => {
         const task = builder.task;
         if (onHang === undefined || !task || !isCurrent()) return;

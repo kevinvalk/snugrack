@@ -356,6 +356,30 @@ test('a device from the library', { timeout: 120_000 }, async () => {
   await page.close();
 });
 
+async function saveRack(page: Page, name?: string) {
+  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save rack', exact: true }).click()]);
+  if (name) assert.equal(file.suggestedFilename(), name);
+  return readFile((await file.path())!);
+}
+
+test('a rack keeps unreadable files even when an older model has the same id', { timeout: 120_000 }, async () => {
+  const page = await open();
+  await importModel(page, 0, { name: 'device.glb', mimeType: 'model/gltf-binary', buffer: standInDevice() });
+  const doc = await page.evaluate(() => JSON.parse(localStorage.getItem('snugrack.doc')!));
+  const [id] = doc.project.rows[0].devices;
+  doc.models.other = { ...doc.models[id], name: 'Other' };
+  const files = { [`models/${id}`]: Uint8Array.of(1, 2), 'models/other': Uint8Array.of(3, 4) };
+  const buffer = Buffer.from(zipSync({ 'rack.json': Buffer.from(JSON.stringify(doc)), ...files }));
+  page.on('dialog', (dialog) => dialog.accept());
+  await designed(page, () => page.getByLabel('Open rack…').setInputFiles({ name: 'changed.snugrack', mimeType: 'application/zip', buffer }));
+  assert.match((await problems(page)).join('\n'), /device: .*unreadable/);
+  await page.reload();
+  await designed(page);
+  const { 'rack.json': _, ...saved } = unzipSync(await saveRack(page));
+  assert.deepEqual(saved, files);
+  await page.close();
+});
+
 test('a rack saved as a file opens again, in place of another, and as the example', { timeout: 180_000 }, async () => {
   // We never reach a maker's site: a library model downloads as the stand-in.
   const page = await open((page) => page.route('**/*.glb', (route) => route.fulfill({ body: standInDevice() })));
@@ -385,9 +409,7 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
   assert.deepEqual(await problems(page), []);
 
   // The imported model goes in the file, the library's only by its link.
-  const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save rack' }).click()]);
-  assert.equal(file.suggestedFilename(), 'lab-rack.snugrack');
-  const saved = await readFile((await file.path())!);
+  const saved = await saveRack(page, 'lab-rack.snugrack');
   const { 'rack.json': json, ...files } = unzipSync(saved);
   const { models } = JSON.parse(Buffer.from(json).toString());
   const id = (name: string) => Object.keys(models).find((id) => models[id].name === name);
@@ -472,8 +494,7 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
   await menu.getByRole('button', { name: 'device', exact: true }).waitFor({ timeout: 5000 });
   await menu.getByRole('button', { name: 'Forget device' }).click();
   assert.equal(await menu.getByRole('button', { name: 'device', exact: true }).count(), 0);
-  const [trimmed] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Save rack' }).click()]);
-  assert.deepEqual(Object.keys(unzipSync(await readFile((await trimmed.path())!))), ['rack.json']);
+  assert.deepEqual(Object.keys(unzipSync(await saveRack(page))), ['rack.json']);
   // A damaged autosave survives a failed start. Only an explicit reset replaces it.
   await page.evaluate(() => localStorage.setItem('snugrack.doc', '{'));
   await page.reload();
@@ -488,6 +509,8 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
   // A failed download mustn't leave Try again tied to the same failed worker.
   await page.route('**/snugrack_bg-*.wasm', (route) => route.abort(), { times: 1 });
   await page.reload();
+  await page.getByText('Couldn’t load the design engine').waitFor({ timeout: 5000 });
+  assert.equal(await reset.count(), 0);
   await designed(page, () => page.getByRole('button', { name: 'Try again' }).click({ timeout: 5000 }));
   assert.deepEqual(await items(page), ['Rack 19″', 'Panel 1 1U']);
   await page.close();
@@ -531,6 +554,29 @@ test('a rack saved as a file opens again, in place of another, and as the exampl
   await visit.getByRole('navigation').getByRole('button', { name: /^Rack/ }).hover();
   await visit.screenshot({ path: 'test-results/example.png' });
   await visit.close();
+
+  // A read can fail even when writes work. Opening the example must leave any existing autosave alone.
+  const blocked = await open(async (page) => {
+    await page.route('**/example.snugrack', (route) => route.fulfill({ body: saved }));
+    await page.route('**/*.glb', (route) => route.fulfill({ body: standInDevice() }));
+    await page.addInitScript(() => {
+      localStorage.setItem('snugrack.doc', 'keep me');
+      const read = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key) {
+        if (key !== 'snugrack.doc') return read.call(this, key);
+        Storage.prototype.getItem = read;
+        throw new DOMException('Storage blocked', 'SecurityError');
+      };
+      Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('Storage blocked', 'SecurityError'); } });
+    });
+  });
+  assert.deepEqual(await items(blocked), rack);
+  await blocked.getByText('Not saved in this browser').waitFor({ timeout: 5000 });
+  await blocked.getByLabel('Rack name').fill('Temporary');
+  assert.equal(await blocked.evaluate(() => localStorage.getItem('snugrack.doc')), 'keep me');
+  const { 'rack.json': _, ...kept } = unzipSync(await saveRack(blocked));
+  assert.deepEqual(kept, files);
+  await blocked.close();
 });
 
 test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () => {
@@ -834,22 +880,60 @@ async function designed(page: Page, action?: () => Promise<unknown>) {
   );
 }
 
-/** Slice a part with stock settings on a 250 x 210 bed and sum what it extrudes by feature, in
- * mm of filament: what the slicer had to bridge, print as overhang, or fill in gaps. */
+test('a split 2U faceplate closes its groove without bridging along the seam', { skip: !slicerData, timeout: 120_000 }, async () => {
+  const page = await open();
+  const panel = page.getByRole('complementary');
+  await addBox(page, 0);
+  const width = panel.getByLabel('Width');
+  await width.fill('150');
+  await designed(page, () => width.press('Tab'));
+  await page.getByRole('button', { name: 'Add device' }).click();
+  await designed(page, () => page.locator('#add-0').getByRole('button', { name: 'Box', exact: true }).click());
+  await page.getByRole('navigation').getByRole('button', { name: /^Panel 1/ }).click();
+  await designed(page, () => panel.getByLabel('Height').fill('2'));
+  const stl = join(slicerData!, 'groove.stl');
+  await writeFile(stl, await download(page, /^Panel 1 · Faceplate · Box \(2\)/));
+  await page.close();
+
+  // The groove closes in the first 5 mm, along the left edge. PrusaSlicer also marks the long diagonal
+  // infill across the plate as a bridge, so both ends of a move must lie in the first 3 mm of the piece.
+  let x = 0, y = 0, left = Infinity, longest = 0, type = '';
+  for (const line of toolpaths(stl).split('\n')) {
+    if (line.startsWith(';Z:') && Number(line.slice(3)) > 5) break;
+    if (line.startsWith(';TYPE:')) type = line.slice(6).trim();
+    if (!line.startsWith('G1 ')) continue;
+    const [fromX, fromY] = [x, y];
+    x = Number(/ X([\d.-]+)/.exec(line)?.[1] ?? x);
+    y = Number(/ Y([\d.-]+)/.exec(line)?.[1] ?? y);
+    if (Number(/ E([\d.-]+)/.exec(line)?.[1] ?? 0) <= 0) continue;
+    if (type === 'External perimeter') left = Math.min(left, x);
+    if ((type === 'Bridge infill' || type === 'Overhang perimeter') && Math.max(x, fromX) <= left + 3) {
+      longest = Math.max(longest, Math.abs(y - fromY));
+    }
+  }
+  assert.ok(Number.isFinite(left), 'No external perimeter in the G-code');
+  console.log(`2U groove: longest unsupported move along the seam ${longest.toFixed(2)} mm`);
+  assert.ok(longest < 10, `Longest unsupported move along the seam was ${longest.toFixed(2)} mm`);
+});
+
+function toolpaths(stl: string) {
+  const gcode = join(slicerData!, `${basename(stl)}.gcode`);
+  execFileSync(SLICER, ['--datadir', slicerData!, '--export-gcode', '--bed-shape', '0x0,250x0,250x210,0x210', '--center', '125,105',
+    '--layer-height', '0.2', '--no-support-material', '--use-relative-e-distances', '--output', gcode, stl], { timeout: 60_000, stdio: 'ignore' });
+  // Outside the build volume PrusaSlicer exits successfully without writing G-code.
+  return existsSync(gcode) ? readFileSync(gcode, 'utf8') : '';
+}
+
+/** Filament in mm by feature. Only the seam test requires a particular toolpath. */
 function slice(stl: string): string {
   if (!slicerData) return '';
-  const gcode = join(slicerData, `${basename(stl)}.gcode`);
-  // Slicing reports, it doesn't judge: a slicer that hangs now and then (one open in its own
-  // window can) costs a line, not the run.
+  let text: string;
   try {
-    execFileSync(SLICER, ['--datadir', slicerData, '--export-gcode', '--bed-shape', '0x0,250x0,250x210,0x210', '--center', '125,105',
-      '--layer-height', '0.2', '--use-relative-e-distances', '--output', gcode, stl], { timeout: 60_000, stdio: 'ignore' });
+    text = toolpaths(stl);
   } catch {
     return ' | not sliced: PrusaSlicer failed or timed out';
   }
-  // A part outside the printer's volume makes no G-code, and PrusaSlicer still exits fine.
-  if (!existsSync(gcode)) return ' | not sliced: bigger than a 250 x 210 x 200 mm printer';
-  const text = readFileSync(gcode, 'utf8');
+  if (!text) return ' | not sliced: bigger than a 250 x 210 x 200 mm printer';
   const by: Record<string, number> = {};
   let type = '';
   for (const line of text.split('\n')) {

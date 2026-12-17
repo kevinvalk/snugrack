@@ -228,7 +228,8 @@ fn glyph(c: char) -> &'static [&'static [P2]] {
         '1' => &[&[[0.5, 5.], [2., 6.], [2., 0.]], &[[0.5, 0.], [3.5, 0.]]],
         '2' => &[&[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [0., 0.], [4., 0.]]],
         '3' => &[
-            &[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.], [4., 2.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]],
+            &[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.],
+              [4., 2.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]],
             &[[1.5, 3.], [3., 3.]],
         ],
         '4' => &[&[[3., 0.], [3., 6.], [0., 2.], [4., 2.]]],
@@ -262,7 +263,8 @@ fn glyph(c: char) -> &'static [&'static [P2]] {
     }
 }
 
-/// Outlines for engraving. We measure height on the digits and give unknown characters a space.
+/// Engraving outlines with the last line on the baseline. Height is measured on the digits before we widen
+/// the strokes with round ends. Each glyph takes its own width plus a gap, unknown characters take a space.
 pub fn text(lines: &[String], height: f64, stroke: f64) -> Shapes {
     const GAP: f64 = 2.5;
     const SPACE: f64 = 2.0;

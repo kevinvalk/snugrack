@@ -124,15 +124,17 @@ pub enum Issue {
         height: f64,
         row: f64,
     },
-    /// A mounted device must clear its neighbors and ears. A standalone device only has to clear the rails.
+    /// A mounted device needs room for its collar and joints in what remains of the row. A device on its
+    /// own ears only needs to fit between the rails.
     TooWide {
         width: f64,
         room: f64,
     },
     /// The device has no outline to fit, as a model scaled to nothing hasn't, so it's left out.
     NoOutline,
-    /// Compare the shallowest working latch with the space available. We need flat runs for two tongues
-    /// and the tab, height for the pads and collar, and depth for the tongues ahead of the cage's back.
+    /// Without a latch the cage only slides into its collar. Even the shallowest working nubs need flat runs
+    /// for two tongues each on the top and bottom and a tab on top, height for the pads and collar, and
+    /// depth for the tongues to end before the cage's back.
     Unlatched {
         need: [f64; 3],
         room: [f64; 3],

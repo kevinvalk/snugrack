@@ -1,6 +1,6 @@
 // The project and model descriptions live in localStorage. Imported files are large, so we keep them in IndexedDB.
 
-import { get, set, getMany, setMany } from 'idb-keyval';
+import { get, setMany } from 'idb-keyval';
 import { tick, untrack } from 'svelte';
 import { MediaQuery, SvelteMap } from 'svelte/reactivity';
 import { engine } from './engine/engine.ts';
@@ -50,6 +50,7 @@ class Studio {
   designs = $state(0);
   saves = $state(0);
   saveError = $state<string>();
+  temporary = $state<string>();
   measured = $state.raw<(Place & { mm: number }) | null>(null);
   notice = $state.raw<{ text: string; retry?: () => void } | null>(null);
   downloading = $state(0);
@@ -61,6 +62,8 @@ class Studio {
   exporting = $state(false);
   /** Keep each viewer scene and its triangles together, including while its model is off the rack. */
   loaded = new SvelteMap<string, LoadedModel>();
+  // Save the bytes we opened, even if decoding failed or another tab replaced the file under the same id.
+  files = new Map<string, Uint8Array>();
   private latest = 0;
   private shown = 0;
   finishing = $state(0);
@@ -77,39 +80,51 @@ class Studio {
     this.status = { busy: true };
     const example = fetchFile(EXAMPLE).then(unpackRack).catch(() => null);
     void example.then((rack) => (this.example = rack));
+    let saved: string | null = null;
     try {
-      const saved = localStorage.getItem(KEY);
-      await this.open(saved === null ? example : { doc: JSON.parse(saved), files: {} }, false);
+      saved = localStorage.getItem(KEY);
     } catch (e) {
-      if (!this.doc) this.status = { busy: false, error: `Couldn’t open the saved rack: ${message(e)}` };
+      // We cannot tell whether there is a rack here. Even if writes work, never save the example over it.
+      this.temporary = message(e) || 'Storage unavailable';
+    }
+    try {
+      await this.open(saved ?? example, false);
+    } catch (e) {
+      const action = !this.defaults ? 'load the design engine' : saved === null ? 'open the example' : 'open the saved rack';
+      if (!this.doc) this.status = { busy: false, error: `Couldn’t ${action}: ${message(e)}` };
     }
   }
 
   /** Check a rack before asking to discard our work. Opening another while we wait supersedes this one. */
-  async open(input: File | Rack | null | Promise<Rack | null>, ask = true, selection: Selection = null) {
+  async open(input: File | string | Rack | null | Promise<Rack | null>, ask = true, selection: Selection = null) {
     const token = ++this.opening;
     try {
-      const rack = await (input instanceof File ? unpackRack(input) : input);
+      const source = await (input instanceof File ? unpackRack(input) : input);
       if (token !== this.opening) return;
       const defaults = this.defaults ??= await engine.read();
+      const rack: Rack | null = typeof source === 'string' ? { doc: JSON.parse(source), files: {} } : source;
       const doc = rack ? await this.read(rack.doc, defaults) : { name: 'My rack', project: structuredClone(defaults), models: {} };
       if (token !== this.opening) return;
       if (ask && !confirm(`Throw away this rack and ${rack ? `open “${doc.name}”` : 'start an empty one'}? This can’t be undone.`)) return;
 
       // Decode before publishing. A lost or unreadable model leaves a warning without losing the rest of the rack.
-      const files = rack?.files ?? {};
+      const files = new Map<string, Uint8Array>();
       const loaded = new Map<string, LoadedModel>();
       await Promise.allSettled(Object.entries(doc.models).map(async ([id, model]) => {
         if (model.box) return;
+        const incoming = rack?.files[id];
         const known = this.loaded.get(id);
-        if (!files[id] && known?.positions) return loaded.set(id, known);
-        const bytes = files[id] ?? await get<Uint8Array>(id);
-        if (bytes) loaded.set(id, await loadModel(model.file ?? 'model.glb', bytes.slice().buffer));
+        if (!incoming && model.link && known?.positions) return loaded.set(id, known);
+        const bytes = incoming ?? await get<Uint8Array>(id);
+        if (!bytes) return;
+        if (!model.link) files.set(id, bytes);
+        loaded.set(id, await loadModel(model.file ?? 'model.glb', bytes.slice().buffer));
       }));
       if (token !== this.opening) return;
-      const imported = Object.entries(files).filter(([id]) => loaded.has(id));
-      if (imported.length) await setMany(imported);
+      const error = await this.store(Object.entries(rack?.files ?? {}));
       if (token !== this.opening) return;
+      if (error) this.temporary = error;
+      this.files = files;
       this.downloads.abort();
       this.downloads = new AbortController();
       for (const id of this.loaded.keys()) if (!loaded.has(id)) this.release(id);
@@ -158,6 +173,7 @@ class Studio {
     project.overrides = project.overrides.filter((o) => o.model !== id);
     project.blanks = project.blanks.filter((b) => b.model !== id);
     delete models[id];
+    this.files.delete(id);
     this.release(id);
   }
 
@@ -167,19 +183,25 @@ class Studio {
     engine.remove(id);
   }
 
-  // Library models travel as links. Only the maker can redistribute the files.
-  async saveFile() {
-    const current = this.doc;
-    const doc = $state.snapshot(current!);
-    const ids = Object.keys(doc.models).filter((id) => doc.models[id].file && !doc.models[id].link);
+  // An imported file must be stored before its document. A library download is only a cache for the link.
+  private async store(files: [string, Uint8Array][]) {
+    if (this.temporary || !files.length) return;
     try {
-      const bytes = ids.length ? await getMany<Uint8Array>(ids) : [];
-      const files = Object.fromEntries(ids.flatMap((id, i) => bytes[i] ? [[id, bytes[i]]] : []));
-      const missing = ids.filter((id) => !files[id]).map((id) => doc.models[id].name);
-      if (missing.length && !confirm(`Missing model files for ${missing.join(', ')}. Save this rack without them?`)) return;
-      download(`${slug(doc.name)}.snugrack`, packRack({ doc, files }));
+      await setMany(files);
     } catch (e) {
-      if (current === this.doc) this.notice = { text: `Couldn’t save ${doc.name}: ${message(e)}`, retry: () => this.saveFile() };
+      return message(e) || 'Storage unavailable';
+    }
+  }
+
+  // Library models travel as links. Only the maker can redistribute the files.
+  saveFile() {
+    const doc = this.doc!;
+    const missing = Object.entries(doc.models).flatMap(([id, m]) => m.file && !m.link && !this.files.has(id) ? [m.name] : []);
+    if (missing.length && !confirm(`Missing model files for ${missing.join(', ')}. Save this rack without them?`)) return;
+    try {
+      download(`${slug(doc.name)}.snugrack`, packRack({ doc, files: Object.fromEntries(this.files) }));
+    } catch (e) {
+      this.notice = { text: `Couldn’t save ${doc.name}: ${message(e)}`, retry: () => this.saveFile() };
     }
   }
 
@@ -208,6 +230,10 @@ class Studio {
   /** Reads the whole document, so an effect that calls this re-runs on any change. */
   save() {
     if (!this.doc) return;
+    if (this.temporary) {
+      this.saveError = `Use Save rack to keep your work. ${this.temporary}`;
+      return;
+    }
     try {
       localStorage.setItem(KEY, JSON.stringify(this.doc));
       this.saveError = undefined;
@@ -268,15 +294,19 @@ class Studio {
       if (doc !== this.doc) return;
       const loaded = await loadModel(file.name, bytes.slice().buffer);
       if (doc !== this.doc) return;
-      await set(id, bytes);
+      const error = await this.store([[id, bytes]]);
       if (doc !== this.doc) return;
       await this.register(id, model, loaded);
+      if (doc !== this.doc) return this.release(id);
+      if (!model.link) {
+        this.files.set(id, bytes);
+        if (error) this.temporary = error;
+      }
     } catch (e) {
       this.release(id);
       if (doc === this.doc) this.notice = { text: `Couldn’t read ${file.name}: ${message(e)}` };
       return;
     }
-    if (doc !== this.doc) return this.release(id);
     this.notice = null;
     doc.models[id] = model;
     this.place(id, into);
@@ -560,7 +590,7 @@ class Studio {
         if (!current()) return;
         const loaded = await loadModel(model.file ?? 'model.glb', bytes.slice().buffer);
         if (!current()) return;
-        await set(id, bytes);
+        await this.store([[id, bytes]]);
         if (current()) await this.register(id, model, loaded);
         if (current()) await this.generate();
       } catch (e) {
@@ -621,7 +651,9 @@ const round = (v: number) => Math.round(v * 10) / 10;
 export function describe(issue: Issue): string {
   switch (issue.kind) {
     case 'missingModel':
-      return 'This device’s model is gone. Remove it and import the model again.';
+      return studio.files.has(issue.id)
+        ? 'This device’s model is unreadable. Save rack keeps the original file.'
+        : 'This device’s model is gone. Remove it and import the model again.';
     case 'noOutline':
       return 'Left out: seen from the front it’s too small to fit. Check its scale or size.';
     case 'tooTall':

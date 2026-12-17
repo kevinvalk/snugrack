@@ -40,9 +40,13 @@ just its size, and lays out a whole rack of them at once.
    rim of the faceplate's collar. To take it out again, squeeze the cage's top and bottom just behind the faceplate
    and pull.
 
+Replacing an older faceplate with a flat-backed tongue? The tapered tongue needs a different groove. Reprint both
+sides of each affected seam together. **Max overhang** limits both slopes to your setting or 55°, whichever is lower.
+
 Your rack saves in this browser as you go. **Save rack**, beside its name, keeps it as a file with the models you
 imported; those from the library go as links, and download again from their makers when it opens. **Open rack** opens
 such a file in place of this rack, and **New rack**, on the Rack row of the layout, starts an empty one; both ask first.
+If browser storage is blocked, use **Save rack** before leaving. It keeps imported files even if a model cannot be shown.
 
 ## Development
 

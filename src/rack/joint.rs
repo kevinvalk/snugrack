@@ -34,6 +34,7 @@ pub(super) const DRAFT: f64 = 0.05;
 /// The seam's tongue: how far it reaches past the joint face, and the gap its groove leaves.
 pub(super) const TONGUE: f64 = 1.5;
 pub(super) const TONGUE_GAP: f64 = 0.2;
+const TONGUE_OVERHANG: f64 = 55.0;
 
 /// Room either side of a joint, behind the panel, where a collar may start: its rib, the clip's arm, its slide and half
 /// of the keeper, whose other half reaches on into the collar's wall to be one with it.
@@ -202,14 +203,15 @@ pub(super) fn seam(
     let lead = vec![[wall - LEAD - 1.0, floor - 1.0], [wall + 1.0, floor + LEAD + 1.0], [wall + 1.0, floor - 1.0]];
     let lead = poly::counterclockwise(lead.into_iter().map(|[d, y]| [x(d), y]).collect());
     cut.push(Solid::prism_z(vec![lead], back - 1.0, root).labeled("joint lead"));
-    // Printing front down, we build out the tongue and close the groove a layer at a time. Above 55° we risk
-    // bridging the whole seam lengthwise. The rib behind the plate leaves room for a flat tip even at 55°.
-    let lean = p.build.lean().max(1.0 / 55_f64.to_radians().tan());
+    // We print front down. Both slopes need support layer by layer or the slicer can bridge the entire seam.
+    let lean = p.build.lean().max(1.0 / TONGUE_OVERHANG.to_radians().tan());
+    // Leave a blunt tip and a continuous skin over the groove (0.75 and 0.5 mm on a 3 mm plate).
+    // The groove can run into the rib behind the plate to make room for both.
     let tip = t / 4.0;
+    let skin = t / 6.0;
     let reach = TONGUE.min((t - tip) / (2.0 * lean));
     let half = reach * lean + tip / 2.0;
     let normal = lean.hypot(1.0);
-    let skin = t / 6.0;
     let middle = -skin - TONGUE_GAP * normal - half;
     let gap = if right { 0.0 } else { TONGUE_GAP };
     // Offset each slope square to its face. Run both past the seam, staying inside the front skin.
