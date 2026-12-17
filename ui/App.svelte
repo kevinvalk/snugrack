@@ -18,6 +18,8 @@
   });
 
   const meshes = $derived(studio.design?.meshes ?? []);
+  const missing = $derived(studio.warnings.some(({ issue }) => issue.kind === 'missingModel'));
+  const error = $derived(studio.saveError || studio.notice || (!studio.status.busy && studio.status.error));
 </script>
 
 <svelte:window onbeforeunload={studio.saveError ? (e) => e.preventDefault() : undefined} />
@@ -25,21 +27,22 @@
 <svelte:head><title>{studio.doc ? `${studio.doc.name} · SnugRack` : 'SnugRack'}</title></svelte:head>
 
 <!-- Narrow, the view takes the full width, with the layout and the properties side by side below it. -->
-<div class="grid h-screen grid-cols-2 grid-rows-[3.25rem_minmax(0,1fr)_minmax(0,40%)] xl:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-rows-[3.25rem_minmax(0,1fr)]">
-  <header class="col-span-full grid grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] items-center gap-2 border-b border-line bg-surface px-3">
+<div class="grid h-screen grid-cols-2 grid-rows-[auto_minmax(0,1fr)_minmax(0,40%)] xl:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-rows-[auto_minmax(0,1fr)]">
+  <header class={['col-span-full grid min-h-13 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line bg-surface px-3 py-2',
+    !error && 'xl:grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)]']}>
     <!-- Where there's no room for the name, the mark alone. -->
-    <div class="flex items-center gap-2">
+    <a class="flex items-center gap-2 text-xs text-muted hover:text-ink" href="licenses.txt" target="_blank" title="Version: when this was made. Opens the licenses of what it's built with">
       <picture>
         <source media="(width < 40rem)" srcset="favicon.svg" />
         <img src="logo.svg" alt="SnugRack" class="h-8" />
       </picture>
-      <a class="text-xs text-muted hover:text-ink" href="licenses.txt" target="_blank" title="Version: when this was made. Opens the licenses of what it's built with">{import.meta.env.VERSION}</a>
-    </div>
+      <span class="max-sm:sr-only">{import.meta.env.VERSION}</span>
+    </a>
     <!-- The rack's name is the page's title, centered, and edits in place, as a document's name does in Google Docs
          or Figma: a field that reads as a title, with a pencil that says it edits. Its frame shows on hover and holds
          the focus ring, so the ring goes round the pencil rather than through it. Beside it, the rack as a file. -->
     {#if studio.doc}
-      <div class="flex min-w-0 items-center gap-1">
+      <div class="flex min-w-0 items-center justify-self-center gap-1">
         <label
           class="flex h-8 min-w-0 cursor-text items-center gap-1.5 rounded-lg border border-transparent px-2 text-muted focus-within:border-line focus-within:bg-raised focus-within:text-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent hover:border-line hover:bg-raised hover:text-ink"
           title="Rename this rack"
@@ -70,29 +73,28 @@
       </div>
     {/if}
 
-    <div class="col-start-3 flex min-w-0 items-center justify-end gap-2">
-      {#if studio.saveError}
-        <span class="text-danger" role="alert" title={studio.saveError}>Not saved in this browser</span>
-        {#if !studio.temporary}<button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>{/if}
-      {:else if studio.doc}
-        {#key studio.saves}
-          <span class="animate-settle whitespace-nowrap text-muted max-lg:hidden" title="Your rack and its models stay in this browser, saved as you go. Nothing is uploaded.">Saved in this browser</span>
-        {/key}
-      {/if}
-
-      <span class="inline-flex items-center gap-1.5 whitespace-nowrap text-muted" role="status" data-designs={studio.designs}>
+    <!-- A download error and its retry need a line of their own, as does any status on a narrow screen. -->
+    <div class={['col-start-3 contents items-center justify-end gap-2', !error && 'xl:flex']}>
+      <span class="col-span-full row-start-2 inline-flex flex-wrap items-center justify-center gap-x-1.5 text-muted" role="status" data-designs={studio.designs}>
+        {#if studio.saveError}
+          <span class="text-danger" role="alert" title={studio.saveError}>Not saved in this browser</span>
+          {#if !studio.temporary}<button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>{/if}
+        {:else if studio.doc}
+          {#key studio.saves}
+            <span class="animate-settle max-xl:hidden" title="Your rack and its models stay in this browser, saved as you go. Nothing is uploaded.">Saved in this browser</span>
+          {/key}
+        {/if}
         {#if studio.notice}
-          <span class="text-danger">{studio.notice.text}</span>
+          <span class="wrap-anywhere text-danger">{studio.notice.text}</span>
           {#if studio.notice.retry}<button class="btn btn-quiet" onclick={studio.notice.retry}>Try again</button>{/if}
           <button class="btn btn-quiet" aria-label="Dismiss" title="Dismiss" onclick={() => (studio.notice = null)}><X size={16} /></button>
         {/if}
         {#if studio.downloading}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Downloading {studio.downloading === 1 ? 'a model' : `${studio.downloading} models`}…</span>{/if}
         {#if studio.exporting}<span class="inline-flex items-center gap-1"><LoaderCircle size={14} class="animate-spin" /> Exporting…</span>{/if}
-        {#if studio.testing}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Making the latch test…</span>{/if}
         {#if studio.status.busy}
           <LoaderCircle size={14} class="animate-spin" /> Designing…
         {:else if studio.status.error}
-          <span class="text-danger">{studio.status.error}</span>
+          <span class="wrap-anywhere text-danger">{studio.status.error}</span>
           <button class="btn btn-quiet" onclick={() => studio.doc ? studio.generate() : studio.start()}>Try again</button>
           {#if !studio.doc && studio.defaults}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
         {:else if studio.status.ms !== undefined}
@@ -103,7 +105,7 @@
       </span>
 
       <button
-        class="btn btn-quiet"
+        class="btn btn-quiet col-start-3"
         aria-label={studio.dark ? 'Switch to light mode' : 'Switch to dark mode'}
         title={studio.scheme
           ? `${studio.dark ? 'Switch to light mode' : 'Switch to dark mode'}; Shift-click to follow the system again`
@@ -115,25 +117,15 @@
       <button
         class="btn border-accent bg-accent text-white"
         popovertarget="export"
-        disabled={!meshes.length || studio.status.busy || !!studio.status.error || !studio.current || studio.exporting}
+        disabled={!meshes.length || studio.waiting || studio.status.busy || !!studio.status.error || !studio.current || studio.exporting}
         title="Download the parts to print, as STL files. The rack itself saves in this browser as you go."
       >
-        <Download size={16} /> Export STLs
+        <Download size={16} /> <span class="max-sm:sr-only">Export STLs</span>
       </button>
       <div id="export" popover class="mt-1 min-w-56 open:grid [position-area:bottom_span-left]">
         <button class="btn btn-quiet justify-between" popovertarget="export" popovertargetaction="hide" onclick={() => studio.exportAll()}>
-          <span class="inline-flex items-center gap-1.5"><Download size={16} /> All parts (.zip)</span>
+          <span class="inline-flex items-center gap-1.5"><Download size={16} /> {missing ? 'Available' : 'All'} parts (.zip)</span>
           <span class="text-muted">{studio.grams.toFixed(0)} g</span>
-        </button>
-        <button
-          class="btn btn-quiet"
-          popovertarget="export"
-          popovertargetaction="hide"
-          disabled={studio.testing}
-          onclick={() => studio.exportLatchTest()}
-          title="A faceplate and a cage for the smallest box that latches, made with these settings: a short print to try the latch with before printing the rack"
-        >
-          <Download size={16} /> Latch test (.zip)
         </button>
         <hr class="my-1 border-line" />
         {#each meshes as m (`${m.row} ${m.kind} ${m.device}`)}

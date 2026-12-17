@@ -30,38 +30,6 @@ fn rack_on(rows: &[&[&str]], split: bool, bed: [f64; 3]) -> Assembly {
     generate(&p, &models)
 }
 
-/// The latch's test pieces latch with nubs right through their tongues, are no bigger than that takes, and follow
-/// the settings.
-#[test]
-fn a_latch_test_is_the_smallest_box_that_latches() {
-    let p = Project::default();
-    let a = latch_test(&p);
-    assert!(a.warnings.is_empty(), "{:?}", a.warnings);
-    assert_eq!(a.rows[0].devices[0].as_ref().unwrap().latch, Some(p.build.wall));
-    // Even as narrow as it is, its tab stands a millimeter or more clear of the tongues' cuts.
-    let cage = &a.parts[1].solid;
-    let across = |c: &[poly::Contour]| poly::bounds(c).map(|(lo, hi)| (lo[1], hi[1]));
-    let (lo, hi) = across(&cage.profiles("tab")).expect("a tab");
-    for (_, _, c) in cage.prisms("tongue cut") {
-        let (a, b) = across(c).unwrap();
-        assert!(a >= hi + 1.0 - 1e-6 || b <= lo - 1.0 + 1e-6, "a tongue cut from {a} to {b}");
-    }
-    assert_eq!(a.parts.iter().map(|part| part.kind).collect::<Vec<_>>(), [PartKind::Faceplate, PartKind::Cage]);
-    assert!(!a.parts[0].solid.find("latch nub").is_empty() && !a.parts[1].solid.find("tongue cut").is_empty());
-    let width = a.rows[0].devices[0].as_ref().unwrap().size[0];
-    let narrower = Device::boxed([width - 1.0, 20.0, 200.0]).fit(p.settings("latch test")).unwrap().module(U);
-    let through = narrower.latch.is_some_and(|depth| depth >= p.build.wall);
-    assert!(!through, "{width} mm wide, and a millimeter less latches as well");
-    let mut stiff = p.clone();
-    stiff.fit.strain = 4.0;
-    let stiff = latch_test(&stiff).rows[0].devices[0].as_ref().unwrap().size[0];
-    assert!(stiff < width, "shorter tongues, and the box is {stiff} mm wide against {width}");
-    let mut deep = p.clone();
-    deep.build.wall = 6.0;
-    let a = latch_test(&deep);
-    assert!(a.warnings.is_empty() && a.rows[0].units > 1, "{:?} in {}U", a.warnings, a.rows[0].units);
-}
-
 #[test]
 fn a_proud_led_does_not_close_the_opening() {
     // A box with a tiny LED standing 0.2 mm proud of its face: the face, not the LED, is the front.
@@ -594,8 +562,16 @@ fn a_device_without_room_for_the_latch_is_left_unlatched() {
         assert_eq!(["latch nub", "latch pad", "tongue cut"].map(|n| parts(&a, n)), [0; 3], "{size:?}");
     }
     // Four nubs, each an outline and what's cut over it.
-    for a in [rack(&[&["box"]], true), design([72.0, 30.0, 100.0])] {
+    for a in [rack(&[&["box"]], true), design([72.0, 30.0, 100.0]), design([82.0, 20.0, 30.0])] {
         assert!(a.warnings.is_empty() && parts(&a, "latch nub") == 8, "{:?}", a.warnings);
+        // Even on a narrow device the tab needs a millimeter of wall between it and each tongue cut.
+        let cage = &a.parts.iter().find(|p| p.kind == PartKind::Cage).unwrap().solid;
+        let ([_, left], [_, right]) = poly::bounds(&cage.profiles("tab")).unwrap();
+        let cuts = prisms(cage, "tongue cut");
+        assert_eq!(cuts.len(), 4);
+        for (_, _, _, ([_, lo], [_, hi])) in cuts {
+            assert!(lo >= right + 1.0 - 1e-6 || hi <= left - 1.0 + 1e-6, "a tongue cut from {lo} to {hi}");
+        }
     }
 }
 

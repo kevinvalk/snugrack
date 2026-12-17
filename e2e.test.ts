@@ -43,7 +43,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   const view = page.getByRole('img', { name: '3D view of the rack' });
   const panel = page.getByRole('complementary', { name: 'Properties' });
   // Next to the logo, the version: when the commit it was built from was made.
-  assert.match((await page.locator('header').getByTitle(/^Version/).textContent())!, /^\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
+  assert.match(oneLine(await page.locator('header').getByTitle(/^Version/).textContent()), /^\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
   // The walls, air and cage clearance this test is measured for, whatever the defaults are.
   await designed(page, () => panel.getByLabel(/^Walls/).fill('1.6'));
   await designed(page, () => panel.getByLabel(/^Air under device/).fill('2'));
@@ -380,6 +380,32 @@ test('a rack keeps unreadable files even when an older model has the same id', {
   await page.close();
 });
 
+test('a first visit previews the bundled rack while its models download', { timeout: 120_000 }, async () => {
+  // Only the maker distributes the models. Keep their requests pending so we see the first design.
+  const files = unzipSync(await readFile('target/e2e/dist/example.snugrack'));
+  assert.deepEqual(Object.keys(files), ['rack.json']);
+  const held = Promise.withResolvers<void>();
+  const page = await open(async (page) => {
+    await page.unroute('**/example.snugrack');
+    await page.route('**/*.glb', (route) => held.promise.then(() => route.abort()));
+  });
+  const status = page.locator('[data-designs]');
+  assert.equal(await page.getByLabel('Rack name').inputValue(), JSON.parse(Buffer.from(files['rack.json']).toString()).name);
+  assert.match(await status.innerText(), /Downloading/);
+  assert.deepEqual(await problems(page), []);
+  assert.ok(await page.getByRole('button', { name: 'Export STLs' }).isDisabled());
+
+  held.resolve();
+  await status.getByRole('button', { name: 'Try again' }).waitFor();
+  await status.getByText(/^Downloading/).waitFor({ state: 'hidden' });
+  assert.match((await problems(page)).join('\n'), /couldn’t download/i);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await page.getByRole('button', { name: 'Export STLs' }).click();
+  await page.getByRole('button', { name: /^Available parts/ }).waitFor();
+  await page.close();
+});
+
 test('a rack saved as a file opens again, in place of another, and as the example', { timeout: 180_000 }, async () => {
   // We never reach a maker's site: a library model downloads as the stand-in.
   const page = await open((page) => page.route('**/*.glb', (route) => route.fulfill({ body: standInDevice() })));
@@ -704,17 +730,6 @@ test('an export is of the rack as it was, finished, whatever changes while it wa
   await page.close();
 });
 
-test('the latch’s test pieces print, made as the settings say', { timeout: 120_000 }, async () => {
-  const page = await open();
-  await addBox(page, 0);
-  await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
-  await designed(page, () => page.getByLabel(/^Max overhang/).fill('60'));
-  const files = await exportParts(page, /^Latch test/, /"overhang": 60,/);
-  assert.deepEqual(Object.keys(files).sort(), ['latch-test-cage.step', 'latch-test-cage.stl', 'latch-test-faceplate.step', 'latch-test-faceplate.stl']);
-  await page.getByText('Making the latch test…').waitFor({ state: 'hidden', timeout: 5_000 });
-  await page.close();
-});
-
 test('a device with its own settings', { timeout: 120_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
@@ -795,13 +810,14 @@ async function headers(page: Page, name: string) {
 
 /** Export every part into test-results/parts and check it prints: watertight, little overhang. Each comes as STEP
  * too, for CAD, and says what it was made with, as the file of settings beside them does in full. */
-async function exportParts(page: Page, item = /^All parts/, says = /"cage": [\d.]+/) {
-  const { 'settings.txt': settings, ...files } = unzipSync(await download(page, item));
+async function exportParts(page: Page) {
+  const { 'settings.txt': settings, ...files } = unzipSync(await download(page, /^All parts/));
   // A part the kernel could only close stretched, or couldn't finish, is a bug of ours, whatever the rack.
   assert.deepEqual((await problems(page)).filter((problem) => /stretched|couldn’t be finished/.test(problem)), []);
-  assert.match(Buffer.from(settings).toString(), /made with SnugRack \d{4}\./);
-  assert.match(Buffer.from(settings).toString(), says);
-  const most = Number(/"overhang": ([\d.]+)/.exec(Buffer.from(settings).toString())![1]);
+  const text = Buffer.from(settings).toString();
+  assert.match(text, /made with SnugRack \d{4}\./);
+  assert.match(text, /"cage": [\d.]+/);
+  const most = Number(/"overhang": ([\d.]+)/.exec(text)![1]);
   await mkdir('test-results/parts', { recursive: true });
   for (const [name, bytes] of Object.entries(files)) {
     const stl = Buffer.from(bytes);

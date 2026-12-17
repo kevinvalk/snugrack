@@ -28,10 +28,8 @@ just its size, and lays out a whole rack of them at once.
    Fit after a test print: each part says the SnugRack version and its clearances where it's out of sight once
    together, a cage on its floor and a faceplate on its collar's underside, the zip of all parts lists every
    setting they were made with in `settings.txt`, and each STL says its own in its header. The zip has each part as
-   STEP too, to change it in CAD. To try the latch first, **Latch test** gives a small faceplate and cage made with
-   your settings: tune its tongue bend and preload under Fit, and the overhang its catch prints with under Build,
-   until it clicks in and holds tight, and only lets go when squeezed. A setting that isn't its default has a button
-   beside it that puts it back; **Reset** puts a whole section back.
+   STEP too, to change it in CAD. Tune tongue bend and preload under Fit, and the overhang of the catch under Build.
+   Each changed setting has a button to restore its default. **Reset** restores a whole section.
 4. **Assemble.** First snap the tie at each tongue's tip in a cage: the dab across the slit beyond its free end that
    holds the tongue up as it prints. Lay the panel pieces face down. Fit each tapered tongue into its groove and
    check that the fronts sit flush. Slide a clip over both ribs from the bottom, closed end last, until it clicks
@@ -85,8 +83,9 @@ that made what they point at, and the rack as it was, its device models included
 through an MCP server (`.mcp.json`, which Claude Code asks you to approve once), and opens a note's rack in a
 headless app of its own to see what it changed.
 
-**Example rack.** A first visit opens `public/example.snugrack`, if it's there, and the Rack row offers it: design a
-rack from library devices, Save rack, and put the file there.
+**Example rack.** A first visit opens the UniFi rack in `public/example.snugrack`. Returning visitors keep their
+saved rack and can choose **Open example** on the Rack row. To replace the example, use boxes and library links
+so the file contains no device models.
 
 **Device library.** `public/library.json` lists devices whose makers publish 3D models; see `library/README.md` to
 refresh it.

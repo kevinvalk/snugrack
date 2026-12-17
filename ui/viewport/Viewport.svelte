@@ -25,7 +25,7 @@
   let measured = $state.raw<Measurement>({ picked: 0, mm: null, degrees: null, device: null });
   // Warnings the user has put away, by what they say; one that comes back changed shows again.
   let dismissed = $state.raw<string[]>([]);
-  const warnings = $derived((studio.design?.warnings ?? []).map((w) => ({ ...w, key: JSON.stringify(w) })).filter((w) => !dismissed.includes(w.key)));
+  const warnings = $derived(studio.warnings.map((w) => ({ ...w, key: JSON.stringify(w) })).filter((w) => !dismissed.includes(w.key)));
   // We frame the rack when its parts and devices change in number, not when a setting reshapes them.
   let framed = 0;
 
@@ -107,8 +107,7 @@
         framed = count;
       }
     });
-    const warnings = $derived(studio.design?.warnings ?? []);
-    $effect(() => v.set({ hidden: new Set(view.hidden), explode: view.explode, tool, holes, section: view.cut ? { axis: view.cut, at: view.at } : null, selected: studio.selection, warned: warnings }));
+    $effect(() => v.set({ hidden: new Set(view.hidden), explode: view.explode, tool, holes, section: view.cut ? { axis: view.cut, at: view.at } : null, selected: studio.selection, warned: studio.warnings }));
     return () => v.dispose();
   }
 

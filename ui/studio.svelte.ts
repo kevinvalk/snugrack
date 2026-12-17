@@ -2,7 +2,7 @@
 
 import { get, setMany } from 'idb-keyval';
 import { tick, untrack } from 'svelte';
-import { MediaQuery, SvelteMap } from 'svelte/reactivity';
+import { MediaQuery, SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { engine } from './engine/engine.ts';
 import type { Design, Issue, PartMesh } from './engine/engine.ts';
 import { boxScene, download, fetchFile, loadModel, packParts, packRack, slug, stl, unpackRack, type LoadedModel, type Rack } from './files.ts';
@@ -53,12 +53,12 @@ class Studio {
   temporary = $state<string>();
   measured = $state.raw<(Place & { mm: number }) | null>(null);
   notice = $state.raw<{ text: string; retry?: () => void } | null>(null);
-  downloading = $state(0);
+  private pending = new SvelteSet<string>();
+  downloading = $derived(this.pending.size);
   example = $state.raw<Rack | null>(null);
   private opening = 0;
   /** The open rack's downloads: aborted when another opens, so none of theirs ends up on it. */
   private downloads = new AbortController();
-  testing = $state(false);
   exporting = $state(false);
   /** Keep each viewer scene and its triangles together, including while its model is off the rack. */
   loaded = new SvelteMap<string, LoadedModel>();
@@ -74,6 +74,9 @@ class Studio {
   made = $state.raw<Project | null>(null);
   /** One snapshot per project edit, shared by every design of it, including a retry or a model turned. */
   project = $derived($state.snapshot(this.doc?.project));
+  // The preview can change width as models arrive. A spare off the rack doesn't hold up printing.
+  waiting = $derived(this.project?.rows.some((row) => row.devices.some((id) => this.pending.has(id))));
+  warnings = $derived((this.design?.warnings ?? []).filter(({ issue }) => issue.kind !== 'missingModel' || !this.pending.has(issue.id)));
 
   /** A first visit opens the example, if there is one. Later visits restore the browser’s saved rack. */
   async start() {
@@ -126,6 +129,7 @@ class Studio {
       if (error) this.temporary = error;
       this.files = files;
       this.downloads.abort();
+      this.pending.clear();
       this.downloads = new AbortController();
       for (const id of this.loaded.keys()) if (!loaded.has(id)) this.release(id);
       for (const [id, model] of Object.entries(doc.models)) void this.register(id, model, loaded.get(id)).catch(() => {});
@@ -516,29 +520,15 @@ class Studio {
     this.exporting = true;
     try {
       const fine = this.unfinished(await engine.finished(meshes, made.build.round));
-      download(`${slug(name)}.zip`, await zipped(name, fine, names, made, settings));
+      const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n\n`
+        + 'Print each part as it lies in its file, without supports.\n\n'
+        + `Its settings, in millimeters and degrees:\n${settings}\n`;
+      const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(made, mesh) }));
+      download(`${slug(name)}.zip`, await packParts(parts, readme));
     } catch (e) {
       this.notice = { text: `Couldn’t export ${name}: ${message(e)}` };
     } finally {
       this.exporting = false;
-    }
-  }
-
-  // The filename distinguishes test prints made with different latch settings.
-  async exportLatchTest() {
-    // The rack's settings, none of its devices' own.
-    const made = { ...this.project!, overrides: [] };
-    const { fit, build } = made;
-    this.testing = true;
-    try {
-      const meshes = this.unfinished(await engine.latchTest(made));
-      const name = `Latch test, overhang ${build.overhang}°, tongue bend ${fit.strain}%, preload ${fit.preload} mm`;
-      const settings = JSON.stringify({ fit, build }, null, 2);
-      download(`${slug(name)}.zip`, await zipped(name, meshes, meshes.map((m) => `latch-test-${m.kind}`), made, settings));
-    } catch (e) {
-      this.notice = { text: `Couldn’t make the latch test: ${message(e)}` };
-    } finally {
-      this.testing = false;
     }
   }
 
@@ -582,9 +572,9 @@ class Studio {
     this.notice = null;
     const { signal } = this.downloads;
     Object.entries(this.doc!.models).forEach(async ([id, model]) => {
-      if (!model.link?.startsWith('https://') || this.loaded.has(id)) return;
+      if (!model.link?.startsWith('https://') || this.loaded.has(id) || this.pending.has(id)) return;
       const current = () => !signal.aborted && this.doc?.models[id] === model;
-      this.downloading++;
+      this.pending.add(id);
       try {
         const bytes = new Uint8Array(await (await fetchFile(model.link, undefined, signal)).arrayBuffer());
         if (!current()) return;
@@ -596,7 +586,7 @@ class Studio {
       } catch (e) {
         if (current()) this.notice = { text: `Couldn’t download ${model.name}: ${message(e)}`, retry: () => this.fetchLinks() };
       } finally {
-        this.downloading--;
+        if (!signal.aborted) this.pending.delete(id);
       }
     });
   }
@@ -631,12 +621,6 @@ export const rowNumber = (row: number) => studio.doc!.project.rows.slice(0, row 
 
 const fileName = (m: PartMesh) => `${slug(partName(m))}.stl`;
 
-// Include the settings so the next print can be tuned against this one.
-function zipped(name: string, meshes: PartMesh[], names: string[], made: Project, settings: string) {
-  const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n\nPrint each part as it lies in its file, without supports.\n\nIts settings, in millimeters and degrees:\n${settings}\n`;
-  return packParts(meshes.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(made, mesh) })), readme);
-}
-
 // The STL header has 80 bytes for the most important settings.
 function madeWith({ fit, build, overrides, rows }: Project, m: PartMesh): string {
   const own = m.device === null ? undefined : overrides.find((o) => o.model === rows[m.row]?.devices[m.device!]);
@@ -651,9 +635,9 @@ const round = (v: number) => Math.round(v * 10) / 10;
 export function describe(issue: Issue): string {
   switch (issue.kind) {
     case 'missingModel':
-      return studio.files.has(issue.id)
-        ? 'This device’s model is unreadable. Save rack keeps the original file.'
-        : 'This device’s model is gone. Remove it and import the model again.';
+      if (studio.files.has(issue.id)) return 'This device’s model is unreadable. Save rack keeps the original file.';
+      if (studio.doc?.models[issue.id]?.link?.startsWith('https://')) return 'Couldn’t download the model. Try again or reopen the rack.';
+      return 'This device’s model is gone. Remove it and import the model again.';
     case 'noOutline':
       return 'Left out: seen from the front it’s too small to fit. Check its scale or size.';
     case 'tooTall':

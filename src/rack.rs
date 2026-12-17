@@ -203,36 +203,6 @@ fn inset(side: Side, wall: f64) -> f64 {
     }
 }
 
-/// The smallest 20 mm tall box that latches saves printing a rack to try the settings.
-pub fn latch_test(p: &Project) -> Assembly {
-    let one = Row { left: Side::Plain, right: Side::Plain, devices: vec!["latch test".into()], ..Row::default() };
-    let mut p = Project {
-        rack: RackWidth::Fit,
-        rows: vec![one],
-        fit: p.fit,
-        build: Build { split: false, ..p.build },
-        ..Project::default()
-    };
-    let settings = p.settings("latch test");
-    // Grow by whole millimeters or rack units until the nubs reach right through the tongues.
-    let mut size = [40.0, 20.0, 30.0];
-    loop {
-        let device = Device::boxed(size);
-        let height = p.rows[0].units as f64 * U - PANEL_GAP;
-        let (need, room) = device.fit(settings).map_or(([0.0; 3], [0.0; 3]), |f| f.latch_room(p.build.wall, height));
-        let [across, up, deep] = [0, 1, 2].map(|i| (need[i] - room[i]).max(0.0).ceil());
-        if [across, up, deep] == [0.0; 3] {
-            let mut a = generate(&p, &HashMap::from([("latch test".to_string(), device)]));
-            a.parts.retain(|part| matches!(part.kind, PartKind::Faceplate | PartKind::Cage));
-            return a;
-        }
-        (size[0], size[2]) = (size[0] + across, size[2] + deep);
-        if up > 0.0 {
-            p.rows[0].units += 1;
-        }
-    }
-}
-
 /// Between two collars we always leave room for a joint, so moving a seam moves no device.
 fn margins(row: &Row, k: usize, n: usize, joint: f64) -> (f64, f64) {
     let room = |side, end| match (side, end) {

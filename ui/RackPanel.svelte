@@ -9,7 +9,7 @@
 
   const placed = $derived(new Set(studio.doc?.project.rows.flatMap((row) => row.devices)));
   const issues = (row: number, device: number | null) =>
-    (studio.design?.warnings ?? []).filter((w) => w.row === row && w.device === device).map((w) => describe(w.issue));
+    studio.warnings.filter((w) => w.row === row && w.device === device).map((w) => describe(w.issue));
   const selected = (s: Selection) => {
     const now = studio.selection;
     return now?.row === s?.row && now?.device === s?.device && now?.hole === s?.hole;

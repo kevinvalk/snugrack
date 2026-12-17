@@ -108,16 +108,6 @@ let design = new Set<string>();
 const held = new Set<Set<string>>();
 const wanted = (id: string) => design.has(id) || [...held].some((h) => h.has(id));
 
-async function holding<T>(ids: string[], work: () => Promise<T>): Promise<T> {
-  const hold = new Set(ids);
-  held.add(hold);
-  try {
-    return await work();
-  } finally {
-    held.delete(hold);
-  }
-}
-
 // Start large jobs first within each priority. The tree or saved solid size estimates the cost.
 // Keep one builder free for the next design while finishing parts.
 function run<T = Built>(job: Job, id: string, slow = false): Promise<T> {
@@ -170,19 +160,15 @@ function part(key: string, bed: Part['bed'], tree: string, holes: string | null)
 
 const key = (p: Part) => p.bed + p.solid + (p.holes ?? '');
 
-/** What building parts takes: each as built without its holes, with them, and finished, round or not. */
-const ids = (designed: Part[], round: boolean) => designed.flatMap((p) => [p.bed + p.solid, key(p), `${round} ${key(p)}`]);
-
-const build = (designed: Part[], round: boolean): Promise<PartMesh>[] =>
-  designed.map(async (d) => {
-    const { solid: _, holes: __, ...p } = d;
-    const id = key(d);
-    const made = part(id, d.bed, d.solid, d.holes);
-    const { source: ___, placement, ...mesh } = await made.sharp;
-    const fine = made.fine.get(round);
-    const placed = placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]);
-    return { ...p, ...mesh, ...(fine instanceof Promise ? undefined : fine), placement: placed, key: id };
-  });
+async function build(d: Part, round: boolean): Promise<PartMesh> {
+  const { solid, holes, ...p } = d;
+  const id = key(d);
+  const made = part(id, p.bed, solid, holes);
+  const { source: _, placement, ...mesh } = await made.sharp;
+  const fine = made.fine.get(round);
+  const placed = placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]);
+  return { ...p, ...mesh, ...(fine instanceof Promise ? undefined : fine), placement: placed, key: id };
+}
 
 export const engine = {
   read: (project?: Project) => core<Project>({ type: 'read', project }),
@@ -201,25 +187,27 @@ export const engine = {
     const { parts: designed, ...rest } = await core<Assembly>({ type: 'generate', project });
     // Work for what neither this design nor an export wants ends here: still waiting, it's dropped; under way, its
     // builder starts afresh. So a design is never behind the ones typed on the way to it.
-    design = new Set(ids(designed, project.build.round));
+    const { round } = project.build;
+    design = new Set(designed.flatMap((p) => [p.bed + p.solid, key(p), `${round} ${key(p)}`]));
     for (let i = queue.length; i--; ) if (!wanted(queue[i].id)) queue.splice(i, 1)[0].reject(new Error('Stopped.'));
     for (const builder of builders) if (builder.task && !wanted(builder.task.id)) builder.call.stop();
     const unwanted = [...parts.keys()].filter((id) => !wanted(id));
     for (const id of unwanted.slice(0, Math.max(0, unwanted.length - SPARE))) parts.delete(id);
-    const meshes = build(designed, project.build.round);
-    // A part a newer design stopped is no failure, and its caller may have stopped waiting for it.
-    meshes.forEach((mesh) => mesh.catch(() => {}));
-    return { ...rest, parts: designed.map(({ row, kind, device }, i) => ({ row, kind, device, mesh: meshes[i] })) };
-  },
-  async latchTest(project: Project): Promise<PartMesh[]> {
-    const { parts: designed } = await core<Assembly>({ type: 'latchTest', project });
-    const { round } = project.build;
-    return holding(ids(designed, round), async () => engine.finished(await Promise.all(build(designed, round)), round));
+    const requested = designed.map((part) => {
+      const { row, kind, device } = part;
+      const mesh = build(part, round);
+      // A newer design may cancel this part after its caller stopped waiting.
+      mesh.catch(() => {});
+      return { row, kind, device, mesh };
+    });
+    return { ...rest, parts: requested };
   },
   // Keep every requested part until export finishes. A failed finish still leaves the sharp mesh.
   finished(meshes: PartMesh[], round: boolean): Promise<PartMesh[]> {
     const finished = (m: PartMesh) => engine.finish(m, round).then((fine) => fine ?? m, () => m);
-    return holding(meshes.flatMap((m) => [m.key, `${round} ${m.key}`]), () => Promise.all(meshes.map(finished)));
+    const hold = new Set(meshes.flatMap((m) => [m.key, `${round} ${m.key}`]));
+    held.add(hold);
+    return Promise.all(meshes.map(finished)).finally(() => held.delete(hold));
   },
   // A failed attempt can be retried. A part evicted from the cache returns null.
   async finish(mesh: PartMesh, round: boolean): Promise<PartMesh | null> {

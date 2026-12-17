@@ -91,7 +91,7 @@ impl DeviceFit {
     /// What the latch needs across, up and deep, with nubs `depth` into its tongues, and the room a panel `height`
     /// tall leaves it: a flat stretch for the tongues, the panel for the cage with its pads and collar, and what's
     /// behind the panel.
-    pub(crate) fn latch_room(&self, depth: f64, height: f64) -> ([f64; 3], [f64; 3]) {
+    pub(super) fn latch_room(&self, depth: f64, height: f64) -> ([f64; 3], [f64; 3]) {
         let (wall, g) = (self.build.wall, self.fit.collar);
         let t = self.latch.tongues(depth, &self.fit, &self.build);
         // The tab stands between the top's tongues only: the bottom has that much more room for its own.

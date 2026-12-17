@@ -105,12 +105,6 @@ impl Models {
     }
 }
 
-/// A faceplate and a cage to try the latch with, made with the project's settings (see [`rack::latch_test`]).
-#[wasm_bindgen(js_name = latchTest)]
-pub fn latch_test(project: Ts<Project>) -> Result<Ts<Assembly>, JsError> {
-    Ok(Ts::from_rust(&rack::latch_test(&project.to_rust()?))?)
-}
-
 /// Read a saved project through the same schema we design with, before replacing the open rack.
 #[wasm_bindgen(js_name = readProject)]
 pub fn read_project(saved: Option<Ts<Project>>) -> Result<Ts<Project>, JsError> {
