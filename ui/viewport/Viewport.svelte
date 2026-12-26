@@ -8,10 +8,11 @@
 <script lang="ts">
   import { Circle, LoaderCircle, LocateFixed, Ruler, SquareMousePointer, TriangleAlert, X } from '@lucide/svelte';
   import type { Measurement } from './measure.ts';
+  import { isBracket } from '../engine/engine.ts';
   import { describe, rowNumber, studio } from '../studio.svelte.ts';
 
   const VIEWS: Record<ViewName, string> = { iso: 'Iso', front: 'Front', top: 'Top', side: 'Side', back: 'Back' };
-  const LAYERS: Record<Layer, string> = { device: 'Devices', faceplate: 'Faceplates', cage: 'Cages' };
+  const LAYERS: Record<Layer, string> = { device: 'Devices', faceplate: 'Faceplates', cage: 'Cages', ears: 'Rack ears', rails: 'Rails' };
   const CUTS: Record<Section['axis'], string> = { x: 'Side cut', y: 'Plan cut', z: 'Depth cut' };
   const TOOLS = [
     { tool: 'measure', Icon: Ruler, label: 'Measure', hint: 'Measure between points, edges and faces' },
@@ -48,7 +49,7 @@
   const holes = $derived.by(() => {
     return rows.flatMap((report, row) =>
       report.devices.flatMap((placed, device) =>
-        placed
+        placed && !studio.made?.rows[row]?.racked
           ? (studio.doc?.project.holes ?? [])
               .filter((h) => h.model === studio.designed(row, device))
               .map((h, hole) => {
@@ -97,9 +98,10 @@
       },
     }));
     $effect(() => v.setDevices(instances));
+    $effect(() => v.setRails(studio.design?.panel, studio.units, studio.made?.build.plate ?? 0, studio.doc?.railHoles === 'round'));
     const meshes = $derived(studio.design?.meshes ?? []);
     $effect(() => v.setParts(meshes, rows));
-    // Last, so the view takes in both: a device with its own rack ears adds a model and no parts.
+    // Last, so the view takes in both the devices and their parts.
     $effect(() => {
       const count = (studio.design?.meshes.length ?? 0) + instances.length;
       if (count !== framed) {
@@ -147,7 +149,9 @@
     <div class="flex flex-col items-end gap-2">
       <div class={overlay}>
         {#each Object.entries(LAYERS) as [layer, label] (layer)}
-          <button class="btn btn-quiet" aria-pressed={!view.hidden.includes(layer as Layer)} onclick={() => toggle(layer as Layer)}>{label}</button>
+          {#if layer !== 'ears' || studio.design?.meshes.some(isBracket)}
+            <button class="btn btn-quiet" aria-pressed={!view.hidden.includes(layer as Layer)} onclick={() => toggle(layer as Layer)}>{label}</button>
+          {/if}
         {/each}
         <span class="mx-1 h-5 w-px bg-line"></span>
         {#each TOOLS as { tool: t, Icon, label, hint } (t)}
@@ -182,14 +186,17 @@
     {#if warnings.length}
       <ul class={[overlay, 'max-w-2xl flex-col items-stretch self-start']} aria-label="Problems">
         {#each warnings as w (w.key)}
+          {@const at = w.row === null ? null : { row: w.row, device: w.device }}
+          {@const panel = at && !studio.doc?.project.rows[at.row]?.racked && `Panel ${rowNumber(at.row)}`}
+          {@const name = at && at.device !== null && (studio.doc?.models[studio.designed(at.row, at.device) ?? '']?.name ?? 'device')}
           <!-- Text to read and copy; selecting what it's about is a button of its own. -->
           <li class="flex items-start">
             <p class="flex grow gap-1.5 px-2 py-1.5">
               <TriangleAlert size={16} class="mt-0.5 shrink-0 text-warn" />
-              <span>{[!studio.doc?.project.rows[w.row]?.racked && `Panel ${rowNumber(w.row)}`, w.device !== null && (studio.doc?.models[studio.designed(w.row, w.device) ?? '']?.name ?? 'device')].filter(Boolean).join(', ')}: {describe(w.issue)}</span>
+              <span>{at ? [panel, name].filter(Boolean).join(', ') : 'Rack'}: {describe(w.issue)}</span>
             </p>
             {#if w.issue.kind === 'unfinished'}<button class="btn btn-quiet shrink-0" onclick={() => studio.generate()}>Try again</button>{/if}
-            <button class="btn btn-quiet shrink-0" aria-label="Select it" title="Select it" onclick={() => (studio.selection = { row: w.row, device: w.device })}><LocateFixed size={16} /></button>
+            <button class="btn btn-quiet shrink-0" aria-label="Select it" title="Select it" onclick={() => (studio.selection = at)}><LocateFixed size={16} /></button>
             <button class="btn btn-quiet shrink-0" aria-label="Dismiss" title="Dismiss" onclick={() => (dismissed = [...dismissed, w.key])}><X size={16} /></button>
           </li>
         {/each}
@@ -201,7 +208,7 @@
         {#each Object.entries(CUTS) as [axis, label] (axis)}<option value={axis}>{label}</option>{/each}
       </select>
       <input class="accent-accent" type="range" min="0" max="1" step="0.001" bind:value={view.at} disabled={!view.cut} aria-label="Section position" />
-      <label class="flex items-center gap-2 text-muted" title="Pull the parts apart: first faceplates forward and cages back, then each panel's pieces apart at their joints">Explode <input class="accent-accent" type="range" min="0" max="1" step="0.01" bind:value={view.explode} /></label>
+      <label class="flex items-center gap-2 text-muted" title="Pull rack ears sideways, faceplates forward and cages back, then open each panel’s joints">Explode <input class="accent-accent" type="range" min="0" max="1" step="0.01" bind:value={view.explode} /></label>
     </div>
   </div>
 </main>

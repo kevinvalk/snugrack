@@ -1,7 +1,7 @@
 use super::joint::*;
 use super::*;
 use crate::mesh;
-use crate::project::{Blank, Build, Fit, Hole, Override, Row};
+use crate::project::{Blank, Build, Fit, Hole, Override, Rails, Row};
 use std::array::from_fn;
 
 /// A 150 x 30 x 100 box, one 50 tall, and one 100 x 20 x 60 with its upright edges chamfered
@@ -132,7 +132,7 @@ fn joints_are_two_ribs_and_a_clip_that_squeezes_them() {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
     let [(.., (plo, phi))] = prisms(&a.parts[0].solid, "panel")[..] else { panic!("one panel") };
     for clip in a.parts.iter().filter(|p| p.kind == Clip) {
-        assert_eq!(clip.bed, Face::Back);
+        assert_eq!(clip.bed, Bed::Back);
         let seam = clip.origin[0];
         let [(y0, y1, left), (_, _, right)] = &found("joint rib", 1, seam)[..] else { panic!("two ribs at {seam}") };
         assert!(
@@ -406,9 +406,13 @@ fn collars_are_webbed_to_what_is_beside_them() {
 
 #[test]
 fn separate_ears_are_webbed_from_the_joint_to_the_rail() {
-    let b = Build::default();
-    let a = rack(&[&["box"], &[]], true);
-    let end = a.panel.rail_opening / 2.0 - RAIL_GAP - 1.0;
+    let mut p = Project::default();
+    p.rows[0].devices.push("box".into());
+    p.rows.push(Row::default());
+    p.fit.rail = 1.0;
+    let b = p.build;
+    let a = generate(&p, &models());
+    let end = a.panel.rail_opening / 2.0 - p.fit.rail - 1.0;
     let offset = (U - PANEL_GAP) / 2.0 - WEB_IN;
     let near = |x: f64, expected: f64| assert!((x - expected).abs() < 1e-3, "{x} instead of {expected}");
     for kind in [PartKind::LeftEar, PartKind::RightEar] {
@@ -495,8 +499,11 @@ fn rows_stack_downwards_and_problems_are_reported_where_they_are() {
     let y = |r: usize| a.rows[r].devices[0].as_ref().unwrap().matrix[13];
     assert!(y(1) < y(0) - 30.0);
     assert_eq!(a.warnings.len(), 2, "{:?}", a.warnings);
-    assert!(matches!(a.warnings[0], Warning { row: 1, device: Some(1), issue: Issue::TooTall { .. } }));
-    assert_eq!(a.warnings[1], Warning { row: 1, device: Some(2), issue: Issue::MissingModel { id: "gone".into() } });
+    assert!(matches!(a.warnings[0], Warning { row: Some(1), device: Some(1), issue: Issue::TooTall { .. } }));
+    assert_eq!(
+        a.warnings[1],
+        Warning { row: Some(1), device: Some(2), issue: Issue::MissingModel { id: "gone".into() } }
+    );
     // What doesn't fit is left out: no report, no parts.
     assert!(a.rows[1].devices[1].is_none());
     assert!(!a.parts.iter().any(|p| p.row == 1 && p.device == Some(1)));
@@ -515,7 +522,7 @@ fn a_device_that_does_not_fit_is_left_out() {
     assert!(a.rows[0].devices[2].is_none() && a.parts.iter().all(|p| p.device != Some(2)));
     let Some(m) = a.rows[0].aside[2] else { panic!("nowhere to show it") };
     let (x, front) = (m[12] - 75.0, m[14]);
-    let edge = RackWidth::Inch19.dimensions().width / 2.0;
+    let edge = 482.6 / 2.0;
     assert!(x > edge && front == 0.0 && a.rows[0].aside[..2] == [None, None], "beside the rack from {x}");
 }
 
@@ -605,10 +612,8 @@ fn a_rack_that_fits_its_devices() {
     assert!(one.panel.width < 254.0 && four.panel.width > 482.6, "{} {}", one.panel.width, four.panel.width);
     assert!(four.rows[0].devices.iter().all(Option::is_some));
     let rows = vec![Row { left: Side::Plain, right: Side::Plain, ..box_row(2) }, box_row(1)];
-    let a = fit(rows.clone());
-    let wall = Project::default().build.wall;
-    let need = a.rows.iter().zip(&rows).map(|(r, row)| r.width + inset(row.left, wall) + inset(row.right, wall));
-    let need = need.fold(0.0, f64::max) + 0.01;
+    let a = fit(rows);
+    let need = a.rows[0].width + 0.01;
     assert!((a.panel.rail_opening - need).abs() < 1e-6, "{} for {need}", a.panel.rail_opening);
 }
 
@@ -639,11 +644,11 @@ fn a_device_with_its_own_ears_takes_its_units() {
     assert!(a.parts.iter().all(|p| p.row != 1 && p.row != 2), "{:?}", kinds(&a));
     p.rows = vec![row("switch", true)];
     p.rack = RackWidth::Inch10;
-    let wide = Issue::TooWide { width: 442.4, room: RackWidth::Inch10.dimensions().rail_opening };
-    assert_eq!(generate(&p, &models).warnings, [Warning { row: 0, device: Some(0), issue: wide }]);
+    let wide = Issue::TooWide { width: 442.4, room: 222.25 };
+    assert_eq!(generate(&p, &models).warnings, [Warning { row: Some(0), device: Some(0), issue: wide }]);
     p.rack = RackWidth::Fit;
     let fitted = |p: &Project| generate(p, &models).panel.rail_opening;
-    assert_eq!(fitted(&p), RackWidth::Inch19.dimensions().rail_opening);
+    assert_eq!(fitted(&p), 450.85);
     p.rows = vec![row("small", true)];
     assert!((fitted(&p) - 325.01).abs() < 1e-9, "{}", fitted(&p));
     let four = Row { devices: vec!["box".into(); 4], ..Row::default() };
@@ -653,6 +658,158 @@ fn a_device_with_its_own_ears_takes_its_units() {
     // With its model gone, it takes a unit.
     p.rows = vec![Row { units: 3, ..row("gone", true) }];
     assert_eq!(generate(&p, &models).rows[0].units, 1);
+}
+
+#[test]
+fn coverage_moves_only_the_outer_edges_of_the_panels() {
+    let models = models();
+    let row = Row { devices: vec!["box".into()], left: Side::Ear, right: Side::BoltedEar, ..Row::default() };
+    let mut p = Project { rows: vec![row], ..Project::default() };
+    for rack in [RackWidth::Inch10, RackWidth::Inch19, RackWidth::Fit, RackWidth::Custom { rail_opening: 338.0 }] {
+        p.rack = rack;
+        p.rails = Rails { width: 21.0, full: false };
+        let standard = generate(&p, &models);
+        p.rails.full = true;
+        let full = generate(&p, &models);
+        assert_eq!(standard.panel.rail_opening, full.panel.rail_opening);
+        assert_eq!(standard.panel.hole_spacing, full.panel.hole_spacing);
+        assert_eq!(full.panel.width, standard.panel.rail_opening + 42.0);
+        assert_eq!(standard.rows[0].seams, full.rows[0].seams);
+        for (old, new) in standard.parts.iter().zip(&full.parts) {
+            assert_eq!(old.origin, new.origin);
+            assert_eq!(prisms(&old.solid, "ear slots"), prisms(&new.solid, "ear slots"));
+        }
+        let panels = full
+            .parts
+            .iter()
+            .flat_map(|part| prisms(&part.solid, "panel").into_iter().map(|(.., ([x0, _], [x1, _]))| x1 - x0));
+        assert!((panels.sum::<f64>() - full.panel.width).abs() < 0.002);
+    }
+}
+
+#[test]
+fn machined_ears_fit_the_rails_and_follow_the_device() {
+    let models = models();
+    let ears = RackEars {
+        model: "tall".into(),
+        enabled: true,
+        fdm: false,
+        thickness: 3.0,
+        radius: 2.5,
+        first: 20.0,
+        pitch: 30.0,
+        row_spacing: 0.0,
+        offset: 0.0,
+        bore: 4.5,
+        flat: true,
+        countersink: 8.4,
+        head: 4.0,
+        pad_depth: 0.0,
+        pad_width: 9.0,
+        pad_length: 0.0,
+        pad_radius: 0.0,
+    };
+    let row = Row { devices: vec![ears.model.clone()], racked: true, ..Row::default() };
+    let mut p = Project { rack: RackWidth::Fit, rows: vec![row.clone(), row], ears: vec![ears], ..Project::default() };
+    p.fit.rail = 1.0;
+    p.build.bed = [1.0; 3];
+    p.build.plate = 4.0;
+    let a = generate(&p, &models);
+    assert_eq!(a.warnings, []);
+    assert_eq!(a.parts.len(), 4);
+    assert!((a.panel.rail_opening - 164.51).abs() < 1e-8);
+    for (i, part) in a.parts.iter().enumerate() {
+        let middle = -U * (1.0 + 2.0 * part.row as f64);
+        assert_eq!(part.origin, [if i % 2 == 0 { -75.0 } else { 75.0 }, middle, -1.0]);
+        assert_eq!(part.bed, Bed::Mill);
+        assert_eq!(part.device, Some(0));
+        let device = a.rows[part.row].devices[0].as_ref().unwrap();
+        assert_eq!(device.origin[2], part.origin[2] + models["tall"].profile.face);
+        assert_eq!(part.origin[2] - p.ears[0].thickness, -p.build.plate);
+        assert!((device.origin[1] + 25.0 - middle).abs() < 1e-8);
+        assert_eq!(serde_json::to_string(&part.solid).unwrap(), serde_json::to_string(&a.parts[0].solid).unwrap());
+        well_formed(&part.solid).unwrap();
+        traced(&part.solid, false).unwrap();
+        let slots = prisms(&part.solid, "ear slots");
+        assert_eq!(slots.len(), 4);
+        let holes = part.solid.find("device hole");
+        assert_eq!(holes.len(), 2);
+        for (hole, x) in holes.into_iter().zip([20.0, 50.0]) {
+            let Solid::Revolve { contour, at } = hole else { panic!("expected a round bore") };
+            assert_eq!(*at, [x, 0.0]);
+            assert_eq!(contour[1][0], 2.25);
+            assert_eq!(contour[2][0], 2.25);
+        }
+        for ((.., ([y0, z0], [y1, z1])), y) in slots.iter().zip([38.1, 6.35, -6.35, -38.1]) {
+            assert!(((y0 + y1) / 2.0 - y).abs() < 1e-8);
+            assert!((z0 + z1 + 150.0 - a.panel.hole_spacing).abs() < 1e-8);
+        }
+    }
+
+    p.rows.pop();
+    let mut print = p.clone();
+    print.ears[0].fdm = true;
+    let a = generate(&print, &models);
+    let b = a.rows[0].bracket.unwrap();
+    assert!((b.rib - 4.005).abs() < 1e-8 && b.chamfer == b.rib);
+    assert_eq!(a.warnings.len(), 2);
+    for (part, warning) in a.parts.iter().zip(&a.warnings) {
+        assert_eq!(part.bed, Bed::Side);
+        assert_eq!(prisms(&part.solid, "arm ribs").len(), 2);
+        let Issue::TooBig { part: kind, size, .. } = warning.issue else { panic!("expected a bed warning") };
+        assert_eq!(kind, part.kind);
+        assert_eq!(size[2], 2.0 * U - PANEL_GAP);
+        well_formed(&part.solid).unwrap();
+    }
+    // On wide rails, screw access limits both the sloping ribs and the length of the inside chamfer.
+    print.rack = RackWidth::Inch19;
+    print.build.bed = [256.0; 3];
+    print.ears[0].offset = 15.0;
+    let a = generate(&print, &models);
+    assert_eq!(a.warnings, []);
+    let b = a.rows[0].bracket.unwrap();
+    assert!((b.rib - 21.05).abs() < 1e-8 && b.chamfer == 12.0);
+
+    p.rack = RackWidth::Custom { rail_opening: 163.0 };
+    let rejected = |p: &Project, issue| {
+        let a = generate(p, &models);
+        assert!(a.parts.is_empty() && a.rows[0].devices[0].is_some());
+        assert_eq!(a.warnings, [Warning { row: Some(0), device: Some(0), issue }]);
+    };
+    let fitted = generate(&p, &models);
+    assert_eq!(fitted.warnings, []);
+    let bracket = fitted.rows[0].bracket.unwrap();
+    assert_eq!((bracket.thickness, bracket.radius), (2.25, 2.5));
+    assert_eq!(fitted.parts[0].origin[2], 2.25 - p.build.plate);
+    assert_eq!(p.ears[0].thickness, 3.0);
+    p.ears[0].head = 6.0;
+    rejected(&p, Issue::EarClearance { need: 6.75, room: 6.5 });
+    p.ears[0].flat = false;
+    let restored = generate(&p, &models);
+    assert_eq!(restored.parts.len(), 2);
+    assert_eq!(restored.rows[0].bracket.unwrap().thickness, 3.0);
+    p.ears[0].first = 9.0;
+    let tight = generate(&p, &models).rows[0].bracket.unwrap();
+    assert_eq!((tight.thickness, tight.radius), (3.0, 1.3));
+    p.ears[0].first = 20.0;
+    p.ears[0].row_spacing = 5.0;
+    rejected(&p, Issue::EarRows { min: 8.9 });
+    p.ears[0].row_spacing = 0.0;
+    p.ears[0].countersink = 11.0;
+    assert_eq!(generate(&p, &models).rows[0].bracket.unwrap().thickness, 3.5);
+    p.ears[0].countersink = 4.5;
+    rejected(&p, Issue::EarSink { min: 4.7 });
+    p.ears[0].countersink = 8.4;
+    p.ears[0].pitch = 5.0;
+    rejected(&p, Issue::EarPitch { min: 8.9 });
+    p.ears[0].pad_depth = 1.0;
+    p.ears[0].pad_width = 4.0;
+    rejected(&p, Issue::EarPadWidth { min: 5.5 });
+    p.ears[0].pad_depth = -1.0;
+    rejected(&p, Issue::EarPads);
+    p.ears[0].enabled = false;
+    let bare = generate(&p, &models);
+    assert!(bare.parts.is_empty() && bare.warnings.is_empty());
 }
 
 /// A hole goes where it's put on its device, through every piece of the row it reaches and all of each, collar and
@@ -680,7 +837,7 @@ fn holes_cut_straight_through() {
     assert_eq!((mine.len(), ear.len(), none.len()), (3, 2, 0));
     let near = |a: f64, b: f64| (a - b).abs() < 0.01;
     let (z0, z1, _, (lo, hi)) = &mine[0];
-    let [x, y] = a.parts[0].origin;
+    let [x, y, _] = a.parts[0].origin;
     assert!(
         near(x + lo[0], -5.0) && near(x + hi[0], 5.0) && near(y + lo[1], 15.0 - U) && near(y + hi[1], 25.0 - U),
         "{lo:?} {hi:?} from {x}, {y}"
@@ -717,25 +874,26 @@ fn a_device_with_no_outline_is_left_out() {
     let models = HashMap::from([("flat".to_string(), flat), ("thin".to_string(), thin)]);
     let row = Row { devices: vec!["flat".into(), "thin".into()], ..Row::default() };
     let a = generate(&Project { rows: vec![row], ..Project::default() }, &models);
-    let left_out = |i| Warning { row: 0, device: Some(i), issue: Issue::NoOutline };
+    let left_out = |i| Warning { row: Some(0), device: Some(i), issue: Issue::NoOutline };
     assert_eq!(a.warnings, [left_out(0), left_out(1)]);
     assert!(a.rows[0].devices.iter().all(Option::is_none) && a.parts.iter().all(|p| p.device.is_none()));
 }
 
-/// Next to an ear that's part of the piece, the collar comes right up to the rail, short of it
-/// by RAIL_GAP.
 #[test]
-fn a_collar_sits_right_by_the_rail() {
+fn rail_clearance_sets_collar_position_and_fitted_width() {
     let device = Device::boxed([150.0, 30.0, 100.0]);
-    let p = Project {
-        rows: vec![Row { devices: vec!["box".into()], left: Side::Ear, align: Align::Left, ..Row::default() }],
-        ..Project::default()
-    };
+    let row =
+        Row { devices: vec!["box".into()], left: Side::Ear, right: Side::Ear, align: Align::Left, ..Row::default() };
+    let mut p = Project { rows: vec![row], ..Project::default() };
     let edge = device.fit(p.settings("box")).unwrap().reach()[0];
     let models = HashMap::from([("box".to_string(), device)]);
     let center = |p: &Project| generate(p, &models).rows[0].devices[0].as_ref().unwrap().matrix[12];
-    let rails = RackWidth::Inch19.dimensions().rail_opening;
-    assert!((center(&p) - edge - (-rails / 2.0 + RAIL_GAP)).abs() < 1e-6, "{}", center(&p) - edge);
+    for gap in [0.0, 1.0, 2.0, 3.5] {
+        p.fit.rail = gap;
+        assert!((center(&p) - edge + 450.85 / 2.0 - gap).abs() < 1e-6, "{gap}");
+        let a = generate(&Project { rack: RackWidth::Fit, ..p.clone() }, &models);
+        assert!((a.panel.rail_opening - a.rows[0].width - 2.0 * gap - 0.01).abs() < 1e-6, "{gap}");
+    }
     // With room for cables on its left, the cage's end is there still, and the device that much further in.
     let blanks = vec![Blank { model: "box".into(), front: 0.0, back: 0.0, left: 40.0, right: 0.0 }];
     let roomy = center(&Project { blanks, ..p.clone() });
@@ -815,6 +973,7 @@ fn random_racks_always_design() {
         let side = |x: f64| [Side::Ear, Side::BoltedEar, Side::Joiner, Side::Plain][(x * 4.0) as usize % 4];
         let p = Project {
             rack: [RackWidth::Inch19, RackWidth::Inch10, RackWidth::Fit][rand(0.0, 3.0) as usize % 3],
+            rails: Rails { width: 14.0 + f64::from(case % 10), full: case % 2 == 0 },
             build: Build {
                 split: rand(0.0, 1.0) < 0.5,
                 bed: [rand(50.0, 400.0), rand(50.0, 400.0), rand(10.0, 400.0)],
@@ -862,6 +1021,7 @@ fn random_racks_always_design() {
                 .filter(|(chance, _)| *chance < 0.3)
                 .map(|(_, blank)| blank)
                 .collect(),
+            ears: Vec::new(),
             overrides: (0..3)
                 .map(|i| {
                     (
@@ -1020,7 +1180,7 @@ fn a_part_bigger_than_the_bed_says_so() {
     assert_eq!(generate(&Project::default(), &HashMap::new()).warnings, []);
     assert_eq!(rack_on(&[&["box"]], true, [400.0, 400.0, 200.0]).warnings, []);
     let a = rack_on(&[&["box"]], true, [400.0, 400.0, 60.0]);
-    let [Warning { row: 0, device: Some(0), issue: Issue::TooBig { part: PartKind::Cage, size, bed, .. } }] =
+    let [Warning { row: Some(0), device: Some(0), issue: Issue::TooBig { part: PartKind::Cage, size, bed, .. } }] =
         a.warnings[..]
     else {
         panic!("{:?}", a.warnings)
@@ -1083,7 +1243,7 @@ fn holes_stay_between_the_rails() {
     for rack in [RackWidth::Inch19, RackWidth::Inch10, RackWidth::Custom { rail_opening: 300.0 }] {
         let rows = vec![Row { devices: vec!["box".into()], ..Row::default() }];
         let mut p = Project { rack, rows, ..Project::default() };
-        let rails = rack.dimensions().rail_opening / 2.0;
+        let rails = rack.dimensions(Project::default().rails).rail_opening / 2.0;
         let o = generate(&p, &models()).rows[0].devices[0].as_ref().unwrap().origin;
         let hole = |x: f64| Hole { model: "box".into(), x: x - o[0], y: 15.0, diameter: 10.0 };
         p.holes = vec![hole(rails), hole(-rails - 20.0), hole(0.0)];

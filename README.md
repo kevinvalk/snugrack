@@ -46,6 +46,56 @@ imported; those from the library go as links, and download again from their make
 such a file in place of this rack, and **New rack**, on the Rack row of the layout, starts an empty one; both ask first.
 If browser storage is blocked, use **Save rack** before leaving. It keeps imported files even if a model cannot be shown.
 
+### Rails and rack ears
+
+Under **Rack**, set **Rail width** to the front width of one rail. For **Custom**, measure between the inside edges
+(the clear opening) or the outside edges (the overall width). Changing rail width keeps the chosen measurement fixed.
+The screw centers stay the same distance from the inside edges. **Fit the devices** finds the opening for you.
+
+Under **Fit**, **Rail clearance** sets how close a printed collar can sit to each rail, **2 mm** by default.
+Ribs on the faceplate’s detachable ears stop 1 mm farther in. Brackets bolted to a device have their own 0.25 mm
+rail allowance.
+
+**Full** rail coverage extends the panels and generated ears to the outer edges of the rails. Check for clearance
+beside the rails. New custom and fitted racks start with full coverage. The 10″ and 19″ presets and older racks keep
+standard panel widths. The black rails follow the total height of the rows. Choose square or round holes, measure
+the rails in the view or hide them with **Rails**. The rails themselves are excluded from exports.
+
+Use **Add rack device** for a device without a panel. It keeps its existing ears unless you turn on **Generate rack
+ears**. Measure from the case front to the first hole, then center to center. **Row spacing** is the vertical distance
+between rows, zero for one row. **Above center** moves the pattern up or down. At zero, make two copies and flip one.
+Both ears seat on the rails even if their stock differs in thickness from the faceplate.
+
+Starting dimensions are estimates. Check both sides, screw seats, usable thread depth and rails before machining.
+Many full-width UniFi models start with four holes per side. The **Pro Max 16** and **Pro Max 16 PoE** share a
+[mounting kit](https://dl.ui.com/qig/uacc-pro-max-16-rm/). SnugRack centers a 35 × 13 mm pad at mid-height.
+It projects 2 mm into the side recess and has 3 mm corner radii. **Pad start** is 21.9 mm behind the case front.
+The outer M4 hole centers are 28.4 and 50.4 mm from the front. Check the recess with the cover removed.
+Opening either older Pro Max 16 preset updates the pad and keeps the screw seats. Custom dimensions stay as saved.
+Set **Pad length** to zero for two separate pads. Keep any additional supports the manufacturer specifies.
+
+The device screws use round holes. The rail screws have slots for alignment. Choose **Screw seat** and enter
+the outer diameter for a 90° countersink or the height of the head and washer for a flat seat. Older flat seats
+also get round holes. Check the center positions under **Device holes** before using a new export.
+
+Set the preferred stock thickness and inside radius under **Bracket preferences**. SnugRack fits the radius first,
+then changes the thickness if needed to clear the screws and rails or support a countersink. It keeps the hole
+pattern, recess and screw measurements fixed. Only **Fit the devices** resizes the rack. An impossible edit to a
+working ear leaves the previous value in place and explains why. The arm dimensions shown and exported are the
+ones that fit. The rack remembers your preferences for when space allows. Check the strength of the chosen stock
+before machining, especially if the arm got thinner.
+
+By default **Export parts** downloads an ear as STEP for machining, with a round inside corner and the full pad.
+In Fusion, X runs back from the case front, Y along its height and Z out from the side. Pads extend below Z zero.
+
+Turn on **Optimize for FDM** for a printed pair. A chamfer fills the inside corner up to the rail allowance.
+Ribs along the top and bottom use the same space where screw access permits. Their inside faces and both long edges
+of the pad slope at 45°. This leaves a 9 mm flat on the Pro Max 16 pad. For flat seats we allow a head diameter
+twice the bore. Check your screws and washers before printing.
+
+The switch is saved per device model. It changes individual ear downloads to STL, already standing on the L-shaped
+side so each layer runs from the flange into the arm. The zip includes both ears and their matching STEP files.
+
 ## Development
 
 Requires [rustup](https://rustup.rs) (`rust-toolchain.toml` brings the rest of Rust) and Node 26 (`nvm install` reads

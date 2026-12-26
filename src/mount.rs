@@ -143,7 +143,7 @@ type Rise = (Contour, f64, f64, Vec<(f64, f64)>);
 pub struct Profile {
     pub size: DVec3,
     front: Sweep,
-    face: f64,
+    pub(crate) face: f64,
     back: f64,
     outline: Shapes,
     behind: Shapes,

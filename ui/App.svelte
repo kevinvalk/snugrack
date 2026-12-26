@@ -18,7 +18,8 @@
   });
 
   const meshes = $derived(studio.design?.meshes ?? []);
-  const missing = $derived(studio.warnings.some(({ issue }) => issue.kind === 'missingModel'));
+  const missing = $derived(studio.warnings.some(({ row, issue }) => row === null || issue.kind === 'missingModel' || studio.made?.rows[row]?.racked));
+  const machined = $derived(meshes.filter((m) => m.bed === 'mill').length);
   const error = $derived(studio.saveError || studio.notice || (!studio.status.busy && studio.status.error));
 </script>
 
@@ -118,20 +119,26 @@
         class="btn border-accent bg-accent text-white"
         popovertarget="export"
         disabled={!meshes.length || studio.waiting || studio.status.busy || !!studio.status.error || !studio.current || studio.exporting}
-        title="Download the parts to print, as STL files. The rack itself saves in this browser as you go."
+        title="Download printable parts as STL, machined ears as STEP, or all parts together with their STEP files."
       >
-        <Download size={16} /> <span class="max-sm:sr-only">Export STLs</span>
+        <Download size={16} /> <span class="max-sm:sr-only">{machined ? 'Export parts' : 'Export STLs'}</span>
       </button>
       <div id="export" popover class="mt-1 min-w-56 open:grid [position-area:bottom_span-left]">
         <button class="btn btn-quiet justify-between" popovertarget="export" popovertargetaction="hide" onclick={() => studio.exportAll()}>
           <span class="inline-flex items-center gap-1.5"><Download size={16} /> {missing ? 'Available' : 'All'} parts (.zip)</span>
-          <span class="text-muted">{studio.grams.toFixed(0)} g</span>
+          <span class="text-muted">{machined === meshes.length ? 'STEP' : `${studio.grams.toFixed(0)} g${machined ? ' + STEP' : ''}`}</span>
         </button>
         <hr class="my-1 border-line" />
         {#each meshes as m (`${m.row} ${m.kind} ${m.device}`)}
-          <button class="btn btn-quiet justify-between gap-6" popovertarget="export" popovertargetaction="hide" onclick={() => studio.exportPart(m)} title="STL, oriented as it prints">
+          <button
+            class="btn btn-quiet justify-between gap-6 max-sm:h-auto max-sm:flex-wrap max-sm:gap-y-0 max-sm:py-1 max-sm:text-left max-sm:whitespace-normal"
+            popovertarget="export"
+            popovertargetaction="hide"
+            onclick={() => studio.exportPart(m)}
+            title={m.bed === 'mill' ? 'STEP for machining. Verify the mounting dimensions first.' : 'STL, oriented as it prints'}
+          >
             {partName(m)}
-            <span class="text-muted">{m.size.map((v) => v.toFixed(0)).join(' × ')} mm · {m.grams.toFixed(0)} g</span>
+            <span class="text-muted">{m.size.map((v) => v.toFixed(m.bed === 'mill' ? 2 : 0)).join(' × ')} mm · {m.bed === 'mill' ? 'STEP' : `${m.grams.toFixed(0)} g`}</span>
           </button>
         {/each}
       </div>

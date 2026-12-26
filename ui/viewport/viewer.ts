@@ -4,12 +4,12 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { PartMesh } from '../engine/engine.ts';
+import { isBracket, type PartMesh } from '../engine/engine.ts';
 import { clear, dot, featureAt, pixel, REACH, Ruler, SHARP, type Feature, type Measurement } from './measure.ts';
 import type { Place, Selection } from '../studio.svelte.ts';
-import type { PartKind, RowReport } from '../wasm/snugrack.js';
+import type { Panel, PartKind, RowReport } from '../wasm/snugrack.js';
 
-export type Layer = 'device' | 'faceplate' | 'cage';
+export type Layer = 'device' | 'faceplate' | 'cage' | 'ears' | 'rails';
 export type ViewName = 'iso' | 'front' | 'top' | 'side' | 'back';
 export type Section = { axis: 'x' | 'y' | 'z'; at: number };
 export type Tool = 'measure' | 'hole' | 'front' | null;
@@ -69,6 +69,7 @@ export class Viewer {
   private controls: OrbitControls;
   private sun = new THREE.DirectionalLight(0xffffff, 1.2);
   private grid = new THREE.Group();
+  private rails = new THREE.Group();
   private parts = new THREE.Group();
   private devices = new THREE.Group();
   private markers = new THREE.Group();
@@ -80,7 +81,7 @@ export class Viewer {
     explode: 0,
     hidden: new Set<Layer>(),
     selected: null as Selection,
-    warned: [] as { row: number; device: number | null }[],
+    warned: [] as { row: number | null; device: number | null }[],
     tool: null as Tool,
     holes: [] as Hole[],
     section: null as Section | null,
@@ -102,7 +103,7 @@ export class Viewer {
    */
   private sides = new THREE.Group();
   private tints = [0.12, 0.45].map((opacity) => new THREE.MeshBasicMaterial({ color: this.accent, transparent: true, opacity, depthTest: false, depthWrite: false, clippingPlanes: [this.clip] }));
-  /** Round the selected device's model: one with its own rack ears has no parts to light up. */
+  /** Outline the device too, since it can stand on its own without any generated parts. */
   private outline = new THREE.Box3Helper(new THREE.Box3(), this.accent);
   /** We draw only when something changed, not every frame: an idle view costs nothing. */
   private dirty = true;
@@ -129,7 +130,7 @@ export class Viewer {
     this.scene.environmentIntensity = 0.9;
     this.sun.position.set(0.3, 1, 0.6);
     this.ring.renderOrder = 2;
-    this.scene.add(this.sun, this.grid, this.parts, this.devices, this.ruler.group, this.markers, this.ring, this.outline, this.sides);
+    this.scene.add(this.sun, this.grid, this.rails, this.parts, this.devices, this.ruler.group, this.markers, this.ring, this.outline, this.sides);
     if (import.meta.env.DEV) current = this;
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -223,6 +224,7 @@ export class Viewer {
     this.observer.disconnect();
     this.controls.dispose();
     clear(this.parts);
+    clear(this.rails);
     clear(this.sides);
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -235,6 +237,41 @@ export class Viewer {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.dirty = true;
+  }
+
+  /** The rails are a measuring reference. They have no part number, print weight or export. */
+  setRails(panel: Panel | undefined, units: number, plate: number, round: boolean) {
+    const key = JSON.stringify([panel, units, plate, round]);
+    if (key === this.rails.userData.key) return;
+    this.rails.userData.key = key;
+    this.ruler.forget([this.rails]);
+    clear(this.rails);
+    if (panel && units) {
+      // Draw the right angle and mirror it about the rack center.
+      const width = (panel.overallWidth - panel.railOpening) / 2, depth = 25, t = 2;
+      const inner = panel.railOpening / 2;
+      const height = units * panel.unit;
+      const x = panel.holeSpacing / 2;
+      const rectangle = (x: number, y: number, w: number, h: number) =>
+        new THREE.Shape().moveTo(x, y).lineTo(x + w, y).lineTo(x + w, y + h).lineTo(x, y + h).closePath();
+      const face = rectangle(inner, -height, width, height);
+      for (let u = 0; u < units; u++) {
+        for (const offset of panel.holeOffsets) {
+          const y = -u * panel.unit - offset;
+          face.holes.push(round ? new THREE.Path().absarc(x, y, 3.5, 0, Math.PI * 2, false) : rectangle(x - 4.75, y - 4.75, 9.5, 9.5));
+        }
+      }
+      const steel = new THREE.MeshStandardMaterial({ color: 0x16181d, metalness: 0.45, roughness: 0.6, clippingPlanes: [this.clip] });
+      const strip = new THREE.ExtrudeGeometry(face, { depth: t, bevelEnabled: false }).translate(0, 0, -plate - t);
+      const back = new THREE.BoxGeometry(t, height, depth - t).translate(inner + width - t / 2, -height / 2, -plate - (depth + t) / 2);
+      for (const geometry of [strip, back]) {
+        const right = new THREE.Mesh(geometry, steel);
+        const left = right.clone();
+        left.scale.x = -1;
+        this.rails.add(right, left);
+      }
+    }
+    this.fitGrid();
   }
 
   setParts(meshes: PartMesh[], rows: RowReport[]) {
@@ -250,7 +287,8 @@ export class Viewer {
       // Tongues cross the seam, so we place pieces by their centers. Each clip stays halfway between its neighbors.
       const x = kind === 'clip' ? mesh.origin[0] : box.getCenter(new THREE.Vector3()).x;
       const spread = seams.filter((s) => x > s).length - seams.length / 2 + (kind === 'clip' ? 0.5 : 0);
-      Object.assign(part.userData, { kind, layer: LAYER[kind], row, device, mesh, base, box, spread });
+      const layer = isBracket(mesh) ? 'ears' : LAYER[kind];
+      Object.assign(part.userData, { kind, layer, row, device, mesh, base, box, spread });
       this.parts.add(part);
     }
     const gone = [...old.values()].flat();
@@ -362,6 +400,8 @@ export class Viewer {
       this.clip.set(new THREE.Vector3().setComponent(k, -1), lo + (hi - lo) * section.at);
     }
     this.devices.visible = !hidden.has('device');
+    this.rails.visible = !hidden.has('rails');
+    for (const rail of this.rails.children) rail.position.x = rail.scale.x * (SPREAD + CLEAR) * this.state.explode;
     this.sides.visible = this.devices.visible && this.state.tool === 'front';
     const { forward, back } = this.travel;
     const [out, apart] = [Math.min(this.state.explode / OUT, 1), Math.max((this.state.explode - OUT) / (1 - OUT), 0)];
@@ -370,7 +410,8 @@ export class Viewer {
       part.visible = !hidden.has(layer);
       // A clip slides down off its seam, the way it goes on.
       const down = kind === 'clip' ? (part.userData.box.max.y - part.userData.box.min.y + CLEAR) * apart : 0;
-      offset.set(spread * SPREAD * apart, -down, (layer === 'faceplate' ? forward : -back) * out);
+      if (layer === 'ears') offset.set((kind === 'leftEar' ? -1 : 1) * SPREAD * this.state.explode, 0, 0);
+      else offset.set(spread * SPREAD * apart, -down, (layer === 'faceplate' ? forward : -back) * out);
       part.matrix.makeTranslation(offset).multiply(base);
       const isSelected = selected?.row === row && selected.hole === undefined && (selected.device === null || selected.device === device);
       const surface = (part.getObjectByName('surface') as THREE.Mesh).material as THREE.MeshStandardMaterial;
@@ -441,6 +482,8 @@ export class Viewer {
     this.travel.forward = Math.max(0, Math.max(extent.max.z, cages.max.z) - plates.min.z) + CLEAR;
     this.travel.back = Math.max(0, cages.max.z - Math.min(extent.min.z, plates.min.z)) + CLEAR;
     extent.union(plates).union(cages);
+    for (const rail of this.rails.children) rail.position.x = 0;
+    extent.expandByObject(this.rails);
     if (!extent.isEmpty()) this.bounds = extent;
     const { min, max } = this.bounds;
     const size = Math.ceil((Math.max(max.x - min.x, max.z - min.z) * 1.5) / 100) * 100 || 600;
@@ -523,6 +566,7 @@ export class Viewer {
     // Of a part, only its surface: the rest are marks drawn on it, and testing them costs as much.
     const surfaces = this.parts.children.filter((p) => p.visible).map((p) => p.getObjectByName('surface')!);
     const shown = [...surfaces, ...(this.devices.visible ? this.devices.children : [])];
+    if (this.rails.visible) shown.push(this.rails);
     return ray.intersectObjects(shown, true).find((h) => (h.object as THREE.Mesh).isMesh && this.clip.distanceToPoint(h.point) >= 0);
   }
 

@@ -7,7 +7,7 @@
   import { domToPng } from 'modern-screenshot';
   import { onMount, tick } from 'svelte';
   import { Matrix4, Vector3 } from 'three';
-  import { engine, type PartMesh } from '../ui/engine/engine.ts';
+  import { engine, isBracket, type PartMesh } from '../ui/engine/engine.ts';
   import { partName, studio } from '../ui/studio.svelte.ts';
   import { view } from '../ui/viewport/Viewport.svelte';
   import { current as viewer, type Probe } from '../ui/viewport/viewer.ts';
@@ -164,7 +164,12 @@
     const f = hit.feature;
     const on = f.kind === 'edge' ? f.a.map((c, i) => (c + f.b[i]) / 2) : f.kind === 'point' ? f.at : hit.point;
     // A part's trees are in its own frame.
-    const made = mesh && { sources: sources(engine.trees(mesh), [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]), finished: mesh.step !== undefined };
+    const made = mesh && {
+      sources: sources(engine.trees(mesh), isBracket(mesh)
+        ? new Vector3().fromArray(on).applyMatrix4(new Matrix4().fromArray(mesh.placement).invert()).toArray()
+        : [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]),
+      finished: mesh.step !== undefined,
+    };
     const spot: Spot = { ...hit, part: { ...hit.part, name: partName(hit.part) }, ...made, view: seen() };
     const why = mesh && f.kind === 'edge' ? sharp(mesh, on) : undefined;
     const into = to !== null ? work.editing[to] : writing;
@@ -180,6 +185,8 @@
 
   /** Why an edge of a part, through a point in the rack, shows sharp. */
   async function sharp(mesh: PartMesh, on: number[]): Promise<string> {
+    if (mesh.bed === 'side') return 'Printed rack ears keep their designed ribs, chamfers and screw seats';
+    if (mesh.bed === 'mill') return 'Machined ears keep their specified radii';
     if (!studio.made?.build.round) return 'Round edges is off';
     const at = new Vector3().fromArray(on).applyMatrix4(new Matrix4().fromArray(mesh.placement).invert());
     const why = await engine.why(mesh, { x: at.x, y: at.y, z: at.z });

@@ -6,7 +6,7 @@ import { MediaQuery, SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { engine } from './engine/engine.ts';
 import type { Design, Issue, PartMesh } from './engine/engine.ts';
 import { boxScene, download, fetchFile, loadModel, packParts, packRack, slug, stl, unpackRack, type LoadedModel, type Rack } from './files.ts';
-import type { Blank, Direction, Hole, Orientation, Override, PartKind, Project, Row } from './wasm/snugrack.js';
+import type { Blank, Direction, Hole, Orientation, Override, PartKind, Project, RackEars, Row } from './wasm/snugrack.js';
 
 export type Size = [number, number, number];
 
@@ -19,10 +19,42 @@ export interface Model extends Orientation {
   link?: string;
 }
 
+const PRO_MAX_16_PAD = { padLength: 35, padWidth: 13, padDepth: 2, padRadius: 3 };
+
+export function rackEars(model: string, { file, name }: Model, size?: number[]): RackEars {
+  const sku = (file ?? name).replace(/\.(glb|stl)$/i, '');
+  const flat = {
+    model, enabled: true, fdm: false, thickness: 3, radius: 2.5, first: 15, pitch: 25, rowSpacing: 0, offset: 0,
+    bore: 4.5, flat: true, countersink: 8.4, head: 3, padDepth: 0, padWidth: 9.4, padLength: 0, padRadius: 0,
+  };
+  if (/^(USW[- ])?Pro[- ]Max[- ]16([- ]PoE)?$/i.test(sku)) {
+    // Both models center the opening 39.4 mm behind the case front at mid-height. We measured the
+    // pitch and pad depth on the hardware because the models include the covers.
+    const pitch = 22;
+    return { ...flat, first: 39.4 - pitch / 2, pitch, flat: false, ...PRO_MAX_16_PAD };
+  }
+
+  // The full-width UniFi cases we measured have about 4 mm per side for the arm and its screws.
+  // G2 recorders have a different pattern. Leave them and unfamiliar cases for the user to measure.
+  const [width, height] = size ?? [];
+  const full = width >= 440 && width < 445;
+  const standard = full && /^(USW-|UDM-|EFG$|EF-|ECS-|EAV-|UNAS-Pro|UNVR(-Pro)?$|USP-|UACC-ETH-SP-)/i.test(sku);
+  if (standard || /^USW-LR-Switch-8-PoE$/i.test(sku)) {
+    const rowSpacing = height > 85 && height < 90 ? 68.4 : height > 42 && height < 46 ? 25 : 0;
+    if (rowSpacing) return { ...flat, first: 17.5, rowSpacing, thickness: 2.5, radius: 1, flat: false };
+  }
+  return flat;
+}
+
+export function sameEars(ears: RackEars, defaults: RackEars) {
+  return (Object.keys(defaults) as (keyof RackEars)[]).every((key) => ears[key] === defaults[key]);
+}
+
 export interface Doc {
   name: string;
   project: Project;
   models: Record<string, Model>;
+  railHoles?: 'square' | 'round';
 }
 
 /** A panel (a row, to the core), a device in it, or one of the device's holes; null for the rack itself. */
@@ -44,6 +76,7 @@ const UNDER_RACK = ['split', 'bed'] as const;
 class Studio {
   doc = $state<Doc | null>(null);
   design = $state.raw<Design | null>(null);
+  units = $derived(this.design?.rows.reduce((sum, row) => sum + row.units, 0) ?? 0);
   status = $state.raw<Status>({ busy: true });
   selection = $state.raw<Selection>(null);
   // Tests wait for a new design by number, even if it finishes in a single frame.
@@ -147,7 +180,7 @@ class Studio {
   }
 
   /** Fill missing and formerly empty settings. The core checks the result and drops obsolete fields. */
-  private async read({ name, models, project: p }: Doc, defaults: Project): Promise<Doc> {
+  private async read({ name, models, project: p, railHoles }: Doc, defaults: Project): Promise<Doc> {
     if (typeof name !== 'string' || !p.rows.length || !models || typeof models !== 'object' || Array.isArray(models)) throw new Error('Invalid rack.');
     for (const { name, box, file, link, front, up, scale } of Object.values(models)) {
       if (typeof name !== 'string' || !Object.hasOwn(AXES, front) || !Object.hasOwn(AXES, up) || !Number.isFinite(scale)
@@ -165,7 +198,20 @@ class Studio {
       // A blank faceplate's room was in front only, as `room`.
       blanks: (p.blanks ?? []).map(({ room = 0, ...b }: Partial<Blank> & { model: string; room?: number }) => ({ front: room, back: 0, left: 0, right: 0, ...b })),
     });
-    return { name, models, project };
+    // Both earlier Pro Max 16 presets used an estimated 0.8 mm depth. Match the whole preset so we
+    // keep custom dimensions, including a deliberate choice of separate pads.
+    for (const ear of project.ears) {
+      const model = models[ear.model];
+      // A zero diameter used to select a flat seat. Keep both measurements across seat changes.
+      if (!ear.countersink) Object.assign(ear, { flat: true, countersink: 8.4 });
+      if (!model || ear.padDepth !== 0.8) continue;
+      const preset = rackEars(ear.model, model);
+      if (!preset.padLength) continue;
+      const shallow = { ...preset, enabled: ear.enabled, flat: ear.flat, padDepth: 0.8, padWidth: 12.6, padLength: 34.6 };
+      const split = { ...shallow, flat: true, padWidth: 9.4, padLength: 0, padRadius: 0 };
+      if (sameEars(ear, shallow) || sameEars(ear, split)) Object.assign(ear, PRO_MAX_16_PAD);
+    }
+    return { name, models, project, railHoles };
   }
 
   /** Removing the last copy leaves a model available to add again, with all its settings, until forgotten. */
@@ -176,6 +222,7 @@ class Studio {
     project.holes = project.holes.filter((h) => h.model !== id);
     project.overrides = project.overrides.filter((o) => o.model !== id);
     project.blanks = project.blanks.filter((b) => b.model !== id);
+    project.ears = project.ears.filter((e) => e.model !== id);
     delete models[id];
     this.files.delete(id);
     this.release(id);
@@ -198,8 +245,10 @@ class Studio {
   }
 
   // Library models travel as links. Only the maker can redistribute the files.
-  saveFile() {
+  async saveFile() {
     const doc = this.doc!;
+    if (this.checkingEar) await this.checkingEar;
+    if (this.doc !== doc) return;
     const missing = Object.entries(doc.models).flatMap(([id, m]) => m.file && !m.link && !this.files.has(id) ? [m.name] : []);
     if (missing.length && !confirm(`Missing model files for ${missing.join(', ')}. Save this rack without them?`)) return;
     try {
@@ -225,10 +274,35 @@ class Studio {
     }
   }
 
-  current = $derived(this.project === this.made);
+  private checkingEar = $state.raw<Promise<void> | null>(null);
+  earError = $state.raw<{ project: Project; ear: RackEars; key: keyof RackEars; text: string } | null>(null);
+  current = $derived(!this.checkingEar && this.project === this.made);
+
+  // Apply measurements in order. A reset or another document replaces the ear being edited.
+  async editEar(ear: RackEars, key: keyof RackEars, value: number | boolean) {
+    const active = () => this.doc?.project.ears.includes(ear);
+    const check = this.checkingEar = Promise.resolve(this.checkingEar).then(async () => {
+      if (!active()) return;
+      // The other seat's measurement is offered only when a switch needs a different screw.
+      const switching = (key === 'head' && !ear.flat) || (key === 'countersink' && ear.flat);
+      const change = switching ? { [key]: value, flat: !ear.flat } : { [key]: value };
+      let project, issue;
+      do {
+        project = this.project!;
+        issue = await engine.checkEar(project, { ...ear, ...change });
+        if (!active()) return;
+      } while (project !== this.project);
+      this.earError = issue ? { project, ear, key: switching ? 'flat' : key, text: describe(issue) } : null;
+      if (!issue) Object.assign(ear, change);
+    }).catch((e) => {
+      if (active()) this.earError = { project: this.project!, ear, key, text: message(e) };
+    });
+    await check;
+    if (this.checkingEar === check) this.checkingEar = null;
+  }
 
   get grams() {
-    return (this.design?.meshes ?? []).reduce((sum, m) => sum + m.grams, 0);
+    return (this.design?.meshes ?? []).reduce((sum, m) => sum + (m.bed === 'mill' ? 0 : m.grams), 0);
   }
 
   /** Reads the whole document, so an effect that calls this re-runs on any change. */
@@ -363,7 +437,7 @@ class Studio {
 
   holes({ row, device }: Place): Hole[] {
     const { rows, holes } = this.doc!.project;
-    return holes.filter((h) => h.model === rows[row]?.devices[device]);
+    return rows[row]?.racked ? [] : holes.filter((h) => h.model === rows[row]?.devices[device]);
   }
 
   /** A hole for a cable through the faceplate, in the device's frame: `x` from its middle, `y` up from its bottom. */
@@ -513,15 +587,28 @@ class Studio {
 
   async exportAll() {
     // The design as it is now: one that replaces it while we wait isn't what was asked for.
-    const [made, { meshes }] = [this.made!, this.design!];
+    const [made, { meshes, panel, rows }] = [this.made!, this.design!];
     const { name, models } = this.doc!;
     const names = meshes.map(partName);
-    const settings = JSON.stringify(made, (_, v) => typeof v === 'string' ? models[v]?.name ?? v : v, 2);
+    // The rack keeps the preferred stock. The machining record needs the actual stock in this export.
+    const ears = made.ears.map((ear) => {
+      const index = made.rows.findIndex((r) => r.racked && r.devices[0] === ear.model);
+      return { ...ear, ...rows[index]?.bracket };
+    });
+    const settings = JSON.stringify({ ...made, ears }, (_, v) => typeof v === 'string' ? models[v]?.name ?? v : v, 2);
     this.exporting = true;
     try {
-      const fine = this.unfinished(await engine.finished(meshes, made.build.round));
+      const fine = await engine.finished(meshes, made.build.round);
+      if (!this.ready(fine)) return;
       const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n\n`
-        + 'Print each part as it lies in its file, without supports.\n\n'
+        + `Rails span ${mm(panel.overallWidth, 2)} outside to outside. Panels with ears span ${mm(panel.width, 2)}.\n\n`
+        + (fine.some((m) => m.bed !== 'mill') ? 'Print each STL as it lies in its file, without supports.\n\n' : '')
+        + (fine.some((m) => m.bed === 'side')
+          ? `Printed rack ears fit a ${mm(panel.railOpening, 2)} opening. Verify screw clearance and strength before use.\n\n` : '')
+        + (fine.some((m) => m.bed === 'mill')
+          ? `Machine the STEP-only ears for a ${mm(panel.railOpening, 2)} opening with ${mm(panel.holeSpacing, 2)} between rail holes.\n`
+            + 'Verify both sides, hole spacing, pads, screw seats, thread depth and rails before cutting.\n\n'
+          : '')
         + `Its settings, in millimeters and degrees:\n${settings}\n`;
       const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(made, mesh) }));
       download(`${slug(name)}.zip`, await packParts(parts, readme));
@@ -532,17 +619,23 @@ class Studio {
     }
   }
 
-  /** A part as an STL, once it's finished: the mesh on screen may be as built still. */
+  /** The part as requested, even if its model changes before the file is ready. */
   async exportPart(part: PartMesh) {
-    const [made, name] = [this.made!, fileName(part)];
-    const [m] = this.unfinished(await engine.finished([part], made.build.round));
-    download(name, stl(m, madeWith(made, m)));
+    const [made, name] = [this.made!, slug(partName(part))];
+    const [m] = await engine.finished([part], made.build.round);
+    if (!this.ready([m])) return;
+    if (m.bed === 'mill') download(`${name}.step`, new TextEncoder().encode(m.step!));
+    else download(`${name}.stl`, stl(m, madeWith(made, m)));
   }
 
-  private unfinished(meshes: PartMesh[]): PartMesh[] {
+  private ready(meshes: PartMesh[]): boolean {
+    if (meshes.some((m) => m.bed === 'mill' && !m.step)) {
+      this.notice = { text: 'Couldn’t write a rack ear as STEP. Try exporting again.' };
+      return false;
+    }
     const sharp = meshes.filter((m) => !m.step).length;
     if (sharp) this.notice = { text: `Couldn’t finish ${sharp} of ${meshes.length} parts: they’re exported as built, sharp, with no STEP file.` };
-    return meshes;
+    return true;
   }
 
   /** The id of the model at a place in the design, which can lag the project as it is. */
@@ -613,27 +706,31 @@ export function partName(m: Pick<PartMesh, 'row' | 'device'> & { kind: PartKind 
   const name = studio.doc?.models[studio.designed(m.row, m.device) ?? '']?.name;
   const named = (studio.made?.rows[m.row]?.devices ?? []).filter((id) => studio.doc?.models[id]?.name === name);
   const which = name && named.length > 1 ? `${name} (${m.device! + 1})` : name;
-  return [`Panel ${rowNumber(m.row)}`, KINDS[m.kind], which].filter(Boolean).join(' · ');
+  const place = studio.made?.rows[m.row]?.racked ? `Rack device ${m.row + 1}` : `Panel ${rowNumber(m.row)}`;
+  return [place, KINDS[m.kind], which].filter(Boolean).join(' · ');
 }
 
 /** A panel's number, counting panels only: devices on their own rack ears sit between them. */
 export const rowNumber = (row: number) => studio.doc!.project.rows.slice(0, row + 1).filter((r) => !r.racked).length;
 
-const fileName = (m: PartMesh) => `${slug(partName(m))}.stl`;
-
 // The STL header has 80 bytes for the most important settings.
 function madeWith({ fit, build, overrides, rows }: Project, m: PartMesh): string {
+  if (m.bed === 'side') return `SnugRack ${import.meta.env.VERSION} FDM rack ear, print on its L-shaped side`;
   const own = m.device === null ? undefined : overrides.find((o) => o.model === rows[m.row]?.devices[m.device!]);
   return `SnugRack ${import.meta.env.VERSION} nest ${fit.nest} cage ${own?.cage ?? fit.cage} collar ${fit.collar} wall ${own?.wall ?? build.wall} air ${own?.air ?? build.air}`;
 }
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-const mm = (v: number) => `${v.toFixed(1)} mm`;
+const mm = (v: number, precision = 1) => `${v.toFixed(precision)} mm`;
 const round = (v: number) => Math.round(v * 10) / 10;
 
 export function describe(issue: Issue): string {
   switch (issue.kind) {
+    case 'railWidth':
+      return `Use rails at least ${mm(issue.min)} wide to clear the mounting holes.`;
+    case 'railOpening':
+      return 'Leave an opening between the rails. The overall width must exceed the width of both rails together.';
     case 'missingModel':
       if (studio.files.has(issue.id)) return 'This device’s model is unreadable. Save rack keeps the original file.';
       if (studio.doc?.models[issue.id]?.link?.startsWith('https://')) return 'Couldn’t download the model. Try again or reopen the rack.';
@@ -644,6 +741,34 @@ export function describe(issue: Issue): string {
       return `Left out: it needs ${mm(issue.height)} of height but the panel has ${mm(issue.row)}. Make the panel taller.`;
     case 'tooWide':
       return `Left out: it needs ${mm(issue.width)} across but there’s ${mm(issue.room)} left. Move it to another panel, or make the rack wider.`;
+    case 'earClearance':
+      return `Each side needs ${mm(issue.need, 2)} to clear the rail and has ${mm(issue.room, 2)}. Check the rack opening and screw dimensions.`;
+    case 'earStock':
+      return 'Check the device width. Use at least 0.5 mm for the thickness and, for machining, the inside radius.';
+    case 'earBore':
+      return 'Use a bore of at least 1 mm.';
+    case 'earHead':
+      return 'Head height must be zero or more, including the washer.';
+    case 'earSink':
+      return `Use a countersink at least ${mm(issue.min)} wide for this bore.`;
+    case 'earPads':
+      return 'Use zero pad depth for flat sides. Pads must be at least 0.1 mm deep and fit within the case.';
+    case 'earPadWidth':
+      return `Make the pad at least ${mm(issue.min)} wide to leave material around the screw holes.`;
+    case 'earPadLength':
+      return `Use a pad at least ${mm(issue.min)} long to span both holes, or zero for separate pads.`;
+    case 'earPadRadius':
+      return `Use a pad radius between zero and ${mm(issue.max)}.`;
+    case 'earPitch':
+      return `Space the holes at least ${mm(issue.min)} apart to keep the seats and pads clear of each other.`;
+    case 'earRows':
+      return `Space the rows at least ${mm(issue.min)} apart, or set row spacing to zero for a single row.`;
+    case 'earDepth':
+      return issue.first >= issue.last ? 'The device is too shallow for these holes and the inside corner.'
+        : `Keep both hole centers between ${mm(issue.first)} and ${mm(issue.last)} from the front of the case.`;
+    case 'earOffset':
+      return issue.max < 0 ? 'The holes or pads are taller than the mounting surface.'
+        : `Keep the hole pattern within ${mm(issue.max)} of mid-height or reduce the row spacing, pad or seat diameter.`;
     case 'unlatched': {
       const { need, room } = issue;
       const why =

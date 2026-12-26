@@ -20,8 +20,8 @@ use wasm_bindgen::prelude::*;
 
 use mesh::Orientation;
 use mount::{DeviceFit, Profile};
-use project::{Build, Project, Settings};
-use rack::Assembly;
+use project::{Build, Project, RackEars, Settings};
+use rack::{Assembly, Issue};
 
 /// A device model in its own frame (see [`mesh`]), ready to design mounts for.
 pub struct Device {
@@ -58,7 +58,8 @@ impl Device {
 
     /// A model scaled to nothing has no outline to fit.
     fn fit(&self, mut settings: Settings) -> Option<Rc<DeviceFit>> {
-        // Rounding and the printer bed affect the finished parts alone.
+        // Layout and finishing edits can reuse the same device fit.
+        settings.fit.rail = 0.0;
         settings.build = Build { round: true, split: true, bed: [0.0; 3], ..settings.build };
         cached(&self.fitted, settings, || DeviceFit::new(&self.profile, &settings).map(Rc::new))
     }
@@ -98,6 +99,22 @@ impl Models {
 
     pub fn remove(&mut self, id: &str) {
         self.0.remove(id);
+    }
+
+    /// Validate a measurement before replacing a working bracket. No solids need to be built.
+    #[wasm_bindgen(js_name = checkEar)]
+    pub fn check_ear(&self, project: Ts<Project>, ear: Ts<RackEars>) -> Result<Option<Ts<Issue>>, JsError> {
+        let project = project.to_rust()?;
+        let ear = ear.to_rust()?;
+        let Some(device) = self.0.get(&ear.model) else { return Ok(None) };
+        let fits = |e: &RackEars| e.fit(&device.profile, &project);
+        // A saved rack may already have several conflicts. Let the user repair it one measurement at a time.
+        if let Err(issue) = fits(&ear)
+            && project.ears.iter().any(|e| e.model == ear.model && fits(e).is_ok())
+        {
+            return Ok(Some(Ts::from_rust(&issue)?));
+        }
+        Ok(None)
     }
 
     pub fn generate(&self, project: Ts<Project>) -> Result<Ts<Assembly>, JsError> {

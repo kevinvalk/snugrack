@@ -9,7 +9,7 @@ import wasm from 'occt-wasm/dist/occt-wasm.wasm?url';
 import type { P2, Part, Solid } from '../wasm/snugrack.js';
 
 /** We keep the original solid to cut holes from. Finishing and edge inspection use its exact print frame. */
-type Source = { shape: Uint8Array; transform: number[]; volume: number; size: Built['size'] };
+type Source = { shape: Uint8Array; transform: number[]; volume: number; size: Built['size']; bed: Part['bed'] };
 
 export type Job =
   | { bed: Part['bed']; tree: string }
@@ -26,13 +26,13 @@ export type Skip = 'chamfers' | Span[];
 /** Why an edge is no corner we round; null for one that is. */
 export type Why = { why: string | null };
 
-/** A built part, oriented for printing and centered on the bed. */
+/** A part in its export frame, centered on the print bed or relative to the chassis for machining. */
 export type Built = {
   positions: Float32Array;
   indices: Uint32Array;
-  /** Print frame to the part's own, column-major. */
+  /** Export frame to the part's own, column-major. */
   placement: number[];
-  /** Print size: x, y, z. */
+  /** Extents along x, y, z. */
   size: [number, number, number];
   /** Filament, for PLA or PETG. */
   grams: number;
@@ -116,40 +116,37 @@ function build(job: Job): Built | Finished | Why {
         const [edge] = edges(solid, []).sort((p, q) => off(job.at, p) - off(job.at, q));
         return { why: edge && off(job.at, edge) < 0.05 ? (edge.why ?? null) : 'no straight edge of the part as built runs here' };
       }
-      const done = job.round ? rounded(solid, job.source, job.skip) : { solid };
+      // On the mill every radius belongs to the design, including the inside corner that clears the rail.
+      const done = job.round && job.source.bed !== 'mill' ? rounded(solid, job.source, job.skip) : { solid };
       const step = quietly(() => k.exportStep(done.solid));
       return done.mesh ? { ...geometry(done.mesh), step } : { step };
     }
 
-    const whole = 'base' in job ? k.cutAll(k.fromBREPBinary(job.base), evaluate(JSON.parse(job.holes))) : one(evaluate(JSON.parse(job.tree)));
+    const mill = job.bed === 'mill';
+    const whole = 'base' in job
+      ? k.cutAll(k.fromBREPBinary(job.base), evaluate(JSON.parse(job.holes)))
+      : one(evaluate(JSON.parse(job.tree), mill));
     const solids = k.getSubShapes(k.unifySameDomain(whole), 'solid');
     if (solids.length !== 1) throw new Error(`The CAD kernel built ${solids.length} pieces of this part, not one.`);
     const [solid] = solids;
-    // Turned bed down and centered in the kernel's doubles: the mesh we hand out is float32, and moving it after
-    // that would round vertices onto each other. Where the part as built goes, the finished one does too: rounding
-    // takes nothing off its ends that matters.
-    const r = TURN[job.bed];
     const box = k.getBoundingBox(solid);
     // Pieces that should meet and don't quite, the kernel joins all the same, by taking whatever lies that near
     // for one, and such a part rounds no more. Its loose box is the precise one and as much again all round.
     const loose = k.getBoundingBox(solid, { precise: false });
     const stretched = (loose.xmax - loose.xmin - (box.xmax - box.xmin)) / 2;
-    // Each row of the turn picks one axis, maybe reversed, so the turned box is the box's sides rearranged.
-    const [lo, hi] = [[box.xmin, box.ymin, box.zmin], [box.xmax, box.ymax, box.zmax]];
-    const turned = r.map((row) => {
-      const [i, sign] = [row.findIndex((c) => c !== 0), row.find((c) => c !== 0)!];
-      return sign > 0 ? [lo[i], hi[i]] : [-hi[i], -lo[i]];
-    });
-    const t = [-(turned[0][0] + turned[0][1]) / 2, -(turned[1][0] + turned[1][1]) / 2, -turned[2][0]];
-    // A rigid move can share all the original surfaces, which the kernel rounds much faster.
-    const transform = r.flatMap((row, i) => [...row, t[i]]);
-    const mesh = welded(k.meshShape(k.located(solid, transform), TESSELLATION));
-    const size = turned.map(([a, b]) => b - a) as Built['size'];
-    const source = { shape: k.toBREPBinary(solid), transform, size, volume: mesh.volume };
+    if (mill && (stretched > SOUND || !k.isValid(solid))) throw new Error('The CAD kernel couldn’t make a sound rack ear. Check its dimensions.');
 
-    // Undo the translation, then the turn. Its inverse is its transpose.
-    const back = [0, 1, 2].map((j) => -r.reduce((sum, row, i) => sum + row[j] * t[i], 0));
-    const placement = [...r.flatMap((row) => [...row, 0]), ...back, 1];
+    // Center printed parts on the bed in the kernel's doubles. Moving a float32 mesh can round vertices onto
+    // each other. Only front-down parts turn over about X. On the mill we keep the case datum for CAM.
+    const s = job.bed === 'front' ? -1 : 1;
+    const x = mill ? 0 : (box.xmin + box.xmax) / 2;
+    const y = mill ? 0 : (box.ymin + box.ymax) / 2;
+    const z = mill ? 0 : s === 1 ? box.zmin : box.zmax;
+    const transform = [1, 0, 0, -x, 0, s, 0, -s * y, 0, 0, s, -s * z];
+    const placement = [1, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0, x, y, z, 1];
+    const mesh = welded(k.meshShape(k.located(solid, transform), TESSELLATION));
+    const size: Built['size'] = [box.xmax - box.xmin, box.ymax - box.ymin, box.zmax - box.zmin];
+    const source = { shape: k.toBREPBinary(solid), transform, size, volume: mesh.volume, bed: job.bed };
     return { ...geometry(mesh), placement, size, stretched: stretched > SOUND ? stretched : 0, source };
   } finally {
     k.releaseSince(start);
@@ -239,38 +236,33 @@ function welded({ positions, indices }: { positions: Float32Array; indices: Uint
 const one = (shapes: ShapeHandle[]) => (shapes.length === 1 ? shapes[0] : k.fuseAll(shapes));
 
 /** The shapes whose union `s` is: they stay apart until something needs them as one, and cut all at once. */
-function evaluate(s: Solid): ShapeHandle[] {
+function evaluate(s: Solid, mill = false): ShapeHandle[] {
+  const shapes = (child: Solid) => evaluate(child, mill);
   switch (s.op) {
     case 'extrude':
-      return prism(s);
+      return prism(s, mill);
     case 'loft':
       return [loft(s.rings)];
     case 'revolve': {
       // Turned round y, which then becomes z.
-      const turned = sketched((wire) => k.revolve(k.makeFace(wire(s.contour)), { point: v([0, 0]), direction: v([0, 1]) }, 2 * Math.PI));
+      const turned = sketched((wire) => k.revolve(k.makeFace(wire(s.contour)), { point: v([0, 0]), direction: v([0, 1]) }, 2 * Math.PI), mill);
       return [k.translate(k.transform(turned, AXIS.x), s.at[0], s.at[1], 0)];
     }
     case 'union':
-      return s.children.flatMap(evaluate);
+      return s.children.flatMap(shapes);
     case 'difference': {
-      const [base, tools] = [one(evaluate(s.base)), s.cut.flatMap(evaluate)];
+      const [base, tools] = [one(shapes(s.base)), s.cut.flatMap(shapes)];
       return [tools.length ? k.cutAll(base, tools) : base];
     }
     case 'label':
-      return evaluate(s.solid);
+      return shapes(s.solid);
   }
 }
 
 // Prism profiles use cyclic axes: X -> (y, z), Y -> (z, x). Row-major, three by four.
-/** How each face is turned onto the bed, row by row: the back faces -z already; the front turns over about X. */
-const TURN: Record<Part['bed'], number[][]> = {
-  back: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-  front: [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
-};
-
 const AXIS = { x: [0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0], y: [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0] };
 
-function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>): ShapeHandle[] {
+function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>, mill: boolean): ShapeHandle[] {
   // An outline that runs out to a point and back the same way encloses nothing there.
   const spikeless = (c: P2[]) => {
     c = [...c];
@@ -291,14 +283,16 @@ function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>): S
     const solid = sketched((wire) => {
       const face = mine.length ? k.addHolesInFace(k.makeFace(wire(o)), mine.map(wire)) : k.makeFace(wire(o));
       return k.extrude(face, 0, 0, hi - lo);
-    });
+    }, mill);
     const moved = k.translate(solid, 0, 0, lo);
     return axis === 'z' ? moved : k.transform(moved, AXIS[axis]);
   });
 }
 
 // If a sketch fails at a cusp, the original chords still describe the outline.
-function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle): ShapeHandle {
+function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle, mill = false): ShapeHandle {
+  const sketch = (c: P2[]) => k.makeWire(fit(c, mill).map((s) => (s.m ? k.makeArcEdge(v(s.a), v(s.m), v(s.b)) : k.makeLineEdge(v(s.a), v(s.b)))));
+  if (mill) return build(sketch);
   try {
     const solid = build(sketch);
     if (k.isValid(solid)) return solid;
@@ -309,10 +303,9 @@ function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle): Shape
 }
 
 const polyline = (c: number[][]) => k.makeWire(c.map((p, i) => k.makeLineEdge(v(p), v(c[(i + 1) % c.length]))));
-const sketch = (c: P2[]) => k.makeWire(fit(c).map((s) => (s.m ? k.makeArcEdge(v(s.a), v(s.m), v(s.b)) : k.makeLineEdge(v(s.a), v(s.b)))));
 
 /** A sketch back from an outline: its points, chords of what it stands for, as lines and arcs, each as long as fits. */
-function fit(points: P2[]): Segment[] {
+function fit(points: P2[], mill: boolean): Segment[] {
   const c = points.filter((p, i) => dist(p, points[(i + 1) % points.length]) > 1e-6);
   const n = c.length;
   const at = (i: number) => c[((i % n) + n) % n];
@@ -337,7 +330,7 @@ function fit(points: P2[]): Segment[] {
     let sign = 0;
     for (let q = i; q <= j; q++) {
       const mid = [(at(q)[0] + at(q + 1)[0]) / 2, (at(q)[1] + at(q + 1)[1]) / 2];
-      if (Math.abs(dist(at(q), o) - r) > ARC || (q < j && Math.abs(dist(mid, o) - r) > ARC)) return null;
+      if (Math.abs(dist(at(q), o) - r) > (mill ? 1e-6 : ARC) || (q < j && Math.abs(dist(mid, o) - r) > ARC)) return null;
       const t = q > i && q < j ? Math.sign(turn(q)) : 0;
       if (sign && t && t !== sign) return null;
       sign ||= t;
@@ -348,9 +341,12 @@ function fit(points: P2[]): Segment[] {
     if (r > 2000 || Math.abs(to - from) > 1.9 * Math.PI) return null;
     return [o[0] + r * Math.cos((from + to) / 2), o[1] + r * Math.sin((from + to) / 2)];
   };
-  // From the sharpest corner, so runs end where the outline does.
+  // The sharpest turn of a slot can be halfway through an arc, leaving one or two chords at the seam.
+  // Machined outlines already start on a segment boundary. On scanned outlines find the sharpest corner.
   let start = 0;
-  for (let i = 1; i < n; i++) if (Math.abs(turn(i)) > Math.abs(turn(start))) start = i;
+  if (!mill) {
+    for (let i = 1; i < n; i++) if (Math.abs(turn(i)) > Math.abs(turn(start))) start = i;
+  }
   const out: Segment[] = [];
   for (let i = start; i < start + n; ) {
     let j = i + 1;

@@ -180,11 +180,11 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   await device.dispatchEvent('dragend');
   await nav.getByRole('listitem').last().dispatchEvent('drop');
 
-  // The rack survives a reload: the project from localStorage, the model from IndexedDB. A setting
-  // saved empty, as an emptied field once could, takes its default again.
+  // The rack survives a reload from localStorage and IndexedDB, even with missing or empty settings.
   await page.evaluate(() => {
     const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
     doc.project.fit.preload = null;
+    delete doc.project.fit.rail;
     localStorage.setItem('snugrack.doc', JSON.stringify(doc));
   });
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -195,6 +195,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   // A setting that isn't its default says so and goes back on its own; a section's go back together, after asking,
   // and then there's nothing to put back.
   const preload = page.getByLabel(/^Tongue preload/);
+  assert.equal(await panel.getByLabel(/^Rail clearance/).inputValue(), '2');
   const fallback = await preload.inputValue();
   const back = panel.getByRole('button', { name: `Put Tongue preload back to ${fallback} mm` });
   assert.equal(await back.count(), 0);
@@ -321,7 +322,7 @@ test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => 
   await page.keyboard.press('ArrowDown');
   assert.equal(oneLine(await nav.locator('[aria-current=true]').textContent()), 'cage');
   await page.keyboard.press('ArrowUp');
-  await designed(page, () => panel.getByLabel('Place').selectOption({ label: 'On its own rack ears' }));
+  await designed(page, () => panel.getByLabel('Place').selectOption({ label: 'On rack ears' }));
   assert.deepEqual(await order(), ['Panel 1 1U', 'Panel 2 1U', 'Panel 3 1U', 'Switch 1U']);
   // The layout removes things too, with the Delete key or the button that shows on hover, and the focus stays in it.
   await nav.getByRole('button', { name: /^Hole 1/ }).focus();
@@ -752,6 +753,356 @@ test('a device with its own settings', { timeout: 120_000 }, async () => {
   await page.close();
 });
 
+test('machined rack ears export as STEP with the case as datum', { timeout: 120_000 }, async () => {
+  const page = await open();
+  const panel = page.getByRole('complementary');
+  await designed(page, () => panel.getByRole('combobox', { name: 'Width' }).selectOption({ label: 'Custom' }));
+  await designed(page, () => panel.getByLabel('Rail opening').fill('338.02'));
+  await page.getByRole('button', { name: 'Add rack device' }).click();
+  const menu = page.locator('#add-rack');
+  const model = process.env.SNUGRACK_MODELS?.split(',').find((path) => basename(path) === 'USW-Pro-Max-16-PoE.glb');
+  if (model) await designed(page, () => menu.locator('input[type=file]').setInputFiles(model));
+  else {
+    await designed(page, () => menu.getByRole('button', { name: 'New box' }).click());
+    await panel.getByLabel('Name').fill('USW-Pro-Max-16-PoE');
+    await panel.getByLabel('Width').fill('325.14');
+    await designed(page, () => panel.getByLabel('Width').press('Tab'));
+  }
+  const enable = panel.getByLabel('Generate rack ears');
+  const change = async (label: string, value: string) => {
+    const input = panel.getByLabel(label);
+    await input.fill(value);
+    await input.press('Tab');
+  };
+  const seat = panel.getByLabel('Screw seat');
+  const pads = panel.locator('summary').filter({ hasText: 'Recess pad' });
+  assert.ok(!await enable.isChecked());
+  await designed(page, () => enable.check());
+  assert.deepEqual(await problems(page), []);
+  await page.screenshot({ path: 'test-results/machined-ears.png' });
+  await pads.click();
+  assert.match(oneLine(await panel.innerText()), /Pad start 21\.90 mm/);
+  const files = unzipSync(await download(page, /^All parts/));
+  const left = 'rack-device-1-left-ear-usw-pro-max-16-poe.step';
+  const right = left.replace('left', 'right');
+  assert.deepEqual(Object.keys(files).sort(), [left, right, 'settings.txt']);
+  assert.match(Buffer.from(files['settings.txt']).toString(), /338\.02 mm opening with 352\.27 mm/);
+  assert.deepEqual(files[left], files[right]);
+  assert.deepEqual(await download(page, /Left ear/), Buffer.from(files[left]));
+  using kernel = await OcctKernel.init();
+  const ear = kernel.importStep(Buffer.from(files[right]).toString());
+  assert.ok(kernel.isValid(ear));
+  assert.equal(kernel.getSubShapes(ear, 'solid').length, 1);
+  const box = kernel.getBoundingBox(ear);
+  assert.ok(Math.abs(box.xmax - 59) < 0.001 && Math.abs(box.zmin + 2) < 0.001 && Math.abs(box.zmax - 25.44) < 0.001);
+  const checkPad = (part: typeof ear, depth: number, inset: number) => {
+    const below = kernel.translate(kernel.makeBox(62, 50, 3), -1, -25, -3 - depth);
+    const island = kernel.getBoundingBox(kernel.common(part, below));
+    assert.ok(Math.abs(island.xmin - 21.9) < 0.001 && Math.abs(island.xmax - 56.9) < 0.001);
+    assert.ok(Math.abs(island.ymin + 6.5 - inset) < 0.001 && Math.abs(island.ymax - 6.5 + inset) < 0.001);
+  };
+  checkPad(ear, 1.99, 0);
+  const slot = (r: number, travel: number) => Math.PI * r ** 2 + 2 * r * travel;
+  const angle = 3 * (59 + box.zmax - 3) + 2.5 ** 2 * (1 - Math.PI / 4);
+  const corner = 3 * 1.5 ** 2 * (1 - Math.PI / 4);
+  const pad = 2 * (35 * 13 - (4 - Math.PI) * 3 ** 2);
+  const cone = Math.PI * (4.2 - 2.25) / 3 * (4.2 ** 2 + 4.2 * 2.25 + 2.25 ** 2);
+  const removed = cone + Math.PI * 2.25 ** 2 * (5 - (4.2 - 2.25));
+  // Both the flange and the arm end in a pair of R1.5 corners.
+  const rear = kernel.translate(kernel.makeBox(2, 50, 5), 57.5, -25, -1);
+  assert.ok(Math.abs(kernel.getVolume(kernel.common(ear, rear)) - (1.5 * 43.65 * 3 - 2 * corner)) < 0.001);
+  const volume = angle * 43.65 + pad - 2 * (removed + 3 * slot(3.3, 3) + 2 * corner);
+  assert.ok(Math.abs(kernel.getVolume(ear) - volume) < 0.001, `${kernel.getVolume(ear)} vs ${volume}`);
+  const middle = kernel.translate(kernel.makeCylinder(1, 0.6), 39.4, 0, -0.7);
+  assert.ok(kernel.getVolume(kernel.common(ear, middle)) > 1.88);
+  const fdm = panel.getByLabel('Optimize for FDM');
+  assert.ok(!await fdm.isChecked());
+  await designed(page, () => fdm.check());
+  assert.deepEqual(await problems(page), []);
+  await page.reload();
+  await designed(page);
+  await page.getByRole('navigation').getByRole('button', { name: /USW-Pro/ }).click();
+  assert.ok(await fdm.isChecked());
+  await page.screenshot({ path: 'test-results/fdm-ears.png' });
+  await pads.click();
+  const printed = unzipSync(await download(page, /^All parts/));
+  const stl = Buffer.from(printed[right.replace('.step', '.stl')]);
+  assert.deepEqual(await download(page, /Right ear/), stl);
+  const { leaks, zmin, zmax } = inspect(stl);
+  assert.equal(leaks, 0);
+  assert.ok(zmin === 0 && Math.abs(zmax - 43.65) < 0.001);
+  const reinforced = kernel.importStep(Buffer.from(printed[right]).toString());
+  assert.ok(kernel.isValid(reinforced));
+  assert.equal(kernel.getSubShapes(reinforced, 'solid').length, 1);
+  for (const depth of [0.1, 1, 1.99]) checkPad(reinforced, depth, depth);
+  const reach = box.zmax - 19 - 3 - 0.25;
+  for (const y of [-20, 20]) {
+    const slice = kernel.translate(kernel.makeBox(1, 0.1, 12), 40, y, -1);
+    assert.ok(Math.abs(kernel.getBoundingBox(kernel.common(reinforced, slice)).zmax - 3 - reach) < 0.001);
+  }
+  // Each pad chamfer removes a 2 × 2 triangle along the 29 mm straight, plus a wedge at each R3 corner.
+  const wedge = 8 ** 1.5 / 3 - (9 * Math.acos(1 / 3) - Math.sqrt(8)) / 2;
+  const chamfer = (reach ** 2 / 2 - 2.5 ** 2 * (1 - Math.PI / 4)) * 43.65;
+  // Subtract the tapered rib's overlap with the corner and the rounding at the back.
+  const rib = reach * ((3 + reach / 2) * 56 - 3 * reach / 2 - reach ** 2 / 3 - corner / 3);
+  const expected = volume + chamfer + 2 * (rib - 29 * 2 - 2 * wedge);
+  assert.ok(Math.abs(kernel.getVolume(reinforced) - expected) < 0.001, String(kernel.getVolume(reinforced) - expected));
+  await change('Pad width', '9');
+  await panel.getByRole('alert').filter({ hasText: /9\.5 mm wide/ }).waitFor();
+  assert.equal(await panel.getByLabel('Pad width').inputValue(), '13');
+  await change('Pad length', '26');
+  await panel.getByRole('alert').filter({ hasText: /span both holes/ }).waitFor();
+  assert.equal(await panel.getByLabel('Pad length').inputValue(), '35');
+  assert.deepEqual(await problems(page), []);
+  await designed(page, () => fdm.uncheck());
+  await designed(page, () => change('Pad width', '9'));
+  await fdm.click();
+  await panel.getByRole('alert').filter({ hasText: /9\.5 mm wide/ }).waitFor();
+  assert.ok(!await fdm.isChecked());
+  await designed(page, () => change('Pad width', '13'));
+  await pads.click();
+  await designed(page, () => seat.selectOption('flat'));
+  const plain = kernel.importStep((await download(page, /Right ear/)).toString());
+  assert.ok(Math.abs(kernel.getVolume(plain) - volume - 2 * (removed - 5 * Math.PI * 2.25 ** 2)) < 0.001);
+  for (const x of [28.4, 50.4]) {
+    const stock = kernel.translate(kernel.makeBox(8, 8, 4), x - 4, -4, -1.5);
+    const bore = kernel.getBoundingBox(kernel.cut(stock, plain));
+    assert.ok(Math.abs(bore.xmin - x + 2.25) < 0.001 && Math.abs(bore.xmax - x - 2.25) < 0.001);
+    assert.ok(Math.abs(bore.ymin + 2.25) < 0.001 && Math.abs(bore.ymax - 2.25) < 0.001);
+  }
+  await designed(page, () => change('Head height', '4'));
+  assert.deepEqual(await problems(page), []);
+  assert.equal(await panel.getByLabel('Thickness').inputValue(), '3');
+  const fitted = unzipSync(await download(page, /^All parts/));
+  const thin = kernel.importStep(Buffer.from(fitted[right]).toString());
+  const arm = kernel.translate(kernel.makeBox(1, 1, 6), 15, 0, -1);
+  const thickness = +kernel.getBoundingBox(kernel.common(thin, arm)).zmax.toFixed(2);
+  assert.ok(thickness >= 2.18 && thickness <= 2.19);
+  assert.ok((await panel.innerText()).includes(`${thickness} mm thick`));
+  assert.ok(Buffer.from(fitted['settings.txt']).toString().includes(`"thickness": ${thickness},`));
+  await change('Head height', '7');
+  await panel.getByRole('alert').filter({ hasText: /clear the rail/ }).waitFor();
+  assert.equal(await panel.getByLabel('Head height').inputValue(), '4');
+  await page.screenshot({ path: 'test-results/machined-ears-fit.png' });
+  await designed(page, () => seat.selectOption('countersunk'));
+  assert.match(await panel.innerText(), /3 mm thick/);
+  await panel.locator('summary').filter({ hasText: 'Device holes' }).click();
+  await designed(page, () => change('Above center', '2'));
+  assert.deepEqual(await problems(page), []);
+  await page.getByLabel('Explode').fill('1');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.screenshot({ path: 'test-results/machined-ears-back.png' });
+  const pair = unzipSync(await download(page, /^All parts/));
+  for (const [file, y] of [[left, -2], [right, 2]] as const) {
+    const side = kernel.importStep(Buffer.from(pair[file]).toString());
+    assert.ok(kernel.isValid(side));
+    assert.ok(Math.abs(kernel.getVolume(side) - volume) < 0.001);
+    for (const x of [28.4, 50.4]) {
+      const plug = kernel.translate(kernel.makeCylinder(2.24, 7), x, y, -3);
+      assert.equal(kernel.getSubShapes(kernel.common(side, plug), 'solid').length, 0);
+    }
+  }
+  await designed(page, () => enable.uncheck());
+  // A screw saved in a wider rack may no longer fit. Offer its measurement when switching seats fails.
+  await page.evaluate(() => {
+    const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
+    doc.project.ears[0].head = 7;
+    delete doc.project.ears[0].fdm;
+    localStorage.setItem('snugrack.doc', JSON.stringify(doc));
+  });
+  await page.reload();
+  await designed(page);
+  await page.getByRole('navigation').getByRole('button', { name: /USW-Pro/ }).click();
+  await designed(page, () => enable.check());
+  assert.equal(await panel.getByLabel('Countersink').inputValue(), '8.4');
+  await seat.selectOption('flat');
+  await panel.getByRole('alert').filter({ hasText: /clear the rail/ }).waitFor();
+  assert.equal(await seat.inputValue(), 'countersunk');
+  assert.ok(await panel.getByLabel('Head height').isVisible());
+  await designed(page, () => change('Head height', '3'));
+  assert.equal(await seat.inputValue(), 'flat');
+  await designed(page, () => seat.selectOption('countersunk'));
+  await pads.click();
+  await designed(page, () => change('Pad depth', '0'));
+  const flat = kernel.importStep((await download(page, /Right ear/)).toString());
+  assert.ok(kernel.isValid(flat) && Math.abs(kernel.getBoundingBox(flat).zmin) < 0.001);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await seat.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/machined-ears-phone.png' });
+  await page.getByRole('button', { name: /^Export / }).click();
+  for (const area of [panel, page.locator('#export')]) {
+    assert.ok(await area.evaluate((e) => e.scrollWidth <= e.clientWidth), `${area} clips the ear settings or STEP dimensions`);
+  }
+  // Keep custom pads and the original rail coverage, even in a rack from before we saved pad length.
+  await page.evaluate(() => {
+    const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
+    delete doc.project.rails;
+    const [ear] = doc.project.ears;
+    delete ear.padLength;
+    delete ear.padRadius;
+    delete ear.flat;
+    Object.assign(ear, { padWidth: 9.6, padDepth: 0.8, offset: 0, countersink: 0, head: 3 });
+    localStorage.setItem('snugrack.doc', JSON.stringify(doc));
+  });
+  await page.reload();
+  await designed(page);
+  const old = kernel.importStep((await download(page, /Right ear/)).toString());
+  const oldBox = kernel.getBoundingBox(old);
+  assert.ok(kernel.isValid(old) && Math.abs(oldBox.xmax - 58) < 0.001 && Math.abs(oldBox.zmax - 22.315) < 0.001);
+  assert.equal(kernel.getSubShapes(kernel.common(old, middle), 'solid').length, 0);
+
+  // The first preset had two pads. The next had a shallow island with either screw seat.
+  for (const [padLength, countersink] of [[0, 0], [34.6, 0], [34.6, 8.4]]) {
+    await page.evaluate((pad) => {
+      const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
+      delete doc.project.ears[0].flat;
+      Object.assign(doc.project.ears[0], pad);
+      localStorage.setItem('snugrack.doc', JSON.stringify(doc));
+    }, { padLength, padWidth: padLength ? 12.6 : 9.4, padRadius: padLength ? 3 : 0, padDepth: 0.8, countersink });
+    await page.reload();
+    await designed(page);
+    const updated = kernel.importStep((await download(page, /Right ear/)).toString());
+    assert.ok(kernel.getVolume(kernel.common(updated, middle)) > 1.88);
+    assert.ok(Math.abs(kernel.getBoundingBox(updated).zmax - oldBox.zmax) < 0.001);
+    const [saved] = await page.evaluate(() => JSON.parse(localStorage.getItem('snugrack.doc')!).project.ears);
+    assert.deepEqual([saved.padLength, saved.padWidth, saved.padDepth, saved.padRadius, saved.flat, saved.countersink],
+      [35, 13, 2, 3, countersink === 0, 8.4]);
+  }
+  // An older project can already have several conflicts. Fixing the first must expose the next.
+  await page.evaluate(() => {
+    const doc = JSON.parse(localStorage.getItem('snugrack.doc')!);
+    Object.assign(doc.project.ears[0], { padWidth: 5, padLength: 26 });
+    localStorage.setItem('snugrack.doc', JSON.stringify(doc));
+  });
+  await page.reload();
+  await designed(page);
+  await page.getByRole('navigation').getByRole('button', { name: /USW-Pro/ }).click();
+  assert.match(await panel.innerText(), /No ears.*5\.5 mm wide/);
+  await pads.click();
+  await designed(page, () => change('Pad width', '13'));
+  assert.match(await panel.innerText(), /No ears.*span both holes/);
+  await designed(page, () => change('Pad length', '35'));
+  assert.deepEqual(await problems(page), []);
+  assert.match(await panel.innerText(), /3 mm thick/);
+  await page.close();
+});
+
+test('the non-PoE Pro Max 16 shares its ears with the PoE model, the 24 has a flat four-hole pattern', async () => {
+  const page = await open();
+  const panel = page.getByRole('complementary');
+  for (const [sku, padded] of [['USW-Pro-Max-16', true], ['USW-Pro-Max-24-PoE', false]] as const) {
+    await page.getByRole('button', { name: 'Add rack device' }).click();
+    await designed(page, () => page.locator('#add-rack').getByRole('button', { name: 'New box' }).click());
+    await panel.getByLabel('Name').fill(sku);
+    if (!padded) {
+      for (const [label, value] of [['Width', '442.4'], ['Height', '43.7']]) {
+        await panel.getByLabel(label).fill(value);
+        await designed(page, () => panel.getByLabel(label).press('Tab'));
+      }
+    }
+    await designed(page, () => panel.getByLabel('Generate rack ears').check());
+    assert.equal(await panel.getByLabel('Pad width').count(), Number(padded), sku);
+    const fdm = panel.getByLabel('Optimize for FDM');
+    assert.ok(!await fdm.isChecked());
+    if (padded) {
+      assert.equal(await panel.getByLabel('Pad length').inputValue(), '35');
+      await designed(page, () => fdm.check());
+    }
+    assert.deepEqual(await problems(page), []);
+  }
+  using kernel = await OcctKernel.init();
+  const ear = kernel.importStep((await download(page, /Right ear.*24/)).toString());
+  assert.ok(kernel.isValid(ear) && Math.abs(kernel.getBoundingBox(ear).zmin) < 0.001);
+  for (const x of [17.5, 42.5]) {
+    for (const y of [-12.5, 0, 12.5]) {
+      const plug = kernel.translate(kernel.makeCylinder(2.2, 6), x, y, -1);
+      assert.equal(kernel.getSubShapes(kernel.common(ear, plug), 'solid').length, y === 0 ? 1 : 0);
+    }
+  }
+  await designed(page, () => panel.getByLabel('Optimize for FDM').check());
+  assert.deepEqual(await problems(page), []);
+  assert.equal(inspect(await download(page, /Right ear.*24/)).leaks, 0);
+  await page.close();
+});
+
+test('custom rails keep the measured edges fixed and change coverage independently', async () => {
+  const page = await open();
+  const panel = page.getByRole('complementary');
+  const mode = panel.getByRole('combobox', { name: 'Width', exact: true });
+  const coverage = panel.getByLabel('Rail coverage');
+  const width = panel.getByLabel('Rail width');
+  const clearance = panel.getByLabel(/^Rail clearance/);
+  assert.equal(await clearance.inputValue(), '2');
+  assert.equal(await coverage.inputValue(), 'false');
+  await designed(page, () => mode.selectOption({ label: 'Fit the devices' }));
+  assert.equal(await coverage.inputValue(), 'true');
+  await designed(page, () => mode.selectOption({ label: 'Custom' }));
+  await designed(page, () => panel.getByLabel('Rail opening').fill('338'));
+  await designed(page, () => width.fill('20'));
+  assert.match(oneLine(await panel.innerText()), /Overall width 378\.00 mm Panel width 378\.00 mm/);
+  await designed(page, () => coverage.selectOption({ label: 'Standard' }));
+  await designed(page, () => panel.getByLabel('Measure between').selectOption({ label: 'Outside edges' }));
+  assert.equal(Number(await panel.getByLabel('Overall width').inputValue()), 378);
+  assert.match(oneLine(await panel.innerText()), /Rail opening 338\.00 mm Panel width 369\.75 mm/);
+  await designed(page, () => panel.getByLabel('Overall width').fill('40'));
+  assert.match((await problems(page)).join(' '), /opening between the rails/);
+  await designed(page, () => panel.getByLabel('Overall width').fill('376'));
+  assert.match(oneLine(await panel.innerText()), /Rail opening 336\.00 mm Panel width 367\.75 mm/);
+  await designed(page, () => width.fill('10'));
+  assert.match((await problems(page)).join(' '), /rails at least/);
+  await designed(page, () => width.fill('19'));
+  await designed(page, () => clearance.fill('1'));
+  await page.reload();
+  await designed(page);
+  assert.equal(await clearance.inputValue(), '1');
+  await clearance.scrollIntoViewIfNeeded();
+  await panel.screenshot({ path: 'test-results/rail-clearance.png' });
+  await designed(page, () => panel.getByRole('button', { name: 'Put Rail clearance back to 2 mm' }).click());
+  assert.equal(await clearance.inputValue(), '2');
+  assert.match(oneLine(await panel.innerText()), /Rail opening 338\.00 mm Panel width 369\.75 mm/);
+  await designed(page, () => coverage.selectOption({ label: 'Full' }));
+  await mode.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/rail-width.png' });
+  await designed(page, () => mode.selectOption({ label: '10″' }));
+  assert.equal(await coverage.inputValue(), 'false');
+  await page.close();
+});
+
+test('rack rails span the panels and whole devices without adding parts', async () => {
+  const page = await open();
+  const panel = page.getByRole('complementary');
+  const nav = page.getByRole('navigation');
+  const rails = page.getByRole('button', { name: 'Rails', exact: true });
+  assert.equal(await rails.getAttribute('aria-pressed'), 'true');
+  await designed(page, () => panel.getByRole('combobox', { name: 'Width' }).selectOption({ label: '10″' }));
+  await page.getByRole('button', { name: 'Add rack device' }).click();
+  await designed(page, () => page.locator('#add-rack').getByRole('button', { name: 'New box' }).click());
+  await panel.getByLabel('Height').fill('70');
+  await designed(page, () => panel.getByLabel('Height').press('Tab'));
+  await designed(page, () => nav.getByRole('button', { name: 'Add panel' }).click());
+  await designed(page, () => panel.getByLabel('Height').fill('2'));
+  assert.deepEqual(await problems(page), []);
+  const count = await page.locator('#export button').count();
+  await nav.getByRole('button', { name: /^Rack / }).click();
+  assert.match(oneLine(await panel.innerText()), /4U · 177\.80 mm/);
+  await page.getByRole('button', { name: 'Front', exact: true }).click();
+  await page.getByRole('button', { name: 'Faceplates' }).click();
+  await page.getByRole('button', { name: 'Cages' }).click();
+  await page.getByRole('button', { name: 'Devices' }).click();
+  await page.screenshot({ path: 'test-results/rails.png' });
+  await rails.click();
+  assert.equal(await rails.getAttribute('aria-pressed'), 'false');
+  await panel.getByLabel('Rail holes').selectOption('round');
+  await rails.click();
+  await page.getByRole('button', { name: 'Iso' }).click();
+  await page.screenshot({ path: 'test-results/rails-round.png' });
+  assert.equal(await page.locator('#export button').count(), count);
+  await page.reload();
+  await designed(page);
+  assert.equal(await panel.getByLabel('Rail holes').inputValue(), 'round');
+  await page.close();
+});
+
 test('real models', { skip: !process.env.SNUGRACK_MODELS, timeout: 600_000 }, async () => {
   const page = await open();
   const models = process.env.SNUGRACK_MODELS!.split(',');
@@ -838,9 +1189,9 @@ async function exportParts(page: Page) {
   return files;
 }
 
-/** What the Export STLs menu item `name` downloads. */
+/** What the export menu item `name` downloads. */
 async function download(page: Page, name: RegExp) {
-  await page.getByRole('button', { name: 'Export STLs' }).click();
+  await page.getByRole('button', { name: /^Export / }).click();
   const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name }).click()]);
   return readFile((await file.path())!);
 }
@@ -970,12 +1321,15 @@ function slice(stl: string): string {
  */
 function inspect(stl: Buffer, most = 45) {
   const slope = Math.cos((most * Math.PI) / 180);
+  let zmin = Infinity, zmax = -Infinity;
   let [volume, overhang, sharp, lower, upper] = [0, 0, 0, 0, 0];
   const edges = new Map<string, number>();
   // Each directed edge: its face's normal, and the face's third corner.
   const faces = new Map<string, [number[], number[]]>();
   for (let t = 0; t < stl.readUInt32LE(80); t++) {
     const [a, b, c] = [0, 1, 2].map((k) => [0, 1, 2].map((i) => stl.readFloatLE(84 + t * 50 + 12 + k * 12 + i * 4)));
+    zmin = Math.min(zmin, a[2], b[2], c[2]);
+    zmax = Math.max(zmax, a[2], b[2], c[2]);
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
@@ -1009,7 +1363,7 @@ function inspect(stl: Buffer, most = 45) {
       else upper += length;
     }
   }
-  return { grams: (volume / 1000) * 1.25, overhang, leaks, sharp, lower, upper };
+  return { grams: (volume / 1000) * 1.25, overhang, leaks, sharp, lower, upper, zmin, zmax };
 }
 
 /** A 150 x 30 x 100 mm device with its four vertical edges chamfered 5 mm, as a GLB in meters. */

@@ -6,11 +6,14 @@ use tsify::Tsify;
 
 /// One rack unit (EIA-310).
 pub const U: f64 = 44.45;
+/// EIA-310 hole centers measured from either end of a unit.
+pub const RAIL_HOLES: [f64; 3] = [6.35, U / 2.0, U - 6.35];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub rack: RackWidth,
+    pub rails: Rails,
     /// Top to bottom.
     pub rows: Vec<Row>,
     pub fit: Fit,
@@ -19,6 +22,8 @@ pub struct Project {
     pub holes: Vec<Hole>,
     /// Devices behind a blank faceplate, such as power supplies, with room in their cages for their cables.
     pub blanks: Vec<Blank>,
+    /// Brackets for devices mounted directly between the rails.
+    pub ears: Vec<RackEars>,
     /// Devices' own settings, over the project's.
     pub overrides: Vec<Override>,
 }
@@ -29,15 +34,21 @@ pub enum RackWidth {
     Inch19,
     /// 10" racks vary by vendor; these are the common values.
     Inch10,
-    /// As wide as the widest row needs, narrower than 10" or wider than 19", with ears like a 19"
-    /// rack's either side.
+    /// As wide as the widest row needs, narrower than 10" or wider than 19".
     Fit,
-    /// Rails a measured width apart, with the ears and their holes as far past them as on a 19" rack's: the one
-    /// width that differs between homemade racks, and the easiest to measure.
+    /// Only the measurement we took stays fixed when we change the rails.
     Custom {
-        /// Clear opening between the rails; everything behind the panel must fit.
         rail_opening: f64,
     },
+    Outside {
+        width: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Tsify)]
+pub struct Rails {
+    pub width: f64,
+    pub full: bool,
 }
 
 /// A 19" rack's panel width, hole spacing and rail opening.
@@ -48,18 +59,26 @@ const INCH19: [f64; 3] = [482.6, 465.1, 450.85];
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
     pub width: f64,
+    pub overall_width: f64,
     pub hole_spacing: f64,
     pub rail_opening: f64,
+    pub unit: f64,
+    pub hole_offsets: [f64; 3],
 }
 
 impl RackWidth {
-    pub fn dimensions(self) -> Panel {
-        let [width, hole_spacing, rail_opening] = match self {
+    pub fn dimensions(self, rails: Rails) -> Panel {
+        let custom = |opening: f64| INCH19.map(|d| d - INCH19[2] + opening);
+        let [standard, hole_spacing, rail_opening] = match self {
             RackWidth::Inch19 | RackWidth::Fit => INCH19,
             RackWidth::Inch10 => [254.0, 236.525, 222.25],
-            RackWidth::Custom { rail_opening } => INCH19.map(|d| d - INCH19[2] + rail_opening),
+            RackWidth::Custom { rail_opening } => custom(rail_opening),
+            RackWidth::Outside { width } => custom(width - 2.0 * rails.width),
         };
-        Panel { width, hole_spacing, rail_opening }
+        // Covering the rails adds stock only outside the slots. Everything behind the panel keeps its clearance.
+        let overall_width = rail_opening + 2.0 * rails.width;
+        let width = if rails.full { overall_width } else { standard };
+        Panel { width, overall_width, hole_spacing, rail_opening, unit: U, hole_offsets: RAIL_HOLES }
     }
 }
 
@@ -73,9 +92,41 @@ pub struct Row {
     pub align: Align,
     /// Model ids, left to right.
     pub devices: Vec<String>,
-    /// Its one device stands in the rack on its own, between the rails: it takes as many units as it's tall, and
-    /// nothing is printed. The row's other settings mean nothing then, and stay as they were.
+    /// Its one device takes as many units as it's tall, on existing ears or a pair we make for it.
     pub racked: bool,
+}
+
+/// Two holes per row, measured from the front face and up from mid-height.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct RackEars {
+    pub model: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub fdm: bool,
+    pub thickness: f64,
+    pub radius: f64,
+    pub first: f64,
+    pub pitch: f64,
+    /// Zero keeps the single row used by earlier racks.
+    #[serde(default)]
+    pub row_spacing: f64,
+    pub offset: f64,
+    pub bore: f64,
+    /// Keep both head measurements when switching seats. Older racks used a zero countersink for flat seats.
+    #[serde(default)]
+    pub flat: bool,
+    pub countersink: f64,
+    /// How far a flat seat's screw head stands proud.
+    pub head: f64,
+    /// Pads reach into recesses under the side covers. Zero depth for flat sides.
+    pub pad_depth: f64,
+    pub pad_width: f64,
+    /// One pad spans both holes in each row. Zero gives each hole a separate pad.
+    #[serde(default)]
+    pub pad_length: f64,
+    #[serde(default)]
+    pub pad_radius: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Tsify)]
@@ -155,6 +206,8 @@ pub struct Fit {
     pub cage: f64,
     /// Between the cage and the faceplate collar, per side.
     pub collar: f64,
+    /// Side clearance at each rail behind a printed faceplate.
+    pub rail: f64,
     /// Axial play between the nub and its hole once latched.
     pub play: f64,
     /// How much a tongue's root may stretch, in percent, bending over its nub: more makes shorter, stiffer
@@ -234,11 +287,13 @@ impl Default for Project {
     fn default() -> Self {
         Project {
             rack: RackWidth::Inch19,
+            rails: Rails { width: 19.0, full: false },
             rows: vec![Row::default()],
             fit: Fit::default(),
             build: Build::default(),
             holes: Vec::new(),
             blanks: Vec::new(),
+            ears: Vec::new(),
             overrides: Vec::new(),
         }
     }
@@ -263,7 +318,8 @@ impl Default for Fit {
         // in PETG held its device far too tight. With tongues bent 1.5% and a catch facing the pull at 60 degrees,
         // its latch neither clicked nor held: PETG takes 2.5% bent often. With nubs 1.2 mm into tongues printed
         // straight, it clicked, but pulled out and sat loose.
-        Fit { nest: 0.4, cage: 0.5, collar: 0.2, play: 0.1, strain: 2.5, preload: 2.0 }
+        // TODO: Lower rail clearance to 1 mm for new racks. Keep 2 mm when opening older racks without it.
+        Fit { nest: 0.4, cage: 0.5, collar: 0.2, rail: 2.0, play: 0.1, strain: 2.5, preload: 2.0 }
     }
 }
 

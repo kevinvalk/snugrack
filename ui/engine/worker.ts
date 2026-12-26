@@ -1,10 +1,11 @@
 // Design worker: the Rust core designs a rack's parts, each as a tree for a CAD kernel to build (see `brep.ts`).
 
-import init, { Models, readProject, type Orientation, type Project } from '../wasm/snugrack.js';
+import init, { Models, readProject, type Orientation, type Project, type RackEars } from '../wasm/snugrack.js';
 import wasmUrl from '../wasm/snugrack_bg.wasm?url';
 
 export type Request =
   | { type: 'read'; project?: Project }
+  | { type: 'checkEar'; project: Project; ear: RackEars }
   | { type: 'mesh'; id: string; positions: Float32Array; orientation: Orientation }
   | { type: 'box'; id: string; size: [number, number, number] }
   | { type: 'remove'; id: string }
@@ -18,6 +19,7 @@ self.onmessage = async ({ data: { call, ...req } }: MessageEvent<Request & { cal
     models = await ready;
     let value: unknown;
     if (req.type === 'read') value = readProject(req.project);
+    else if (req.type === 'checkEar') value = models.checkEar(req.project, req.ear);
     else if (req.type === 'mesh') models.mesh(req.id, req.positions, req.orientation);
     else if (req.type === 'box') models.box(req.id, ...req.size);
     else if (req.type === 'remove') models.remove(req.id);

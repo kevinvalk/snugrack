@@ -119,6 +119,9 @@ def products():
 
 def main():
     started = time.monotonic()
+    existing = json.loads(LIBRARY.read_text()) if LIBRARY.exists() else []
+    # Keep a front set by hand for an unnamed mesh only as long as the model itself is unchanged.
+    fronts = {e["glb"]: e["front"] for e in existing if "front" in e}
     entries = []
     for category, specs in products():
         try:
@@ -133,11 +136,11 @@ def main():
             continue
         entry = {"name": p["title"], "manufacturer": "Ubiquiti", "model": p["name"], "category": category,
                  "glb": glb[0]}
-        if side := front(get(glb[0], glb=True)):
+        if side := front(get(glb[0], glb=True)) or fronts.get(glb[0]):
             entry["front"] = side
         entries.append(entry)
         print(f"{p['name']}: {glb[0]} {side or ''}")
-    others = [e for e in json.loads(LIBRARY.read_text()) if e["manufacturer"] != "Ubiquiti"] if LIBRARY.exists() else []
+    others = [e for e in existing if e["manufacturer"] != "Ubiquiti"]
     entries = others + sorted(entries, key=lambda e: (e["category"], e["name"]))
     # A line each, so a refresh's diff shows what changed.
     LIBRARY.write_text("[\n" + ",\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n]\n")

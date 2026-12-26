@@ -5,10 +5,10 @@
   import { describe, rowNumber, studio, type Place, type Selection } from './studio.svelte.ts';
   import type { RackWidth } from './wasm/snugrack.js';
 
-  const RACKS: Record<RackWidth['kind'], string> = { inch19: '19″', inch10: '10″', fit: 'Fit', custom: 'Custom' };
+  const RACKS: Record<RackWidth['kind'], string> = { inch19: '19″', inch10: '10″', fit: 'Fit', custom: 'Custom', outside: 'Custom' };
 
   const placed = $derived(new Set(studio.doc?.project.rows.flatMap((row) => row.devices)));
-  const issues = (row: number, device: number | null) =>
+  const issues = (row: number | null, device: number | null) =>
     studio.warnings.filter((w) => w.row === row && w.device === device).map((w) => describe(w.issue));
   const selected = (s: Selection) => {
     const now = studio.selection;
@@ -106,7 +106,7 @@
     <li class="pointer-events-none relative h-0" aria-hidden="true">
       <span class="absolute inset-x-1 -top-px h-0.5 rounded-full bg-accent"></span>
       {#if into === null && drag && 'device' in drag && !studio.doc!.project.rows[drag.device.row].racked}
-        <span class="absolute -top-2.5 right-1 rounded-full bg-accent px-1.5 text-xs text-white">On its own rack ears</span>
+        <span class="absolute -top-2.5 right-1 rounded-full bg-accent px-1.5 text-xs text-white">On rack ears</span>
       {/if}
     </li>
   {/if}
@@ -205,7 +205,7 @@
   <h2 class="mb-2 px-2 font-semibold">Layout</h2>
   {#if studio.doc}
     {@const { project } = studio.doc}
-    {#snippet rack()}<Server size={16} /> Rack <span class="text-muted">{RACKS[project.rack.kind]}</span>{/snippet}
+    {#snippet rack()}<Server size={16} /> Rack <span class="text-muted">{RACKS[project.rack.kind]}</span> {@render alert(issues(null, null))}{/snippet}
     <ul>
       <li>
         {@render node(null, rack)}

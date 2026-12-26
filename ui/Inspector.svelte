@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, FlipVertical2, RotateCcw, RotateCw, Ruler, SquareMousePointer, Trash2 } from '@lucide/svelte';
-  import { rowNumber, studio } from './studio.svelte.ts';
-  import type { Align, Front, RackWidth, Side } from './wasm/snugrack.js';
+  import { describe, rackEars, rowNumber, sameEars, studio } from './studio.svelte.ts';
+  import type { Align, Front, RackEars, RackWidth, Side } from './wasm/snugrack.js';
 
   const FRONTS: Record<Front, string> = { flush: 'Flush', lip: 'Behind a lip', blank: 'Behind a blank faceplate' };
   const SIDES: Record<Side, string> = { ear: 'Rack ear', boltedEar: 'Rack ear, clipped on', joiner: 'Joiner', plain: 'Plain' };
@@ -12,13 +12,21 @@
     right: ['Right', 'Packed against the right end', 'justify-end'],
     spread: ['Spread', 'The same room in every gap, the ends included: the most room to work in at each joint', 'justify-evenly'],
   };
-  const RACKS: Record<RackWidth['kind'], string> = { inch19: '19″ (EIA-310)', inch10: '10″', fit: 'Fit the devices', custom: 'Custom' };
+  const RACKS = { inch19: '19″ (EIA-310)', inch10: '10″', fit: 'Fit the devices', custom: 'Custom' };
 
   let trueLength = $state(0);
 
   function setRack(kind: RackWidth['kind']) {
-    // A custom rack starts from the one we had.
-    studio.doc!.project.rack = kind === 'custom' ? { kind, railOpening: studio.design!.panel.railOpening } : { kind };
+    const { project } = studio.doc!;
+    const { railOpening, overallWidth } = studio.design!.panel;
+    // Switching the edge we measure from keeps the same rack, including any coverage override.
+    const custom = kind === 'custom' || kind === 'outside';
+    if (!custom || (project.rack.kind !== 'custom' && project.rack.kind !== 'outside')) {
+      project.rails.full = custom || kind === 'fit';
+    }
+    // Fit includes 0.01 mm of spare room. Keep three decimals when carrying measurements over from a mesh.
+    project.rack = kind === 'custom' ? { kind, railOpening: +railOpening.toFixed(3) }
+      : kind === 'outside' ? { kind, width: +overallWidth.toFixed(3) } : { kind };
   }
 
   /** A Build or Fit setting's default, where it differs from it, for its field to say so; otherwise undefined. */
@@ -32,9 +40,10 @@
   // One part of what's selected, under its heading.
   const section = 'border-b border-line py-3 first:pt-0 last:border-0';
   const heading = 'mb-1 font-semibold';
+  const summary = 'cursor-pointer py-2 font-semibold';
   // A labeled line: label left, value or control right, units lined up after it, and room at the end for the button
   // that puts a setting back.
-  const field = 'flex min-h-9 items-center justify-between gap-2 pr-7';
+  const field = 'flex min-h-9 items-center justify-between gap-2 pr-7 max-sm:flex-wrap max-sm:gap-y-1 max-sm:py-1 max-sm:*:max-w-full';
   const unit = 'inline-block w-6 text-muted';
   const number = 'input w-24 text-right';
   // A checkbox that looks like UniFi's switches.
@@ -236,11 +245,11 @@
             {#each project.rows as other, r (r)}
               {#if !other.racked}<option value={String(r)}>In panel {rowNumber(r)}</option>{/if}
             {/each}
-            <option value="rack">On its own rack ears</option>
+            <option value="rack">On rack ears</option>
           </select>
         </label>
         {#if row.racked}
-          {@render fact('Height', String(units ?? '—'), units ? 'U' : '', 'It comes with its own rack ears, takes as many units as it’s tall, and has nothing printed')}
+          {@render fact('Height', String(units ?? '—'), units ? 'U' : '')}
         {/if}
         {#if report}
           {@render fact('Size', report.size.map((v) => v.toFixed(1)).join(' × '), 'mm')}
@@ -269,7 +278,194 @@
           {/if}
         {/if}
       </section>
-      {#if !row.racked && id}
+      {#if row.racked && model}
+        {@const ears = project.ears.find((e) => e.model === id)}
+        {@const defaults = { ...rackEars(id, model, report?.size), fdm: ears?.fdm ?? false }}
+        {@const proMax = defaults.padDepth > 0}
+        <section class={section}>
+          <label class={field}>
+            <span class="font-semibold">Generate rack ears</span>
+            <input
+              class={knob}
+              type="checkbox"
+              checked={ears?.enabled ?? false}
+              onchange={(e) => {
+                if (ears) ears.enabled = e.currentTarget.checked;
+                else project.ears.push({ ...defaults });
+              }}
+            />
+          </label>
+          {#if ears?.enabled}
+            {@const bracket = studio.design?.rows[s.row]?.bracket}
+            {@const rejected = studio.earError?.ear === ears && studio.earError.project === studio.project ? studio.earError : null}
+            {#snippet error(key: keyof RackEars)}
+              {#if rejected?.key === key}
+                <p class="rounded-lg bg-warn/10 p-2" role="alert">Kept the previous value. {rejected.text}</p>
+              {/if}
+            {/snippet}
+            {#snippet dimension(label: string, key: keyof RackEars, hint?: string)}
+              <label class={field} title={hint}>
+                {label}
+                <span>
+                  <input
+                    class={number}
+                    type="number"
+                    step="0.1"
+                    min={key === 'offset' ? undefined : 0}
+                    value={ears[key]}
+                    onchange={async (e) => {
+                      const input = e.currentTarget;
+                      const { value, valueAsNumber } = input;
+                      if (Number.isFinite(valueAsNumber)) await studio.editEar(ears, key, valueAsNumber);
+                      if (input.value === value) input.value = String(ears[key]);
+                    }}
+                  />
+                  <span class={unit}>mm</span>
+                </span>
+              </label>
+              {@render error(key)}
+            {/snippet}
+            {@render titled(proMax ? 'Pro Max 16' : defaults.rowSpacing ? 'UniFi flat sides' : 'Flat sides',
+              () => {
+                if (confirm('Reset all rack ear dimensions for this model?')) project.ears[project.ears.indexOf(ears)] = { ...defaults };
+              }, sameEars(ears, defaults))}
+            <label class={field}>
+              Optimize for FDM
+              <input
+                type="checkbox"
+                class={knob}
+                checked={!!ears.fdm}
+                onchange={async (e) => {
+                  const input = e.currentTarget;
+                  await studio.editEar(ears, 'fdm', input.checked);
+                  input.checked = !!ears.fdm;
+                }}
+              />
+            </label>
+            {@render error('fdm')}
+            {#if ears.fdm}
+              <p class="mb-2 text-muted">The chamfer and ribs keep at least 0.25 mm clear of each rail. Check screw fit and strength before use.</p>
+            {:else}
+              <p class="mb-2 text-muted">Check both sides, screw seats, thread depth and rails before machining. Starting dimensions are estimates.</p>
+            {/if}
+            <label class="{field} max-sm:pr-0">
+              Screw seat
+              <select
+                class="input"
+                value={ears.flat ? 'flat' : 'countersunk'}
+                onchange={async (e) => {
+                  const input = e.currentTarget;
+                  await studio.editEar(ears, 'flat', input.value === 'flat');
+                  input.value = ears.flat ? 'flat' : 'countersunk';
+                }}
+              >
+                <option value="countersunk" selected={!ears.flat}>90° countersunk</option>
+                <option value="flat" selected={ears.flat}>Flat</option>
+              </select>
+            </label>
+            {#snippet screw(flat: boolean)}
+              {#if flat}
+                {@render dimension('Head height', 'head', 'How far the screw and washer sit above the arm')}
+              {:else}
+                {@render dimension('Countersink Ø', 'countersink', 'Outer diameter of the 90° seat')}
+              {/if}
+            {/snippet}
+            {#if rejected?.key === 'flat'}
+              {@render error('flat')}
+              <p class="mt-1 text-muted">To switch seats, try a different {ears.flat ? 'countersink diameter' : 'head height'}.</p>
+              {@render screw(!ears.flat)}
+            {/if}
+            {@render dimension('Bore diameter', 'bore', 'Round clearance hole through the arm and any pad')}
+            {@render screw(!!ears.flat)}
+            <details>
+              <summary class={summary}>Device holes <span class="font-normal text-muted">{ears.pitch} mm apart</span></summary>
+              {#if proMax}
+                <p class="text-muted">Measure the two outer holes under each front cover. The factory kit uses countersunk M4 screws.</p>
+              {/if}
+              {@render dimension('From front', 'first', 'From the case front to the center of the first hole')}
+              {@render dimension('Spacing', 'pitch', 'Between hole centers, front to back')}
+              {#if !proMax || ears.rowSpacing}
+                {@render dimension('Row spacing', 'rowSpacing', 'Vertical distance between hole centers. Zero for a single row.')}
+              {/if}
+              {@render dimension('Above center', 'offset', 'From mid-height on the device. Negative moves the hole pattern down.')}
+            </details>
+            {#if proMax || ears.padDepth}
+              <details>
+                <summary class={summary}>Recess pad
+                  {#if ears.padLength && ears.padDepth}
+                    <span class="font-normal text-muted">{ears.padLength} × {ears.padWidth} × {ears.padDepth} mm</span>
+                  {/if}
+                </summary>
+                {@render dimension('Pad depth', 'padDepth', 'How far each pad enters the recess. Zero for a flat side.')}
+                {#if ears.padDepth}
+                  {@render dimension('Pad length', 'padLength', 'Front to back, centered on the pair of holes. Zero for two separate pads.')}
+                  {@render dimension('Pad width', 'padWidth', 'Top to bottom at the base. FDM chamfers both long edges at 45°.')}
+                  {#if ears.padLength}
+                    {@render dimension('Pad radius', 'padRadius', 'Corner radius of the raised pad')}
+                    {@render fact('Pad start', (ears.first - (ears.padLength - ears.pitch) / 2).toFixed(2), 'mm', 'From the case front to the front edge of the pad')}
+                  {:else}
+                    <p class="text-muted">Two separate pads, each 2 mm longer than it is wide.</p>
+                  {/if}
+                {/if}
+              </details>
+            {/if}
+            <details>
+              <summary class={summary}>Bracket preferences</summary>
+              <p class="text-muted">
+                {#if ears.fdm}
+                  Ribs grow to fit between the rails and screw heads.
+                  {#if ears.flat}We allow a head diameter twice the bore.{/if}
+                {:else}
+                  We keep your preferred thickness first, then fit the inside radius around the screws and rails.
+                {/if}
+              </p>
+              {@render dimension('Thickness', 'thickness')}
+              {#if !ears.fdm}
+                {@render dimension('Inside radius', 'radius')}
+              {/if}
+              {#if report && bracket && studio.design}
+                {@const panel = studio.design.panel}
+                {@render fact('Rail spacing', panel.holeSpacing.toFixed(2), 'mm', 'Between bolt centers, left to right')}
+                {@render fact('Head room', ((panel.railOpening - report.size[0]) / 2 - bracket.thickness).toFixed(2), 'mm', 'From the arm to the rail, before allowances')}
+              {/if}
+            </details>
+            {#if bracket}
+              <p class="mt-2 font-semibold">Arm {bracket.depth} mm long · {+bracket.thickness.toFixed(3)} mm thick
+                {#if ears.fdm}
+                  {#if bracket.rib}· {+bracket.rib.toFixed(2)} mm ribs{:else}· No room for ribs{/if}
+                {:else}
+                  · R{+bracket.radius.toFixed(3)}
+                {/if}
+              </p>
+              {#if bracket.thickness !== ears.thickness || (!ears.fdm && bracket.radius !== ears.radius)}
+                <p class="my-1 rounded-lg bg-warn/10 p-2" role="status">
+                  {#if bracket.thickness < ears.thickness}
+                    Thinner than your preferred {ears.thickness} mm to clear the screws and rail. Check the strength before use.
+                  {:else if bracket.thickness > ears.thickness}
+                    Thicker to leave material under the countersink.
+                  {:else}
+                    Smaller inside radius to clear the first hole and rail.
+                  {/if}
+                </p>
+              {/if}
+              <p class="text-muted">
+                {#if ears.fdm}
+                  Print each STL on its L-shaped side as exported. The ZIP also includes STEP.
+                {:else}
+                  Export parts saves each ear as STEP. {ears.offset === 0 ? 'Machine two copies and flip one.' : 'Machine the left and right ears separately.'}
+                {/if}
+              </p>
+            {:else if studio.current}
+              {@const warning = studio.warnings.find((w) => w.row === s.row && w.device === d)}
+              {#if warning}
+                <p class="rounded-lg bg-warn/10 p-2" role="alert">No ears. {describe(warning.issue)}</p>
+              {/if}
+            {/if}
+          {:else}
+            <p class="text-muted">Use the device’s existing ears, or generate a pair to machine or print.</p>
+          {/if}
+        </section>
+      {:else if !row.racked && id}
         {@const own = project.overrides.find((o) => o.model === id)}
         <section class={section}>
           {@render titled('Its own settings', () => studio.dropOwn(id), !own, 'Use project’s')}
@@ -347,23 +543,56 @@
       </section>
       {@render actions('Remove panel', s.row)}
     {:else}
+      {@const outside = project.rack.kind === 'outside'}
+      {@const sizing = !studio.design || (!studio.current && studio.status.busy)}
       <section class={section}>
         <h2 class={heading}>Rack</h2>
         <label class={field}>
           Width
           <!-- Selected per option: a value on the select, set before its options are there, showed the first. -->
-          <select class="input" disabled={!studio.design} onchange={(e) => setRack(e.currentTarget.value as RackWidth['kind'])}>
-            {#each Object.entries(RACKS) as [value, label] (value)}<option {value} selected={value === project.rack.kind}>{label}</option>{/each}
+          <select class="input" disabled={sizing} onchange={(e) => setRack(e.currentTarget.value as RackWidth['kind'])}>
+            {#each Object.entries(RACKS) as [value, label] (value)}<option {value} selected={value === (outside ? 'custom' : project.rack.kind)}>{label}</option>{/each}
           </select>
         </label>
-        {#if project.rack.kind === 'fit' && studio.design}
-          {@render fact('Rail opening', studio.design.panel.railOpening.toFixed(1), 'mm', 'As wide as the widest panel, or device on its own, needs')}
+        {#if project.rack.kind === 'custom' || outside}
+          <label class={field}>
+            Measure between
+            <select class="input" disabled={sizing} onchange={() => setRack(outside ? 'custom' : 'outside')}>
+              <option selected={!outside}>Inside edges</option>
+              <option selected={outside}>Outside edges</option>
+            </select>
+          </label>
         {/if}
         {#if project.rack.kind === 'custom'}
-          {@render num('Rail opening', project.rack, 'railOpening', 0.1, { hint: 'Clear width between the rails' })}
+          {@render num('Rail opening', project.rack, 'railOpening', 0.01, { hint: 'Clear width between the rails' })}
+        {:else if outside}
+          {@render num('Overall width', project.rack, 'width', 0.01, { hint: 'Across both rails, including their faces' })}
         {/if}
-        {#if (project.rack.kind === 'fit' || project.rack.kind === 'custom') && studio.design}
-          {@render fact('Panel', studio.design.panel.width.toFixed(1), 'mm', 'With ears and their holes as far past the rails as on a 19″ rack')}
+        {@render num('Rail width', project.rails, 'width', 0.1, { hint: 'Width of one rail’s front face. The hole centers stay the same distance from its inner edge.' })}
+        <label class={field} title="Full extends the panels and generated ears to the outside edges of both rails.">
+          Rail coverage
+          <select class="input" bind:value={project.rails.full}>
+            <option value={false}>Standard</option>
+            <option value={true}>Full</option>
+          </select>
+        </label>
+        <label class={field} title="For the preview only. The slots in the ears fit either type.">
+          Rail holes
+          <select class="input" bind:value={studio.doc.railHoles}>
+            <option value="square">Square · 9.5 mm</option>
+            <option value="round">Round · 7 mm</option>
+          </select>
+        </label>
+        {#if studio.design && studio.units}
+          {@const panel = studio.design.panel}
+          {#if project.rack.kind !== 'custom'}
+            {@render fact('Rail opening', panel.railOpening.toFixed(2), 'mm', 'Clear width between the rails')}
+          {/if}
+          {#if !outside}
+            {@render fact('Overall width', panel.overallWidth.toFixed(2), 'mm', 'Across both rails, outside to outside')}
+          {/if}
+          {@render fact('Panel width', panel.width.toFixed(2), 'mm', 'Including the rack ears')}
+          {@render fact('Rail height', `${studio.units}U · ${(studio.units * panel.unit).toFixed(2)}`, 'mm')}
         {/if}
         <div class="relative">
           <label class={field} title="How each panel’s faceplate is cut into pieces that clip together on the back. Ears join the end pieces or clip on, per panel">
@@ -416,6 +645,7 @@
         {@render num('Nest', project.fit, 'nest', 0.05, { hint: 'Between the device and the faceplate' })}
         {@render num('Cage', project.fit, 'cage', 0.05, { hint: 'Between the device and the cage' })}
         {@render num('Collar', project.fit, 'collar', 0.05, { hint: 'Between the cage and the collar' })}
+        {@render num('Rail clearance', project.fit, 'rail', 0.1, { hint: 'Side gap behind printed faceplates. Brackets bolted to a device keep their own rail clearance.' })}
         {@render num('Latch play', project.fit, 'play', 0.05, { hint: 'Front-to-back play once latched' })}
         {@render num('Tongue bend', project.fit, 'strain', 0.5, { suffix: '%', hint: 'How far a tongue’s root may stretch as it bends over its nub: more makes shorter, stiffer tongues that click harder; PETG takes 2.5% bent often' })}
         {@render num('Tongue preload', project.fit, 'preload', 0.25, { hint: 'How far each tongue is printed bent out at its tip: squeeze the tongues in as the cage goes into its collar, and they hold it tight from then on; more holds tighter, and makes the tongues longer' })}

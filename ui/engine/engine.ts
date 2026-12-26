@@ -3,7 +3,7 @@
 // always resolves the call that asked for it.
 
 import wasm from 'occt-wasm/dist/occt-wasm.wasm?url';
-import type { Assembly, Orientation, Part, Project, Solid, Warning } from '../wasm/snugrack.js';
+import type { Assembly, Orientation, Part, Project, RackEars, Solid, Warning } from '../wasm/snugrack.js';
 import type { Built, Finished, Job, Skip, Span, Why } from './brep.ts';
 import type { Request } from './worker.ts';
 
@@ -160,18 +160,27 @@ function part(key: string, bed: Part['bed'], tree: string, holes: string | null)
 
 const key = (p: Part) => p.bed + p.solid + (p.holes ?? '');
 
+export const isBracket = ({ bed }: Pick<Part, 'bed'>) => bed === 'mill' || bed === 'side';
+
 async function build(d: Part, round: boolean): Promise<PartMesh> {
   const { solid, holes, ...p } = d;
   const id = key(d);
-  const made = part(id, p.bed, solid, holes);
+  // Both brackets keep their exact profiles and the same STEP datum. Only the STL turns onto its side.
+  const made = part(id, isBracket(p) ? 'mill' : p.bed, solid, holes);
   const { source: _, placement, ...mesh } = await made.sharp;
+  if (p.bed === 'side') mesh.size = [mesh.size[0], mesh.size[2], mesh.size[1]];
   const fine = made.fine.get(round);
-  const placed = placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]);
+  // An ear's stock runs back, up and out from the case. Turn the left one over about the depth axis.
+  const side = p.kind === 'leftEar' ? -1 : 1;
+  const placed = isBracket(p)
+    ? [0, 0, -1, 0, 0, side, 0, 0, side, 0, 0, 0, ...p.origin, 1]
+    : placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]);
   return { ...p, ...mesh, ...(fine instanceof Promise ? undefined : fine), placement: placed, key: id };
 }
 
 export const engine = {
   read: (project?: Project) => core<Project>({ type: 'read', project }),
+  checkEar: (project: Project, ear: RackEars) => core<Issue | undefined>({ type: 'checkEar', project, ear }),
   mesh(id: string, positions: Float32Array, orientation: Orientation) {
     models.set(id, { type: 'mesh', id, positions, orientation });
     return core<void>(models.get(id)!);

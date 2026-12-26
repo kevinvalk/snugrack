@@ -87,7 +87,7 @@ const spot = z.number().int().min(1).default(1).describe('Which of the note\'s s
 const view = z
   .object({
     camera: z.object({ position: z.array(z.number()).length(3), target: z.array(z.number()).length(3) }).describe('In mm, in the rack frame: x right, y up, z towards the front.'),
-    hidden: z.array(z.enum(['device', 'faceplate', 'cage'])),
+    hidden: z.array(z.enum(['device', 'faceplate', 'cage', 'ears', 'rails'])),
     explode: z.number().min(0).max(1),
     cut: z.enum(['', 'x', 'y', 'z']).describe('A section across this axis.'),
     at: z.number().min(0).max(1).describe('Where the section cuts, across the rack\'s extent.'),

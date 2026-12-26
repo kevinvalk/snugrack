@@ -63,22 +63,25 @@ export function boxScene([w, h, d]: Size): THREE.Object3D {
 }
 
 /** A part as a binary STL, with `said` in its header: the 80 bytes the format leaves for a comment. */
-export function stl({ positions, indices }: PartMesh, said: string): Uint8Array {
+export function stl({ positions, indices, bed, size }: PartMesh, said: string): Uint8Array {
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const view = new STLExporter().parse(new THREE.Mesh(geometry.setIndex(new THREE.BufferAttribute(indices, 1))), { binary: true });
+  const mesh = new THREE.Mesh(geometry.setIndex(new THREE.BufferAttribute(indices, 1)));
+  // Stand the L on the bed. Use the same precision as its vertices so its bottom lands at exactly zero.
+  if (bed === 'side') mesh.matrixWorld.set(1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, Math.fround(size[2] / 2), 0, 0, 0, 1);
+  const view = new STLExporter().parse(mesh, { binary: true });
   const bytes = new Uint8Array(view.buffer);
   new TextEncoder().encodeInto(said, bytes.subarray(0, 80));
   return bytes;
 }
 
-/** The same basename for both files of a part, unique even where different names make the same slug. */
+/** A part keeps its basename in both formats, even where different names make the same slug. */
 export function packParts(parts: { mesh: PartMesh; name: string; header: string }[], settings: string) {
   const files: Record<string, Uint8Array> = { 'settings.txt': strToU8(settings) };
   for (const { mesh, name: title, header } of parts) {
     const base = slug(title);
     let name = base;
-    for (let n = 2; Object.hasOwn(files, `${name}.stl`); n++) name = `${base}-${n}`;
-    files[`${name}.stl`] = stl(mesh, header);
+    for (let n = 2; files[`${name}.stl`] || files[`${name}.step`]; n++) name = `${base}-${n}`;
+    if (mesh.bed !== 'mill') files[`${name}.stl`] = stl(mesh, header);
     if (mesh.step) files[`${name}.step`] = strToU8(mesh.step);
   }
   return new Promise<Uint8Array>((resolve, reject) => {
