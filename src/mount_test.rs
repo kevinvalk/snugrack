@@ -215,9 +215,13 @@ fn a_device_behind_a_blank_faceplate() {
     assert!(against.recess == t && against.module(60.0).holds.find("post").is_empty());
     assert!(device.fit(p).unwrap().module(60.0).holds.find("post").is_empty());
     let collar = p.build.z_collar();
-    let (slots, open): (Vec<&Contour>, Vec<_>) =
-        vents(&m, "side openings").flat_map(|v| v.openings.iter()).partition(|o| along(o)[1] == collar);
-    assert!(!open.is_empty() && open.iter().all(|o| along(o)[0] < face && along(o)[1] == collar - BAND), "{open:?}");
+    // The brace stays behind the device's face. Only the opening in front of it feeds a cable slot.
+    let (rear, front): (Vec<_>, Vec<_>) =
+        vents(&m, "side openings").flat_map(|v| &v.openings).partition(|o| along(o)[1] <= face);
+    assert_eq!(rear.len(), 2);
+    let (slots, open): (Vec<_>, Vec<_>) = front.into_iter().partition(|o| along(o)[1] == collar);
+    assert_eq!(open.len(), 2);
+    assert!(open.iter().all(|o| along(o)[0] < face && along(o)[1] == collar - BAND), "{open:?}");
     // How wide one is at a v: where it leaves its opening, and at its end, chamfered RAIL / 2 * lean up from there.
     let wide = |o: &Contour, v: f64| {
         let us: Vec<f64> = o.iter().filter(|q| (q[1] - v).abs() < 1e-9).map(|q| q[0]).collect();

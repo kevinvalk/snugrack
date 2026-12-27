@@ -320,8 +320,7 @@ impl DeviceFit {
         let ilo = clo[1] + shift.y;
         let behind = if latched { latch::behind(z_collar) } else { z_collar };
         let stops = [0, 1].map(|w| latched.then(|| ts.stops(w)));
-        let vents = if b.vents { self.vents(&cavity, shift, stops, behind) } else { Vec::new() };
-        cut.extend(vents.iter().map(|v| v.cut(wall).labeled(v.name)));
+        let vents = self.vent(&cavity, shift, stops, behind, &mut cut);
         let mut hollow = vec![hollow];
         let tab = self.tab(ts.between(1, latched), shift, height, &outside, &vents, &mut joint);
         let has_tab = tab.is_some();

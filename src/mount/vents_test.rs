@@ -7,9 +7,68 @@ use crate::mount::{EPS, RIDGE};
 use crate::poly::Shapes;
 use crate::project::Settings;
 
+/// At this depth the old single side window left four independent corners growing through the long diagonals.
+#[test]
+fn the_brace_supports_the_diagonals_and_hides_the_seams() {
+    let fit = crate::Device::boxed([185.0, 30.0, 135.0]).fit(Settings::default()).unwrap();
+    let m = fit.module(44.0);
+    let front = fit.build.z_collar() - BAND;
+    let mut starts = Vec::new();
+    for vent in vents(&m, "side openings") {
+        let mut openings = vent.openings.iter().collect::<Vec<_>>();
+        openings.sort_by(|a, b| along(a)[0].total_cmp(&along(b)[0]));
+        assert_eq!(openings.len(), 2);
+        let [lo, hi] = [along(openings[0])[1], along(openings[1])[0]];
+        assert!((hi - lo - RAIL).abs() < 1e-5);
+        for (opening, z) in openings.into_iter().zip([lo, hi]) {
+            let ends = opening.iter().filter(|p| (p[1] - z).abs() < 1e-5).map(|p| p[0]).collect::<Vec<_>>();
+            assert_eq!(ends.len(), 2);
+            assert!((ends[1] - ends[0]).abs() <= 10.0, "wide bridge at the brace: {ends:?}");
+        }
+        starts.push(hi);
+    }
+    assert_eq!(starts.len(), 2);
+    let first = vents(&m, "top openings")
+        .chain(vents(&m, "bottom openings"))
+        .map(|vent| {
+            let edge = poly::bounds(&vent.openings).unwrap().0[0];
+            vent.openings.iter().flatten().filter(|p| p[0] < edge + 0.01).map(|p| p[1]).fold(f64::MIN, f64::max)
+        })
+        .fold(front, f64::min);
+    assert!(starts.iter().all(|&end| (0.0..RAIL).contains(&(first - end))), "brace ends {starts:?}, turn at {first}");
+    let grooves = m.cage.prisms("seam grooves");
+    let [(lo, hi, profiles)] = grooves.as_slice() else { panic!("no grooves") };
+    assert!(*lo < starts[0] && *lo > starts[0] - RAIL && *hi < front);
+    assert_eq!(profiles.len(), 4);
+    let cavity = m.cage.prisms("cavity")[0].2;
+    let outside = m.cage.prisms("cage shell")[0].2;
+    for profile in *profiles {
+        assert!(profile.iter().any(|&p| poly::inside(cavity, p)), "groove doesn't open into the cavity");
+        let depth = profile
+            .iter()
+            .copied()
+            .filter(|&p| !poly::inside(cavity, p))
+            .map(|p| poly::distance(&cavity, p))
+            .fold(0.0, f64::max);
+        assert!((depth - 0.5).abs() < 0.01);
+        assert!(profile.iter().all(|&p| poly::distance(&outside, p) >= 2.0));
+    }
+}
+
+#[test]
+fn grooves_need_a_tall_open_cage_and_wall_to_spare() {
+    for (depth, wall, open) in [(100.0, 2.51, true), (135.0, 2.0, true), (135.0, 2.51, false)] {
+        let mut p = Settings::default();
+        p.build.wall = wall;
+        p.build.vents = open;
+        let m = crate::Device::boxed([185.0, 30.0, depth]).fit(p).unwrap().module(44.0);
+        assert!(m.cage.find("seam grooves").is_empty());
+    }
+}
+
 /// A deep device with room behind it has a long cage: its side openings run its length, behind where the device
 /// rests too, closed only round the shoulders it rests on and over its back corners, and where they'd be taller than
-/// TALL, braces a rail wide split them, as evenly as they go. The top and bottom ones stay whole.
+/// their unsupported span, braces a rail wide split them. The top and bottom ones stay whole.
 #[test]
 fn long_side_openings_are_braced() {
     let p = Settings::default();
@@ -25,7 +84,8 @@ fn long_side_openings_are_braced() {
         runs.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
         let (behind, ahead): (Vec<[f64; 2]>, Vec<_>) = runs.iter().partition(|r| r[1] <= held[0]);
         assert!(behind.len() == 1 && ahead.len() >= 2 && ahead.iter().all(|r| r[0] >= held[1]), "{runs:?}");
-        assert!(runs.iter().all(|[lo, hi]| hi - lo <= TALL + 1e-6), "{runs:?}");
+        assert!(behind.iter().all(|[lo, hi]| hi - lo <= REAR_SPAN + 1e-6), "{runs:?}");
+        assert!(ahead.iter().all(|[lo, hi]| hi - lo <= SIDE_SPAN + 1e-6), "{runs:?}");
         assert!(ahead.windows(2).all(|w| (w[1][0] - w[0][1] - RAIL).abs() < 1e-6), "{runs:?}");
     }
     for name in ["top openings", "bottom openings"] {
@@ -191,7 +251,7 @@ fn the_openings_lean_no_further_than_the_overhang() {
 #[test]
 fn a_wall_just_wider_than_a_rail_opens() {
     for (u1, v1) in [(RAIL + 0.01, 50.0), (50.0, RAIL + 0.01)] {
-        assert!(!openings(0.0, u1, 0.0, v1, [0.0, u1], v1, [0.0, u1], 1.0).is_empty());
+        assert!(!openings([0.0, u1], [0.0, v1], [0.0, u1], v1, [0.0, u1], 1.0, [false; 2]).is_empty());
     }
 }
 
@@ -305,7 +365,7 @@ fn the_side_openings_run_down_round_a_faceted_curve() {
 fn past_the_bridge_the_tops_lean_without_a_kink() {
     let (v1, lean) = (60.0, 0.7);
     for (u1, bridge) in [(60.0, [0.0, 44.0]), (60.0, [0.0, 20.0]), (120.0, [30.0, 80.0]), (90.0, [0.0, 90.0])] {
-        for o in openings(0.0, u1, 0.0, v1, [0.0, u1], v1, bridge, lean) {
+        for o in openings([0.0, u1], [0.0, v1], [0.0, u1], v1, bridge, lean, [false; 2]) {
             for k in 0..o.len() {
                 let (p, q) = (o[k], o[(k + 1) % o.len()]);
                 let past = [p, q].iter().all(|e| e[0] < bridge[0] - 1e-6 || e[0] > bridge[1] + 1e-6);
@@ -323,7 +383,7 @@ fn past_the_bridge_the_tops_lean_without_a_kink() {
 fn openings_have_no_points_a_hair_apart() {
     for i in 0..2000 {
         let (u0, u1) = (0.1 * i as f64, 40.0 + 0.37 * i as f64);
-        for o in openings(u0, u1, 0.0, 50.0, [u0, u1], 20.0, [u0, u1], 1.0) {
+        for o in openings([u0, u1], [0.0, 50.0], [u0, u1], 20.0, [u0, u1], 1.0, [false; 2]) {
             let gap = |k: usize| (o[k][0] - o[(k + 1) % o.len()][0]).hypot(o[k][1] - o[(k + 1) % o.len()][1]);
             assert!((0..o.len()).all(|k| gap(k) >= poly::RESOLUTION), "{u0} {u1}: {o:?}");
         }
@@ -449,15 +509,6 @@ fn the_columns_between_openings_are_wide_and_ridged() {
             }
         }
     }
-}
-
-/// Where on the cavity's outline `s` along it is, round and round, in the rack frame.
-fn on(vent: &Vent, s: f64) -> DVec2 {
-    let c = &vent.corners;
-    let s = s.rem_euclid(c[c.len() - 1].0);
-    let i = c.windows(2).position(|w| s <= w[1].0).unwrap_or(c.len() - 2);
-    let (a, b) = (DVec2::from(c[i].1), DVec2::from(c[i + 1].1));
-    a.lerp(b, (s - c[i].0) / (c[i + 1].0 - c[i].0))
 }
 
 /// A device whose bottom corners are bevelled, one a hair more than the other, as a scanned one's are: its two sides'

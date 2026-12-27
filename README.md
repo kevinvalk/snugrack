@@ -40,6 +40,10 @@ just its size, and lays out a whole rack of them at once.
    rim of the faceplate's collar. To take it out again, squeeze the cage's top and bottom just behind the faceplate
    and pull.
 
+With **Open cage walls** on, long side openings get flared braces to steady the corners during printing. Where the
+wall can spare 0.5 mm and still leave 2 mm, small grooves inside the cage give the slicer a place to hide the seam.
+The slicer's seam setting still decides where each perimeter starts.
+
 Replacing an older faceplate with a flat-backed tongue? The tapered tongue needs a different groove. Reprint both
 sides of each affected seam together. **Max overhang** limits both slopes to your setting or 55°, whichever is lower.
 

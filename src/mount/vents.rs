@@ -2,16 +2,22 @@
 
 use glam::{DVec2, DVec3};
 
-use super::{BAND, COLUMN, DeviceFit, LAND, RAIL, ROUND, SHOULDER, STEP, STRAIGHT, span};
+use super::{BAND, COLUMN, DeviceFit, EPS, LAND, RAIL, ROUND, SHOULDER, STEP, STRAIGHT, span};
 use crate::csg::Solid;
 use crate::poly::{self, Contour, P2};
 use crate::rack::Front;
 
 /// The share of the device's depth that the cage's side walls hold closed in front of where its back rests.
 const CLOSED: f64 = 0.2;
-/// No side opening is taller along the cage than this: a taller one is split by braces a rail wide, so the columns
-/// above and below it don't wobble as the cage prints.
-const TALL: f64 = 100.0;
+/// The cable bay can span more than the sides above the rear support, where the four corners flex as we print.
+const REAR_SPAN: f64 = 100.0;
+const SIDE_SPAN: f64 = 70.0;
+/// The flare at each end of a brace stiffens the corner and shortens the bridge under it.
+const FLARE: f64 = 2.0 * RAIL;
+/// A shallower recess often loses to the moving tip when the slicer looks for a corner to hide its seam.
+const GROOVE: f64 = 0.5;
+/// Leave this much wall even at the bottom of the groove.
+const SKIN: f64 = 2.0;
 /// The longest an opening's top edge may bridge when the cage prints standing on its back.
 const BRIDGE: f64 = 30.0;
 /// A wall turns at a corner, rather than running on, past this sine of its angle.
@@ -37,18 +43,22 @@ impl DeviceFit {
     /// clear of their free ends, and further back the outermost step out beside the tongues, leaning `Build::overhang`,
     /// a rail short of their slits, to the wall's ends. Where the tongues leave no room between them, the openings stop
     /// a rail short of them. The sides stay closed where they hold up the device's back corners and round its
-    /// shoulders, are braced where they'd be taller than TALL, and behind a blank faceplate a slot SLOT wide runs on
+    /// shoulders, are braced on long runs, and behind a blank faceplate a slot SLOT wide runs on
     /// from each through that band to the collar, for cables. Its cavity in the mount's frame is `cavity`, `shift` from
     /// the device's; the `stops` are where the pads of a latched wall's tongues end towards the middle, and `behind`
     /// how far forward the openings behind the tongues reach.
-    pub(super) fn vents(
+    pub(super) fn vent(
         &self,
         cavity: &[Contour],
         shift: DVec3,
         stops: [Option<[f64; 2]>; 2],
         behind: f64,
+        cut: &mut Vec<Solid>,
     ) -> Vec<Vent> {
         let b = &self.build;
+        if !b.vents {
+            return Vec::new();
+        }
         let (end, z_collar, lean) = (self.z_struts, b.z_collar(), b.lean());
         let (clo, chi) = self.bounds();
         let (ilo, ihi) = (clo[1] + shift.y, chi[1] + shift.y);
@@ -56,8 +66,6 @@ impl DeviceFit {
         let (v0, front) = (end + RAIL, z_collar - BAND);
         // The sides open behind where the device's back rests too, with room there, short of its shoulders.
         let [rest, closed] = self.side_land();
-        let sides: Vec<[f64; 2]> =
-            [[v0, rest], [closed, front]].into_iter().flat_map(|[a, b]| braced(a, b, TALL)).collect();
         for ring in cavity {
             let corners = unrolled(ring);
             let m = corners.len() - 1;
@@ -129,6 +137,9 @@ impl DeviceFit {
             let long = |i: &usize| s(*i + 1) - s(*i) >= 2.0 * ROUND;
             let onto = |u: f64| (0..m).filter(long).find(|&i| s(i + 1) - ROUND > u).map(|i| u.max(s(i) + ROUND));
             let back = |u: f64| (0..m).filter(long).rfind(|&i| s(i) + ROUND < u).map(|i| u.min(s(i + 1) - ROUND));
+            let mut sides = braced(closed, front, SIDE_SPAN).collect::<Vec<_>>();
+            let mut targets = Vec::new();
+            let mut brace = None;
             for (name, [lo, hi], latch) in walls.into_iter().flatten() {
                 let (Some(lo), Some(hi)) = (onto(lo), back(hi)) else { continue };
                 // The bridge goes on the latch's flat stretch in its walls, and in the sides' on the one that climbs
@@ -159,19 +170,27 @@ impl DeviceFit {
                             Some(m) if (a..b).contains(&m) => {
                                 let (c0, c1) = (m - COLUMN / 2.0, m + COLUMN / 2.0);
                                 let run = |[v0, v1]: [f64; 2]| {
-                                    let left = openings(a, c0, v0, v1, [lo, c0], k, bridge, lean);
-                                    [left, openings(c1, b, v0, v1, [c1, hi], k, bridge, lean)].concat()
+                                    let left = openings([a, c0], [v0, v1], [lo, c0], k, bridge, lean, [false; 2]);
+                                    [left, openings([c1, b], [v0, v1], [c1, hi], k, bridge, lean, [false; 2])].concat()
                                 };
                                 braced(v0, v1, SPAN).flat_map(run).collect()
                             }
-                            _ => openings(a, b, v0, v1, [lo, hi], k, bridge, lean),
+                            _ => openings([a, b], [v0, v1], [lo, hi], k, bridge, lean, [false; 2]),
                         }
                     }
                     None => {
-                        let shapes: Vec<Contour> = sides
-                            .iter()
-                            .flat_map(|&[a, b]| openings(lo, hi, a, b, [lo, hi], b, bridge, lean))
-                            .collect();
+                        let side =
+                            |run: [f64; 2], flare| openings([lo, hi], run, [lo, hi], run[1], bridge, lean, flare);
+                        let mut shapes: Vec<_> =
+                            braced(v0, rest, REAR_SPAN).flat_map(|run| side(run, [false; 2])).collect();
+                        let rear = shapes.len();
+                        for (i, &run) in sides.iter().enumerate() {
+                            let holes = side(run, [i > 0, i + 1 < sides.len()]);
+                            if shapes.len() > rear && !holes.is_empty() {
+                                brace = Some(run[0] - RAIL / 2.0);
+                            }
+                            shapes.extend(holes);
+                        }
                         // Behind a blank faceplate a slot runs on from each to the collar, for cables: no wider than
                         // one, so the band keeps its corners, where the tongues root.
                         let blank = self.front == Front::Blank;
@@ -180,13 +199,82 @@ impl DeviceFit {
                         [shapes, slots].concat()
                     }
                 };
-                if !shapes.is_empty() {
-                    vents.push(Vent { name, corners: corners.clone(), bridge, openings: shapes });
+                if shapes.is_empty() {
+                    continue;
+                }
+                let vent = Vent { name, corners: corners.clone(), bridge, openings: shapes };
+                // We lay out the floor and ceiling first. Bring the last brace back to just before the first
+                // long diagonal starts growing inward, keeping room for the flares and limiting the span above.
+                if latch.is_some()
+                    && let [.., lower, upper] = sides.as_mut_slice()
+                {
+                    let earliest = (lower[0] + 2.0 * FLARE + RAIL).max(front - SIDE_SPAN);
+                    let ([left, _], [right, top]) = poly::bounds(&vent.openings).unwrap();
+                    for (edge, offset) in [(left, -RAIL), (right, RAIL)] {
+                        let points = vent.openings.iter().flatten().filter(|p| (p[0] - edge).abs() < poly::RESOLUTION);
+                        let turn = points.map(|p| p[1]).fold(f64::MIN, f64::max);
+                        // Ignore the short corner chamfers. An edge advancing at least a rail width needs support.
+                        if top - turn >= RAIL * lean {
+                            upper[0] = upper[0].min((turn - ROUND).max(earliest));
+                            lower[1] = upper[0] - RAIL;
+                            targets.push(on(&vent, edge + offset));
+                        }
+                    }
+                }
+                vents.push(vent);
+            }
+            // One hidden corner per independent perimeter, from inside the brace to just short of the latch cuts.
+            if let Some(start) = brace.filter(|_| b.wall >= SKIN + GROOVE) {
+                let grooves: Vec<_> = targets.into_iter().filter_map(|p| groove(ring, p)).collect();
+                if !grooves.is_empty() {
+                    cut.push(Solid::prism_z(grooves, start, front - EPS).labeled("seam grooves"));
                 }
             }
         }
+        cut.extend(vents.iter().map(|v| v.cut(b.wall).labeled(v.name)));
         vents
     }
+}
+
+/// Where on the cavity's outline `s` along it is, round and round, in the rack frame.
+fn on(vent: &Vent, s: f64) -> DVec2 {
+    let c = &vent.corners;
+    let s = s.rem_euclid(c[c.len() - 1].0);
+    let i = c.windows(2).position(|w| s <= w[1].0).unwrap_or(c.len() - 2);
+    let (a, b) = (DVec2::from(c[i].1), DVec2::from(c[i + 1].1));
+    a.lerp(b, (s - c[i].0) / (c[i + 1].0 - c[i].0))
+}
+
+/// The unrolled wall smooths over small facets. Place the groove on the actual inside face, away from its ends,
+/// or leave it out if the wall turns too tightly there.
+fn groove(ring: &Contour, target: DVec2) -> Option<Contour> {
+    // The softened lips span about 1.25 mm. Allow the same again to clear the neighboring facets.
+    let margin = 1.25;
+    let (center, along) = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .filter_map(|(&a, &b)| {
+            let a = DVec2::from(a);
+            let d = DVec2::from(b) - a;
+            let length = d.length();
+            if length < 2.0 * margin {
+                return None;
+            }
+            let along = d / length;
+            let center = a + along * (target - a).dot(along).clamp(margin, length - margin);
+            (center.distance(target) <= 2.0 * ROUND).then_some((center, along))
+        })
+        .min_by(|(p, _), (q, _)| p.distance(target).total_cmp(&q.distance(target)))?;
+
+    // The flanks of a 1 mm wide V run tangent to the rounded root. Extend them past the cavity face.
+    let r = 0.15;
+    let h = GROOVE - r;
+    let turn = h.atan2(GROOVE) + (r / GROOVE.hypot(h)).asin();
+    let half = GROOVE + EPS / turn.tan();
+    let mut profile = vec![[-half, -EPS]];
+    profile.extend(poly::arc([0.0, h], r, 90.0 + turn.to_degrees(), -2.0 * turn.to_degrees()));
+    profile.push([half, -EPS]);
+    Some(profile.into_iter().map(|[x, y]| (center + along * x - along.perp() * y).to_array()).collect())
 }
 
 /// Where the floor's columns stand, across: between its openings.
@@ -350,17 +438,17 @@ fn braced(v0: f64, v1: f64, longest: f64) -> impl Iterator<Item = [f64; 2]> {
 /// `bridge`, where the wall runs straight: beyond it the top leans down as much, which the layers below hold up
 /// however the wall turns, and a top corner there needs no chamfer. Below `knee` the outermost reach on out to
 /// `wide`, their sides stepping out leaning as much again, which bridges nothing.
-#[allow(clippy::too_many_arguments)]
 fn openings(
-    u0: f64,
-    u1: f64,
-    v0: f64,
-    v1: f64,
+    [u0, u1]: [f64; 2],
+    [v0, v1]: [f64; 2],
     wide: [f64; 2],
     knee: f64,
     bridge: [f64; 2],
     lean: f64,
+    flare: [bool; 2],
 ) -> Vec<Contour> {
+    // A flared brace has to carry the next window. Keep its slopes within 45° even on a steeper setting.
+    let lean = if flare.contains(&true) { lean.max(1.0) } else { lean };
     let (width, height) = (u1 - u0, v1 - v0);
     if width < RAIL || height < RAIL {
         return Vec::new();
@@ -371,24 +459,27 @@ fn openings(
     let most = ((width + COLUMN) / (BRIDGE + 2.0 * COLUMN)).ceil() as usize;
     let shape = |n: usize| {
         let w = (width - (n as f64 - 1.0) * COLUMN) / n as f64;
-        let c = ((w - BRIDGE) / 2.0).max(RAIL / 2.0).min((height / lean).min(w) / 2.0 - 0.01);
-        (n, w, c, n as f64 * (w * height - 2.0 * c * c * lean))
+        let limit = (height / lean).min(w) / 2.0 - poly::RESOLUTION;
+        let c = ((w - BRIDGE) / 2.0).max(RAIL / 2.0).min(limit);
+        // A flare only widens the chamfer against the brace. Leave a straight bridge across the middle.
+        let wide = FLARE.min((w - RAIL) / 2.0).min(limit).max(c);
+        let [foot, head] = flare.map(|at_brace| if at_brace { wide } else { c });
+        (n, w, [foot, head], n as f64 * (w * height - (foot * foot + head * head) * lean))
     };
-    let (n, w, c, _) = (fewest..=most.max(fewest)).map(shape).max_by(|a, b| a.3.total_cmp(&b.3)).unwrap();
-    // How high a chamfer rises.
-    let h = c * lean;
-    let k = knee.clamp(v0 + h, v1 - h);
+    let (n, w, [foot, head], _) = (fewest..=most.max(fewest)).map(shape).max_by(|a, b| a.3.total_cmp(&b.3)).unwrap();
+    let (rise, h) = (foot * lean, head * lean);
+    let k = knee.clamp(v0 + rise, v1 - h);
     let all = (0..n).map(|i| {
         let (a, b) = (u0 + i as f64 * (w + COLUMN), u0 + i as f64 * (w + COLUMN) + w);
         // How far the outermost reach out: no further than their bottom chamfers let them.
         let (l, r) = (
-            if i == 0 { (a - wide[0]).min((k - v0 - h) / lean).max(0.0) } else { 0.0 },
-            if i == n - 1 { (wide[1] - b).min((k - v0 - h) / lean).max(0.0) } else { 0.0 },
+            if i == 0 { (a - wide[0]).min((k - v0 - rise) / lean).max(0.0) } else { 0.0 },
+            if i == n - 1 { (wide[1] - b).min((k - v0 - rise) / lean).max(0.0) } else { 0.0 },
         );
-        let right = [[b + r - c, v0], [b + r, v0 + h], [b + r, k - r * lean], [b, k]];
-        let left = [[a, k], [a - l, k - l * lean], [a - l, v0 + h], [a - l + c, v0]];
-        let top_right = if b - c >= bridge[1] { vec![[b, v1]] } else { vec![[b, v1 - h], [b - c, v1]] };
-        let top_left = if a + c <= bridge[0] { vec![[a, v1]] } else { vec![[a + c, v1], [a, v1 - h]] };
+        let right = [[b + r - foot, v0], [b + r, v0 + rise], [b + r, k - r * lean], [b, k]];
+        let left = [[a, k], [a - l, k - l * lean], [a - l, v0 + rise], [a - l + foot, v0]];
+        let top_right = if b - head >= bridge[1] { vec![[b, v1]] } else { vec![[b, v1 - h], [b - head, v1]] };
+        let top_left = if a + head <= bridge[0] { vec![[a, v1]] } else { vec![[a + head, v1], [a, v1 - h]] };
         // Where it doesn't reach out, the two points of its knee are one, give or take rounding.
         let mut o = [right.to_vec(), top_right, top_left, left.to_vec()].concat();
         o.dedup_by(|p, q| (p[0] - q[0]).hypot(p[1] - q[1]) < poly::RESOLUTION);
