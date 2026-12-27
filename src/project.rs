@@ -231,7 +231,7 @@ pub struct Build {
     /// Air under the device, for vents in its bottom: it rests on ledges along the cage's sides.
     pub air: f64,
     /// Maximum lean from vertical in degrees for the cage's openings, tab and tie posts and the latch's catches.
-    /// The faceplate's tongue and groove follow this limit up to 55° to avoid bridging along the seam.
+    /// Catch centers stop at 50° and faceplate tongues and grooves at 55° to support each layer.
     pub overhang: f64,
     /// Print each device's share of a row as its own piece, clipped to its neighbors; or else as few pieces as fit
     /// the bed. A row with no devices is one plate either way.
@@ -319,7 +319,7 @@ impl Default for Fit {
         // its latch neither clicked nor held: PETG takes 2.5% bent often. With nubs 1.2 mm into tongues printed
         // straight, it clicked, but pulled out and sat loose.
         // TODO: Lower rail clearance to 1 mm for new racks. Keep 2 mm when opening older racks without it.
-        Fit { nest: 0.4, cage: 0.5, collar: 0.2, rail: 2.0, play: 0.1, strain: 2.5, preload: 2.0 }
+        Fit { nest: 0.4, cage: 0.5, collar: 0.2, rail: 2.0, play: 0.2, strain: 2.5, preload: 2.0 }
     }
 }
 

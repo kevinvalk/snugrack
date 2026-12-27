@@ -172,27 +172,49 @@ fn a_tab_on_a_stepped_top_stands_plain() {
     assert!((b - a - 2.0 * (TAB - Settings::default().fit.collar)).abs() < 1e-6);
 }
 
-/// Seated, each nub reaches through its tongue's hole, the wall deep, touching nothing; pulled back by a little more
-/// than `play` the tongue meets its catch, by a little less it doesn't. The catch is a point whose halves stand square
-/// to the collar's face, cut through along y, so a pull pushes the tongue neither in nor out, and lean `overhang` from
-/// the pull, as the faceplate prints. Across the nub at the tongue's outer face, in x and z, and along it, in y and z.
+/// The U5G fits a 1U row by hundredths. Opening the holes along the pull must leave the pads and catches alone.
+#[test]
+fn latch_play_only_opens_the_holes() {
+    let device = crate::Device::boxed([109.0, 34.005, 180.0]);
+    let mut p = Settings::default();
+    p.build.air = 0.0;
+    assert_eq!(p.fit.play, 0.2);
+    let before = device.fit(p).unwrap().module(43.65);
+    assert_eq!(before.latch, Some(1.01));
+    for play in [0.1, 0.4] {
+        p.fit.play = play;
+        let after = device.fit(p).unwrap().module(43.65);
+        assert_eq!(after.latch, before.latch);
+        assert_eq!(after.print, before.print);
+        assert_eq!(after.holds.profiles("latch nub"), before.holds.profiles("latch nub"));
+        assert_eq!(after.cage.profiles("tongue"), before.cage.profiles("tongue"));
+        for (a, b) in before.cage.profiles("latch hole").iter().zip(after.cage.profiles("latch hole")) {
+            let ([back, left], [front, right]) = poly::bounds(a).unwrap();
+            let ([lo, l], [hi, r]) = poly::bounds(&b).unwrap();
+            assert_eq!((l, r), (left, right));
+            assert!((back - lo - (play - 0.2)).abs() < 1e-6 && (hi - front - (play - 0.2)).abs() < 1e-6);
+        }
+    }
+}
+
+/// The center rises from the collar wall without a ledge. The tongue meets the square faces either side
+/// after exactly `play` of travel, so a pull pushes the tongue neither in nor out.
 #[test]
 fn the_nubs_sit_in_their_holes_with_play_and_catch_square() {
-    for (wall, overhang) in [(1.6, 45.0), (2.4, 60.0)] {
+    for (wall, overhang) in [(1.0, 45.0), (1.6, 45.0), (2.4, 60.0), (2.51, 55.0), (4.0, 65.0)] {
         let mut p = Settings::default();
         (p.build.wall, p.build.overhang) = (wall, overhang);
         let t = p.build.plate;
         let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap();
         let m = fit.module(60.0);
-        let (nubs, catches, holes) =
-            (risen(&m.holds, "latch nub"), m.holds.profiles("latch catch"), m.cage.profiles("latch hole"));
-        // Where each runs to, ahead: past its point.
-        let ends = m.holds.prisms("latch nub").chunks(2).map(|pair| pair[0].0.max(pair[0].1)).collect::<Vec<_>>();
-        assert_eq!((nubs.len(), catches.len(), holes.len(), m.issue.as_ref()), (4, 4, 4, None));
+        let nubs = m.holds.prisms("latch nub");
+        let (catches, holes) = (m.holds.profiles("latch catch"), m.cage.profiles("latch hole"));
+        assert_eq!((nubs.len(), catches.len(), holes.len(), m.issue.as_ref()), (8, 4, 4, None));
         let (lo, hi) = poly::bounds(&fit.cavity).unwrap();
         // Seen along y, a cut through it is in (z, x).
         let flip = |c: &Contour| -> Contour { c.iter().map(|p| [p[1], p[0]]).collect() };
-        for ((((outline, nub), ahead), hole), end) in nubs.into_iter().zip(catches).zip(holes).zip(ends) {
+        for ((pair, ahead), hole) in nubs.chunks(2).zip(catches).zip(holes) {
+            let [(start, end, [outline]), (_, _, over)] = pair else { panic!() };
             let (ahead, hole) = (flip(&ahead), flip(&hole));
             for e in ahead.iter().zip(ahead.iter().cycle().skip(1)).map(|(a, b)| [b[0] - a[0], b[1] - a[1]]) {
                 let lean = e[0].abs().atan2(e[1].abs()).to_degrees();
@@ -200,16 +222,26 @@ fn the_nubs_sit_in_their_holes_with_play_and_catch_square() {
             }
             // Nubs seen along x, in (y, z).
             let s = if outline.iter().any(|v| v[1] > m.shift.y + 15.0) { 1.0 } else { -1.0 };
-            let wall = p.build.wall + full(&fit).pads[(s > 0.0) as usize];
-            let out = m.shift.y + if s > 0.0 { hi[1] + wall } else { lo[1] - wall };
-            let (y0, y1) = span(out, out - s * p.build.wall);
-            let band = poly::rect(y0, -t - 60.0, y1, -t);
-            let (c, d) = poly::bounds(&poly::intersection(&nub, &band)).unwrap();
-            assert!((d[0] - c[0] - p.build.wall).abs() < 1e-6, "{} mm into the tongue", d[0] - c[0]);
-            // Just inside the tongue: where the nub is across, and along from its ramp, ahead of its point cut away.
+            let pad = full(&fit).pads[(s > 0.0) as usize];
+            let out = m.shift.y + if s > 0.0 { hi[1] + wall + pad } else { lo[1] - wall - pad };
+            let foot = out + s * p.fit.collar;
+            let proud = wall + p.fit.collar;
+            let (y0, y1) = span(foot, out - s * wall);
+            let nub = poly::difference(&poly::rect(y0, *start, y1, *end), over);
+            let (c, d) = poly::bounds(&nub).unwrap();
+            assert!((d[0] - c[0] - proud).abs() < 1e-6, "{} mm proud of the collar", d[0] - c[0]);
+            let tip = ahead[1][1];
+            let lean = 1.0 / overhang.min(50.0).to_radians().tan();
+            for h in [0.01, proud / 2.0, proud - 0.01] {
+                let z = tip - h * lean;
+                let y = foot - s * h;
+                assert!(poly::inside(&nub[0], [y, z - 0.01]) && !poly::inside(&nub[0], [y, z + 0.01]));
+            }
+            // Just inside the tongue the slope trims the middle of the V. Only its sides can hold.
             let (y0, y1) = span(out - s * 0.01, out - s * 0.02);
-            let (a, b) = poly::bounds(&poly::intersection(&outline, &poly::rect(-1e3, y0, 1e3, y1))).unwrap();
-            let plan = poly::difference(&poly::rect(a[0], c[1], b[0], end), &ahead);
+            let (a, b) = poly::bounds(&poly::intersection(outline, &poly::rect(-1e3, y0, 1e3, y1))).unwrap();
+            let (back, front) = poly::bounds(&poly::intersection(&nub, &poly::rect(y0, *start, y1, *end))).unwrap();
+            let plan = poly::difference(&poly::rect(a[0], back[1], b[0], front[1]), &ahead);
             let tongue = poly::difference(&poly::rect(a[0] - 20.0, -t - 60.0, b[0] + 20.0, -t), &hole);
             let touch = |dz: f64| poly::intersection(&plan, &poly::translate(&tongue, 0.0, dz)).area();
             assert!(touch(0.0) < 1e-6, "the nub runs into the tongue");
@@ -219,7 +251,32 @@ fn the_nubs_sit_in_their_holes_with_play_and_catch_square() {
     }
 }
 
-/// Bent in all the way, by the nub and the play, less what the cage's walls flex, each tongue keeps the device's
+/// A fixed 7 mm catch reduced the 75 mm power supply's engagement from 1.41 to 1.11 mm.
+#[test]
+fn catches_widen_only_into_spare_room() {
+    let mut p = Settings::default();
+    p.build.air = 0.0;
+    for (width, collar, depth, expected) in
+        [(75.0, 16.0, 1.41, 5.0), (84.0, 16.0, 2.51, 5.83), (150.0, 12.5, 2.51, 5.94), (150.0, 16.0, 2.51, 7.0)]
+    {
+        p.build.collar_depth = collar;
+        let fit = crate::Device::boxed([width, 30.0, 75.0]).fit(p).unwrap();
+        let m = fit.module(43.65);
+        assert_eq!(m.latch, Some(depth));
+        let holes = m.cage.profiles("latch hole");
+        let tongues = fit.latch.tongues(depth, &p.fit, &p.build);
+        assert_eq!(holes.len(), 4);
+        for ((free, _, _), hole) in tongues.at.into_iter().flatten().zip(holes) {
+            let ([_, left], [_, right]) = poly::bounds(&hole).unwrap();
+            let nub = right - left - 2.0 * p.fit.collar;
+            let edge = (left - free).abs().min((right - free).abs());
+            assert!(edge > 2.9, "{width}: {edge} mm past the hole");
+            assert!((nub - expected).abs() < 0.01, "{width}: {nub} mm catch");
+        }
+    }
+}
+
+/// Bent in all the way over the nub, less what the cage's walls flex, each tongue keeps the device's
 /// clearance, however thick the walls and whatever the air under the device. The pads that make the room
 /// stand proud only where the tongues are: the cage's shell stays as tall as the cavity and its
 /// walls.
@@ -255,7 +312,7 @@ fn the_tongues_bend_clear_of_the_device() {
                 let face = ys.fold(f64::NEG_INFINITY, f64::max);
                 (face, -c - face)
             };
-            assert!(room >= wall + p.fit.play - FLEX - 1e-6, "{room} mm to bend into at {face}, for a {wall} mm nub");
+            assert!(room >= wall + 0.1 - FLEX - 1e-6, "{room} mm to bend into at {face}, for a {wall} mm nub");
         }
         let (lo, hi) = poly::bounds(&m.cage.profiles("cage shell")).unwrap();
         let (clo, chi) = poly::bounds(&fit.cavity).unwrap();
@@ -311,13 +368,21 @@ fn a_tight_panel_thins_the_collar() {
 /// nub bends it in from its preload, to a millimeter.
 #[test]
 fn the_tongues_are_as_short_as_their_strain_allows() {
-    for (preload, most) in [(0.0, 2.5), (1.0, 1.5), (1.0, 2.5), (2.0, 3.0)] {
+    for (preload, most, wall) in
+        [(0.0, 2.5, 0.4), (0.0, 2.5, 1.2), (1.0, 1.5, 2.51), (1.0, 2.5, 2.51), (2.0, 3.0, 2.51)]
+    {
         let mut p = Settings::default();
-        (p.fit.preload, p.fit.strain) = (preload, most);
+        (p.fit.preload, p.fit.strain, p.build.wall) = (preload, most, wall);
         let fit = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap();
-        let bend = 1.5 * (preload + p.build.wall + p.fit.play) * p.build.wall;
-        for (free, root, _) in full(&fit).at.into_iter().flatten() {
-            let reach = (root - free).abs() - (EDGE + p.fit.collar + NUB / 2.0);
+        let bend = 1.5 * (preload + wall + 0.1) * wall;
+        let holes = fit.module(60.0).cage.profiles("latch hole");
+        assert_eq!(holes.len(), 4);
+        for ((free, root, _), hole) in full(&fit).at.into_iter().flatten().zip(holes) {
+            let ([_, left], [_, right]) = poly::bounds(&hole).unwrap();
+            let edge = (left - free).abs().min((right - free).abs());
+            assert!((edge - (wall * 2.0).min(3.0)).abs() < 1e-6, "{edge} mm past the hole");
+            assert!((left - root).abs().min((right - root).abs()) >= edge - 1e-6, "too little wall at the root");
+            let reach = (root - (left + right) / 2.0).abs();
             let strain = |reach: f64| bend / (reach * reach);
             let most = most / 100.0;
             assert!(strain(reach) <= most && strain(reach - 1.0) > most, "{preload}: {reach} mm");
@@ -471,22 +536,4 @@ fn a_tongue_leads_in_at_its_front() {
             assert!(((y - inner) * s - left).abs() < 1e-6, "{} mm left at the free end", (y - inner) * s);
         }
     }
-}
-
-/// What [`rise`] made under the label `name`: each one's outline, and how it looks from its end, in (y, z), where
-/// its top slopes.
-fn risen(s: &Solid, name: &str) -> Vec<(Contour, Contour)> {
-    let pieces = s.find(name);
-    let pairs = pieces.chunks(2).map(|pair| {
-        let [Solid::Extrude { contours, .. }, Solid::Extrude { contours: over, .. }] = pair else {
-            panic!("{name}: not an outline and what's over it")
-        };
-        // What's over it runs along its top, then out past it and back: under its top, it stands on the wall.
-        let (a, b) = poly::bounds(contours).unwrap();
-        let (mut side, n) = (over[0].clone(), over[0].len());
-        let wall = if (side[n - 1][0] - a[1]).abs() > (side[n - 1][0] - b[1]).abs() { a[1] } else { b[1] };
-        (side[n - 2][0], side[n - 1][0]) = (wall, wall);
-        (contours[0].clone(), side)
-    });
-    pairs.collect()
 }

@@ -26,7 +26,11 @@ just its size, and lays out a whole rack of them at once.
    they fit on it together.
 3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
    Fit after a test print. The zip of all parts lists every setting in `settings.txt` and includes STEP files
-   for CAD. Tune tongue bend and preload under Fit, and the overhang of the catch under Build.
+   for CAD. If the cage seats but won't click, increase **Latch play** under **Fit**. It leaves 0.2 mm in front
+   of and behind each catch by default. It changes only the holes in the tongues, so the cage stays the same height.
+   Tune tongue bend and preload under **Fit**. Each catch widens from 5 to 7 mm where the tongue has room.
+   Its center slopes up from the collar wall at **Max overhang** or 50° from vertical, whichever is lower.
+   Reprint the cage and faceplate together when the catches change.
    Each changed setting has a button to restore its default. **Reset** restores a whole section.
 4. **Assemble.** First snap the tie at each tongue's tip in a cage: the dab across the slit beyond its free end that
    holds the tongue up as it prints. Lay the panel pieces face down. Fit each tapered tongue into its groove and

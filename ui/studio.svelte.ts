@@ -790,7 +790,9 @@ export function describe(issue: Issue): string {
             ? `the cage, its collar and the latch need at least ${mm(need[1])} of height, but the panel has ${mm(room[1])}`
             : `the latch’s tongues reach ${mm(need[2])} behind the panel, but the cage ends ${mm(room[2])} behind it`;
       const fix =
-        need[1] > room[1] ? 'Make the panel taller, or use thinner walls or less play.' : 'Shorter tongues need less: less preload or play, or more tongue bend.';
+        need[0] > room[0] ? 'For shorter tongues, reduce preload or increase tongue bend.'
+          : need[1] > room[1] ? 'Make the panel taller or use thinner walls.'
+          : 'Reduce the collar depth or faceplate thickness.';
       return `Not latched: ${why}, so the cage only slides into its collar. ${fix}`;
     }
     case 'unfinished':

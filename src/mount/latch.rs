@@ -31,19 +31,21 @@ const HOOK: f64 = 1.0;
 /// As a tongue rides in over its nub, the cage's walls flex too, PETG's by about this much: the tongue needs that much
 /// less room of its own to bend into.
 const FLEX: f64 = 0.5;
+/// Keep the original 0.1 mm allowance for bending over the nub. Latch play runs along the pull instead.
+const BEND_ALLOWANCE: f64 = 0.1;
 /// A tongue is cut out of its wall, and goes back in bent: reaching ROOT past its root into the wall, and PROUD of
 /// the wall's face where it leaves it, so that its faces cross the wall's rather than run on along them.
 const ROOT: f64 = 0.4;
 const PROUD: f64 = 0.05;
-/// How long a nub is, along the tongue, and what's left of the tongue beyond its hole.
-const NUB: f64 = 5.0;
+/// Width along the tongue, and clearance from the collar's ends.
+const MIN_NUB: f64 = 5.0;
+const MAX_NUB: f64 = 7.0;
 const EDGE: f64 = 2.0;
-/// The nub's back is a ramp this many millimeters long per millimeter it stands proud, which the
-/// tongue rides in on. Its front, the catch, comes to a point, its two halves square to the collar's face: pulled,
-/// the tongue meets them, and they push it neither in nor out, so it holds until squeezed. Any catch that faced
-/// the pull would print as a ledge, the faceplate printing front down; each half leans `Build::overhang` instead,
-/// and the hole in the tongue ends in the same point, a peak as the cage prints.
+/// The tongue rides up the back ramp. On the front it catches on the two sides of a V, square to the
+/// collar so a pull won't cam the tongue out. The hole peaks in the same V as the cage prints.
 const RAMP: f64 = 2.0;
+/// The middle of the V has no support from either side. Give it a slope of its own from the collar wall.
+const CATCH_OVERHANG: f64 = 50.0;
 /// How far the nub's top runs flat between its ramp and its point, at its sides.
 const FLAT: f64 = 1.0;
 /// The collar has a slot in its rim over the middle of the cage's top, TAB wide either side of the middle, which a tab
@@ -70,6 +72,9 @@ pub(super) struct Tongues {
     pub at: [[(f64, f64, f64); 2]; 2],
     /// How far the wall stands proud over them.
     pub pads: [f64; 2],
+    /// From the root to the center of the nub, independent of how much tongue we leave past the hole.
+    arm: f64,
+    half_nub: f64,
     /// How wide a flat stretch they need, and how far behind the panel's front they reach.
     need: f64,
     deep: f64,
@@ -94,11 +99,8 @@ impl DeviceFit {
     pub(super) fn latch_room(&self, depth: f64, height: f64) -> ([f64; 3], [f64; 3]) {
         let (wall, g) = (self.build.wall, self.fit.collar);
         let t = self.latch.tongues(depth, &self.fit, &self.build);
-        // The tab stands between the top's tongues only: the bottom has that much more room for its own.
-        let [bottom, top] = self.latch.stretches.map(|(a, b)| b - a);
-        let straight = top.min(bottom + 2.0 * (TAB + 1.0)).max(0.0);
         let need = [t.need, self.height() + t.pads[0] + t.pads[1] + 2.0 * (g + COLLAR.min(wall)), t.deep];
-        (need, [straight, height, -self.z_struts])
+        (need, [self.latch.straight(), height, -self.z_struts])
     }
 
     /// How far the nubs reach into the tongues on a panel `height` tall, where there's room for the latch: across, up,
@@ -138,12 +140,14 @@ impl DeviceFit {
         let (clo, chi) = self.bounds();
         let z_collar = b.z_collar();
         let (z_free, z_front) = (z_collar - REACH, -t + 1.0);
-        // The nub stands EDGE ahead of the collar's back end, unless that's too close to the plate. Its point
-        // runs on `lean` along the pull per millimeter across.
+        // Leave a flat behind both slopes, even when the center rises farther than the sides.
         let proud = g + depth;
         let lean = b.lean();
-        let z_point = (z_collar + EDGE + RAMP * proud + FLAT + NUB / 2.0 * lean).min(-t - EDGE);
-        let z_top = z_point - NUB / 2.0 * lean - FLAT;
+        let run = proud * lean.max(1.0 / CATCH_OVERHANG.to_radians().tan());
+        let nose = run.max(ts.half_nub * lean) + FLAT;
+        let z_point = (z_collar + EDGE + RAMP * proud + nose).min(-t - EDGE);
+        let z_top = z_point - nose;
+        let tips = [(z_point, 0.0), (z_point - run, proud), (z_top, proud), (z_top - RAMP * proud, 0.0)];
         let (mut shell, mut cut, mut tongues, mut nubs, mut outline) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), self.outer.clone());
         for (w, (s, inside, pad)) in [(-1.0, clo[1], ts.pads[0]), (1.0, chi[1], ts.pads[1])].into_iter().enumerate() {
@@ -154,7 +158,8 @@ impl DeviceFit {
                 let length = (root - free).abs();
                 let outer = pad_end(free, root, wall);
                 let (p0, p1) = span(outer, stop);
-                let (n0, n1) = span(free + d * (EDGE + g), free + d * (EDGE + g + NUB));
+                let mid = root - d * ts.arm;
+                let (n0, n1) = (mid - ts.half_nub, mid + ts.half_nub);
                 // More than a snapping step proud of the wall, the pad goes on.
                 let (r0, r1) = span(out - shift.y, level - shift.y);
                 let rect = poly::rect(p0, r0, p1, r1);
@@ -232,11 +237,10 @@ impl DeviceFit {
                 // The nub, on the collar's face, reaches `depth` into the tongue: up its ramp, and on flat past
                 // its point, which what's ahead of that cuts. Its fillets stay out of the hole: `g` from the nub,
                 // where the hole ends, they're less than `g` high.
-                let (foot, mid) = (out + s * g, (n0 + n1) / 2.0);
+                let foot = out + s * g;
                 let nub = bump(n0, n1, foot, -s, proud, [(ROUND, g / (1.0 - std::f64::consts::FRAC_1_SQRT_2)); 2]);
-                let tips = [(z_point + 1.0, proud), (z_top, proud), (z_top - RAMP * proud, 0.0)];
                 let point = |z: f64, reach: f64| {
-                    let side = z - (mid - n0 + reach) * lean;
+                    let side = z - (ts.half_nub + reach) * lean;
                     [[n0 - reach, side], [mid, z], [n1 + reach, side]]
                 };
                 let [l, tip, r] = point(z_point, 2.0);
@@ -357,7 +361,7 @@ impl Latch {
     /// The latch's tongues: as short as their root's strain allows, two in the bottom wall and two in
     /// the top, each at an end of the stretch where the device's underside or top runs flat, with its
     /// free end inwards. Between them the wall is free for openings. Each wall's pad gives its
-    /// tongues room to bend in by the nub and the play without coming nearer the device than its
+    /// tongues room to bend over the nub without coming nearer the device than its
     /// clearance; under the device, its air gives some of that room. Under the ledges the device rests
     /// on, the wall stands higher than over the air, and the pad fills it down to the tongue, so that the tongue's root
     /// holds.
@@ -373,38 +377,48 @@ impl Latch {
         Some(Latch { levels, stretches, room: [-c - lo[1], hi[1] - top - c].map(|r| r.max(0.0)) })
     }
 
+    // The tab stands between the top tongues only. The bottom has that much more room for its own.
+    fn straight(&self) -> f64 {
+        let [bottom, top] = self.stretches.map(|(a, b)| b - a);
+        top.min(bottom + 2.0 * (TAB + 1.0)).max(0.0)
+    }
+
     /// Its tongues for nubs `depth` deep. Past the root, the wall stands as thick as it is to the stretch's end. Each
     /// tongue's pad runs from the stretch's end to halfway into the slit past its free end.
     pub(super) fn tongues(&self, depth: f64, fit: &Fit, b: &Build) -> Tongues {
-        let length = length(depth, fit, b);
+        let (arm, need) = reach(depth, fit, b);
+        // Keep the bend length and the material past the hole first. Wider catches give the V more
+        // square face to hold on, but must still fit between the collar's ends and clear the root.
+        let room = (2.0 * b.wall).min(2.0) + (self.straight() - need).max(0.0) / 2.0;
+        let edge = (2.0 * b.wall).min(3.0).min(room);
+        let along = (b.collar_depth - 2.0 * EDGE - RAMP * (fit.collar + depth) - FLAT) / b.lean();
+        let half_nub =
+            (MIN_NUB / 2.0 + (room - edge)).min(arm - fit.collar - edge).min(along).clamp(MIN_NUB / 2.0, MAX_NUB / 2.0);
+        let length = arm + half_nub + fit.collar + edge;
         let at = [0, 1].map(|w| {
             let (x0, x1) = self.stretches[w];
             let (left, right) = (x0 + b.wall, x1 - b.wall);
             [(left + length, left, left + length + SLIT / 2.0), (right - length, right, right - length - SLIT / 2.0)]
         });
-        let pads = self.room.map(|room| (depth + fit.play - FLEX - room).max(0.0));
+        let pads = self.room.map(|room| (depth + BEND_ALLOWANCE - FLEX - room).max(0.0));
         let deep = b.plate + b.collar_depth + REACH + SLIT;
-        Tongues { at, pads, need: need(depth, fit, b), deep }
+        Tongues { at, pads, arm, half_nub, need, deep }
     }
 }
 
-/// How long a tongue is for a nub `depth` deep: from the root to the middle of the nub, which bends the tongue in from
-/// its preload to the nub's depth, and at most `play` more: no more strained than that bent straight from the root.
-fn length(depth: f64, fit: &Fit, b: &Build) -> f64 {
-    let bend = fit.preload.max(0.0) + depth + fit.play;
-    EDGE + fit.collar + NUB / 2.0 + (1.5 * bend * b.wall / (fit.strain.max(0.5) / 100.0)).sqrt().ceil()
-}
-
-/// How wide a flat stretch the top's two tongues need for nubs `depth` deep, the tab between them.
-fn need(depth: f64, fit: &Fit, b: &Build) -> f64 {
-    2.0 * (b.wall + SLIT + length(depth, fit, b) + TAB + 1.0)
+/// Shortest arm that keeps the root within its strain limit, and the minimum flat stretch for both tongues and tab.
+fn reach(depth: f64, fit: &Fit, b: &Build) -> (f64, f64) {
+    let bend = fit.preload.max(0.0) + depth + BEND_ALLOWANCE;
+    let arm = (1.5 * bend * b.wall / (fit.strain.max(0.5) / 100.0)).sqrt().ceil();
+    let length = arm + MIN_NUB / 2.0 + fit.collar + (2.0 * b.wall).min(2.0);
+    (arm, 2.0 * (b.wall + length + SLIT + TAB + 1.0))
 }
 
 /// How wide a flat stretch the latch needs at the very least, in the bottom and in the top, whose tongues have the
 /// tab between them (see `latch_room`), and how wide for nubs through its tongues, in either.
 pub(super) fn flats(fit: &Fit, b: &Build) -> ([f64; 2], f64) {
-    let least = need(HOOK.min(b.wall), fit, b);
-    ([least - 2.0 * (TAB + 1.0), least], need(b.wall, fit, b))
+    let (_, least) = reach(HOOK.min(b.wall), fit, b);
+    ([least - 2.0 * (TAB + 1.0), least], reach(b.wall, fit, b).1)
 }
 
 impl Tongues {

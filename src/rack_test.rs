@@ -41,8 +41,8 @@ fn a_fresh_import_of_the_same_model_keeps_the_export_ids() {
         (a.settings, a.rows[0].devices[0].as_ref().unwrap().mark.as_ref().map(|m| m.code.clone()))
     };
     let (settings, mark) = export("first", 120.0);
-    // Keep the reference box's code stable across builds so we can still pair previously printed parts.
-    assert_eq!(mark, Some("ZD10".to_string()));
+    // Keep the code stable across builds until the joint itself changes.
+    assert_eq!(mark, Some("ZJ00".to_string()));
     assert_ne!(export("first", 121.0).0, settings);
     assert_eq!(export("again", 120.0), (settings, mark));
 }
@@ -75,7 +75,7 @@ fn similar_joints_are_found_across_size_boundaries_and_sorted_by_the_actual_prof
 #[test]
 fn a_repeated_code_warns_only_when_the_joints_differ() {
     // These two widths give the same four characters on different profiles.
-    let devices = [("a", 150.045), ("b", 150.73)].map(|(id, w)| (id.to_string(), Device::boxed([w, 30.0, 120.0])));
+    let devices = [("a", 149.44), ("b", 149.62)].map(|(id, w)| (id.to_string(), Device::boxed([w, 30.0, 120.0])));
     let mut p = Project::default();
     p.rows[0].devices = vec!["a".into(), "b".into()];
     let rack = generate(&p, &HashMap::from(devices));

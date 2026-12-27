@@ -691,7 +691,7 @@
         {@render num('Cage back', project.build, 'back', 0.5, { hint: 'How deep the cage’s back is: the struts the device’s back rests on, and the walls round them' })}
         {@render toggle('Open cage walls', project.build, 'vents', 'Big openings: less filament, more air')}
         {@render toggle('Round edges', project.build, 'round', 'Round upright corners by 0.25 to 1 mm and follow lower chamfers where there’s room. Turn off to see the edges as built.')}
-        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'Maximum lean from vertical for the cage’s openings, tab and tie posts, and the latch’s catches. Faceplate tongues and grooves use up to 55° to keep each layer supported.' })}
+        {@render num('Max overhang', project.build, 'overhang', 5, { suffix: '°', hint: 'Maximum lean from vertical for cage openings, the tab, tie posts and latch catches. To support each layer, catch centers use at most 50° and faceplate tongues and grooves at most 55°.' })}
         {@render num('Air under device', project.build, 'air', 0.5, { hint: 'For vents in its bottom: the device rests on ledges along the cage sides; 0 lays it on the floor' })}
       </section>
       <section class={section}>
@@ -701,7 +701,7 @@
         {@render num('Cage', project.fit, 'cage', 0.05, { hint: 'Between the device and the cage' })}
         {@render num('Collar', project.fit, 'collar', 0.05, { hint: 'Between the cage and the collar' })}
         {@render num('Rail clearance', project.fit, 'rail', 0.1, { hint: 'Side gap behind printed faceplates. Brackets bolted to a device keep their own rail clearance.' })}
-        {@render num('Latch play', project.fit, 'play', 0.05, { hint: 'Front-to-back play once latched' })}
+        {@render num('Latch play', project.fit, 'play', 0.05, { hint: 'Extra room in front of and behind each catch. Increase it if the cage seats but won’t click.' })}
         {@render num('Tongue bend', project.fit, 'strain', 0.5, { suffix: '%', hint: 'How far a tongue’s root may stretch as it bends over its nub: more makes shorter, stiffer tongues that click harder; PETG takes 2.5% bent often' })}
         {@render num('Tongue preload', project.fit, 'preload', 0.25, { hint: 'How far each tongue is printed bent out at its tip: squeeze the tongues in as the cage goes into its collar, and they hold it tight from then on; more holds tighter, and makes the tongues longer' })}
       </section>
