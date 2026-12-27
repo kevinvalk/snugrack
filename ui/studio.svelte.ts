@@ -6,7 +6,7 @@ import { MediaQuery, SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { engine } from './engine/engine.ts';
 import type { Design, Issue, PartMesh } from './engine/engine.ts';
 import { boxScene, download, fetchFile, loadModel, packParts, packRack, slug, stl, unpackRack, type LoadedModel, type Rack } from './files.ts';
-import type { Blank, Direction, Hole, Orientation, Override, PartKind, Project, RackEars, Row } from './wasm/snugrack.js';
+import type { Blank, Direction, Hole, Orientation, Override, PanelCode, PartKind, Project, RackEars, Row } from './wasm/snugrack.js';
 
 export type Size = [number, number, number];
 
@@ -593,7 +593,10 @@ class Studio {
     const names = meshes.map(partName);
     const marks = rows.flatMap(({ devices }, row) => devices.flatMap((d, device) => {
       if (!d?.mark) return [];
-      return [`${partName({ row, device, kind: 'cage' })} · ${d.mark.code} · Joint ${d.mark.joint}`];
+      const { code, joint, panel } = d.mark;
+      const fields = [partName({ row, device, kind: 'cage' }), code, `Joint ${joint}`];
+      if (panel) fields.push(`Panel code ${panel.code}`, `Faceplate ${panel.id}`, pieceName(panel));
+      return [fields.filter(Boolean).join(' · ')];
     }));
     // The rack keeps the preferred stock. The machining record needs the actual stock in this export.
     const ears = made.ears.map((ear) => {
@@ -615,7 +618,9 @@ class Studio {
           ? `Machine the STEP-only ears for a ${mm(panel.railOpening, 2)} opening with ${mm(panel.holeSpacing, 2)} between rail holes.\n`
             + 'Verify both sides, hole spacing, pads, screw seats, thread depth and rails before cutting.\n\n'
           : '')
-        + (marks.length ? `Pairing codes — letters above digits. Check the device and depth. If a code repeats, compare the joint IDs.\n${marks.join('\n')}\n\n` : '')
+        + (marks.length ? 'Match the four characters on each cage and collar. Check the device and depth.\n'
+          + 'The left column groups faceplates. Count pieces from the left as seen from the front.\n'
+          + `For repeated codes compare the full IDs.\n${marks.join('\n')}\n\n` : '')
         + `Its settings, in millimeters and degrees:\n${settings}\n`;
       const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(design, made, mesh) }));
       download(`${slug(name)}.zip`, await packParts(parts, readme));
@@ -708,6 +713,10 @@ function turned({ front, up }: Model): (v: Size) => Direction {
 
 const KINDS: Record<PartKind | 'device', string> = { faceplate: 'Faceplate', leftEar: 'Left ear', rightEar: 'Right ear', cage: 'Cage', clip: 'Clip', device: 'Device' };
 
+export function pieceName(panel: PanelCode | null) {
+  return panel && panel.pieces > 1 ? `Piece ${panel.piece} of ${panel.pieces}` : '';
+}
+
 // Repeated names in one row need their device numbers, too.
 export function partName(m: Pick<PartMesh, 'row' | 'device'> & { kind: PartKind | 'device' }): string {
   const name = studio.doc?.models[studio.designed(m.row, m.device) ?? '']?.name;
@@ -741,6 +750,8 @@ export function describe(issue: Issue): string {
       return `Use rails at least ${mm(issue.min)} wide to clear the mounting holes.`;
     case 'sharedCode':
       return `Different joints share ${issue.code}. Check the joint IDs in settings.txt before pairing.`;
+    case 'sharedPanelCode':
+      return `Different faceplates share ${issue.code}. Check the faceplate IDs in settings.txt before assembly.`;
     case 'railOpening':
       return 'Leave an opening between the rails. The overall width must exceed the width of both rails together.';
     case 'missingModel':

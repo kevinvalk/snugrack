@@ -75,30 +75,38 @@ fn the_collar_is_round_inside_and_out() {
 fn the_alphabet_leaves_room_for_both_print_directions() {
     let mut shapes = std::collections::HashSet::new();
     let mut mark = Joint::default().mark([0.0; 2], true, true);
-    for c in mark::LETTERS.iter().copied().chain(b'0'..=b'9') {
-        assert!(shapes.insert(mark::glyph(c)), "repeated {}", c as char);
-        mark.code = (c as char).to_string();
-        for cage in [true, false] {
-            let stamp = mark.stamp(0.0, 0.0, 0.0, cage);
-            let across = if cage { 1 } else { 0 };
-            let at = |p: [f64; 3]| DVec2::new(p[across], p[2]);
-            for (hole, piece) in stamp.find("match mark").iter().enumerate() {
+    for c in mark::LETTERS.iter().copied().map(char::from).chain('0'..='9') {
+        mark.code = c.to_string();
+        let mut panel = PanelCode::new(0, 1, 3);
+        panel.code = mark.code.clone();
+        let glyph = mark::glyph(c, false);
+        assert!(shapes.insert(serde_json::to_string(glyph).unwrap()), "repeated {c}");
+        for indexed in [false, true] {
+            let paths = mark::glyph(c, indexed);
+            let (lo, hi) = poly::bounds(paths).unwrap();
+            let half = if indexed { 2.25 } else { 2.7 };
+            assert!(lo[0] >= -2.0 && hi[0] <= 2.0 && lo[1] >= -half && hi[1] <= half, "{c}: {lo:?} {hi:?}");
+            let holes = if c == '8' { 2 } else { usize::from("ADPR069".contains(c)) };
+            assert_eq!(paths.iter().map(|shape| shape.len() - 1).sum::<usize>(), holes, "lost opening in {c}");
+            assert_eq!(paths.len(), if c == '0' { 2 } else { 1 }, "lost the dot in zero");
+        }
+        for (side, name, stamp) in [
+            (1.0, "match mark", mark.stamp(0.0, 0.0, 0.0, Face::Right)),
+            (-1.0, "match mark", mark.stamp(0.0, 0.0, 0.0, Face::Left)),
+            (0.0, "match mark", mark.stamp(0.0, 0.0, 0.0, Face::Collar)),
+            (0.0, "panel code", panel.stamp([0.0; 3], 10.0)),
+        ] {
+            let strokes = stamp.find(name);
+            assert_eq!(strokes.len(), glyph.iter().map(Vec::len).sum::<usize>());
+            for piece in strokes {
                 let Solid::Loft { rings } = piece else { panic!() };
                 let [root, face] = &rings[..] else { panic!() };
-                for i in 0..face.len() {
-                    let j = (i + 1) % face.len();
-                    let edge = at(face[j]) - at(face[i]);
-                    let base = at(root[j]) - at(root[i]);
-                    assert!(edge.dot(base) > 0.0, "fold on {}", c as char);
-                    assert!(edge.perp_dot(base).abs() < 1e-6, "twisted side on {}", c as char);
-                    if edge.x != 0.0 {
-                        // Compare the two edges at the same position across the wall, even at a miter.
-                        let rise = edge.perp_dot(at(face[i]) - at(root[i])) / edge.x;
-                        let down = (edge.x > 0.0) == cage;
-                        let outward = face[i][1 - across] - root[i][1 - across];
-                        let expected = if down == (hole == 0) { outward } else { 0.0 };
-                        assert!((rise - expected).abs() < 1e-6, "unsupported edge on {}", c as char);
-                    }
+                for (i, (&a, &b)) in root.iter().zip(face).enumerate() {
+                    let [x, y, z] = (DVec3::from(b) - DVec3::from(a)).to_array();
+                    assert!(a != root[(i + 1) % root.len()], "collapsed edge on {c}");
+                    // In print orientation every point advances outwards exactly as far as it rises.
+                    let (across, rise, out) = if side == 0.0 { (x, -z, -y) } else { (y, z, side * x) };
+                    assert!(across.abs() < 1e-6 && out > 0.0 && (rise - out).abs() < 1e-6, "ramp on {c} side {side}");
                 }
             }
         }
@@ -114,61 +122,65 @@ fn the_cage_and_collar_carry_the_same_mark() {
     {
         let fit = crate::Device::boxed([width, 30.0, depth]).fit(Settings { room, ..Settings::default() }).unwrap();
         let m = fit.module(60.0);
-        let mark = m.mark.as_ref().unwrap_or_else(|| panic!("no mark at {width} mm"));
+        let lettering = m.lettering.as_ref().unwrap_or_else(|| panic!("no mark at {width} mm"));
         let (lo, hi) = poly::bounds(&fit.outer).unwrap();
         let bottom = poly::bounds(&m.outside).unwrap().0[1];
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} vs {b}");
-        near(m.print[0], hi[0] - lo[0] + RELIEF);
+        near(m.print[0], hi[0] - lo[0] + 2.0 * RELIEF);
         assert!(m.hollow.find("match mark").is_empty());
-        for (cage, solid) in [(true, &m.cage), (false, &m.holds)] {
-            let face = if cage { hi[0] } else { bottom };
-            let mut strokes = solid.find("match mark").into_iter();
+        let mut sides = m.cage.find("match mark").into_iter();
+        let mut collar = lettering.square.find("match mark").into_iter();
+        for (side, face) in [(1.0, hi[0]), (-1.0, lo[0]), (0.0, bottom)] {
+            let cage = side != 0.0;
+            let strokes = if cage { &mut sides } else { &mut collar };
             let mut origin = None;
-            for (i, c) in mark.code.bytes().enumerate() {
-                for (j, path) in mark::glyph(c).iter().enumerate() {
-                    let Some(Solid::Loft { rings }) = strokes.next() else { panic!("missing stroke") };
-                    let at = |[x, y, z]: [f64; 3]| if cage { [-z, y, x - face] } else { [x, z, face - y] };
-                    let extra = if j == 0 { 0.0 } else { 0.1 };
-                    let x = if i % 2 == 0 { -4.75 } else { 0.75 };
-                    let y = if i < 2 { 0.65 } else { -6.05 };
-                    let expect = poly::counterclockwise(
-                        path.iter().map(|&(u, v)| [x + 0.5 * u as f64, y + 0.54 * v as f64]).collect(),
-                    );
-                    assert_eq!(rings[1].len(), expect.len());
-                    for (k, &[u, v]) in expect.iter().enumerate() {
-                        let [a, b, d] = at(rings[1][k]);
-                        let [r, s, t] = at(rings[0][k]);
-                        near(d, 0.4 + extra);
-                        assert!(t < -FAIR && t > -RELIEF);
-                        // Hole cutters extend past the raised face. Read their outline where it meets that face.
-                        let f = extra / (d - t);
-                        let offset = (a + f * (r - a) - u, b + f * (s - b) - v);
-                        let (x, y) = *origin.get_or_insert(offset);
-                        near(offset.0, x);
-                        near(offset.1, y);
+            for (i, c) in lettering.mark.code.chars().enumerate() {
+                let x = if i % 2 == 0 { -2.75 } else { 2.75 };
+                let y = if i < 2 { 3.35 } else { -3.35 };
+                for shape in mark::glyph(c, false) {
+                    for (j, path) in shape.iter().enumerate() {
+                        let Some(Solid::Loft { rings }) = strokes.next() else { panic!("missing stroke") };
+                        let at = |[x, y, z]: [f64; 3]| {
+                            if cage { [-side * z, y, side * (x - face)] } else { [x, z, face - y] }
+                        };
+                        let extra = if j == 0 { 0.0 } else { 0.1 };
+                        assert_eq!(rings[1].len(), path.len());
+                        for ((&tip, &base), &[u, v]) in rings[1].iter().zip(&rings[0]).zip(path) {
+                            let [a, b, d] = at(tip);
+                            let [r, s, t] = at(base);
+                            near(d, 0.4 + extra);
+                            assert!(t < -FAIR && t > -RELIEF);
+                            // Read cutters where they cross the raised face.
+                            let f = extra / (d - t);
+                            let dx = a + f * (r - a) - u - x;
+                            let dy = b + f * (s - b) - v - y;
+                            let (ox, oy) = *origin.get_or_insert((dx, dy));
+                            near(dx, ox);
+                            near(dy, oy);
+                        }
                     }
                 }
             }
-            assert!(strokes.next().is_none());
             let (x, y) = origin.unwrap();
             if cage {
-                let z = -x;
+                let z = -side * x;
                 assert!(z > fit.z_back + 5.15 && (z - fit.z_rest).abs() < depth * 0.2);
                 for v in m.vents.iter().filter(|v| v.name == "side openings") {
                     for opening in &v.openings {
                         let (lo, hi) = poly::bounds(opening).unwrap();
-                        assert!(hi[1] < z - 5.15 || lo[1] > z + 4.75, "mark over a vent at {width} mm");
+                        assert!(hi[1] < z - 5.15 || lo[1] > z + 5.15, "mark over a vent at {width} mm");
                     }
                 }
             } else {
                 assert!(y - 6.05 > fit.build.z_collar() && y + 6.45 < -fit.build.plate);
             }
         }
+        assert!(sides.next().is_none() && collar.next().is_none());
     }
     let mut p = Settings::default();
     p.build.collar_depth = 2.0;
     let m = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap().module(60.0);
-    assert!(m.mark.is_none() && m.cage.find("match mark").is_empty() && m.holds.find("match mark").is_empty());
+    assert!(m.lettering.is_none() && m.cage.find("match mark").is_empty());
 }
 
 /// Behind a blank faceplate a device sits its room in front behind the plate, which has no opening, against two posts

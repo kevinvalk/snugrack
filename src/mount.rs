@@ -27,9 +27,9 @@ mod nest;
 mod vents;
 
 use latch::Latch;
-use mark::Joint;
 pub use mark::Mark;
-pub(crate) use mark::compare;
+use mark::{Face, Joint};
+pub(crate) use mark::{PanelCode, compare};
 use nest::{looks, nest, pocket};
 pub use vents::Vent;
 
@@ -91,8 +91,11 @@ const STRAIGHT: f64 = 0.2;
 /// Half the gap between panels, so even the lowest collar clears the row below.
 pub(crate) const RELIEF: f64 = 0.4;
 /// Leave a margin around the 9.5 × 12.1 mm code and its 45° ramps.
-const MARK_WIDTH: f64 = 12.5;
+const PAIR_WIDTH: f64 = 9.5;
+const MARK_WIDTH: f64 = PAIR_WIDTH + 3.0;
 const MARK_DEPTH: f64 = 14.5;
+const CODE_GAP: f64 = 3.5;
+const PANEL_COLUMN: f64 = 4.0 + CODE_GAP;
 
 /// Everything about a device's mount that doesn't depend on where it sits in the rack. Layers are in the device frame
 /// across and in the rack frame along z, since the panel front is z = 0 wherever the device sits.
@@ -295,7 +298,7 @@ impl DeviceFit {
                 .labeled("back struts"),
         ];
         let mut joint = Joint::default();
-        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: mut collar, outline } = if latched {
+        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: collar, outline } = if latched {
             self.latch(&ts, depth, shift, &mut joint)
         } else {
             latch::Parts { outline: self.outer.clone(), ..Default::default() }
@@ -331,7 +334,7 @@ impl DeviceFit {
         let hollow = Solid::union(hollow);
 
         // At the device's rear support the side stays solid, even with a cable opening behind it.
-        let mark = (|| {
+        let lettering = (|| {
             let [back, front] = self.side_land();
             let back = back.max(self.z_back);
             let open = vents.iter().any(|v| v.name == "side openings");
@@ -339,24 +342,47 @@ impl DeviceFit {
             if b.collar_depth < MARK_DEPTH || front - back < MARK_DEPTH || wall < RELIEF {
                 return None;
             }
-            let y = flat(&self.outer, [ohi[0] - FAIR, olo[1]], ohi, 1)? + shift.y;
-            let (lo, hi) = poly::bounds(&outside)?;
-            let x = flat(&outside, lo, [hi[0], lo[1] + FAIR], 0)?;
-            // Keep the roots of the raised letters out of the collar's bore, even on a thin rim.
-            let span = MARK_WIDTH / 2.0;
-            let over = poly::intersection(&inside, &poly::rect(x - span, -height, x + span, height));
-            if poly::bounds(&over)?.0[1] + shift.y - lo[1] < RELIEF {
+            let right = flat(&self.outer, [ohi[0] - FAIR, olo[1]], ohi, 1);
+            let left = flat(&self.outer, olo, [olo[0] + FAIR, ohi[1]], 1);
+            if right.is_none() && left.is_none() {
                 return None;
             }
+            let (lo, hi) = poly::bounds(&outside)?;
+            let (mut x, width) = flat(&outside, lo, [hi[0], lo[1] + FAIR], 0)?;
+            // Keep the roots of the raised letters out of the collar's bore, even on a thin rim.
+            let fits = |needed: f64| {
+                let span = needed / 2.0;
+                let over = poly::intersection(&inside, &poly::rect(x - span, -height, x + span, height));
+                poly::bounds(&over).is_some_and(|(a, _)| a[1] + shift.y - lo[1] >= RELIEF)
+            };
+            let z = (z_collar - t) / 2.0;
+            let both = MARK_WIDTH + PANEL_COLUMN;
+            let panel_at = if let Some(flat) = [width, both].into_iter().find(|&w| width >= both && fits(w)) {
+                let offset = (PAIR_WIDTH + CODE_GAP) / 2.0;
+                let at = [x - offset, lo[1], z];
+                x += PANEL_COLUMN / 2.0;
+                Some((at, flat / 2.0 - offset))
+            } else if fits(MARK_WIDTH) {
+                None
+            } else {
+                return None;
+            };
             joint.trace(&[[b.collar_depth, g]]);
             for ring in outline.iter().chain(&inside).flatten() {
                 joint.trace(ring);
             }
             let mark = joint.mark([phi[0] - plo[0], phi[1] - plo[1]], latched, has_tab);
-            shell.push(mark.stamp(y, ohi[0], (back + front) / 2.0, true));
-            collar.push(mark.stamp(x, lo[1], (z_collar - t) / 2.0, false));
-            print[0] = phi[0].max(ohi[0] + RELIEF) - plo[0];
-            Some(mark)
+            // A scanned device can have a flat side on just one wall.
+            for (land, face, side) in [(right, ohi[0], Face::Right), (left, olo[0], Face::Left)] {
+                if let Some((mid, _)) = land {
+                    shell.push(mark.stamp(mid + shift.y, face, (back + front) / 2.0, side));
+                }
+            }
+            let square = mark.stamp(x, lo[1], z, Face::Collar);
+            let xmax = if right.is_some() { phi[0].max(ohi[0] + RELIEF) } else { phi[0] };
+            let xmin = if left.is_some() { plo[0].min(olo[0] - RELIEF) } else { plo[0] };
+            print[0] = xmax - xmin;
+            Some(Lettering { mark, square, panel_at })
         })();
 
         // The tongues go in bent after the cuts.
@@ -404,7 +430,7 @@ impl DeviceFit {
         let latch = latched.then_some(depth);
         let cage = Solid::union(cage);
         Module {
-            mark,
+            lettering,
             holds,
             posts: stand,
             hollow,
@@ -457,14 +483,14 @@ impl DeviceFit {
 }
 
 /// Center on the widest flat run of the outside wall, clear of the corners.
-fn flat(wall: &Shapes, lo: P2, hi: P2, axis: usize) -> Option<f64> {
+fn flat(wall: &Shapes, lo: P2, hi: P2, axis: usize) -> Option<(f64, f64)> {
     let strip = poly::intersection(wall, &poly::rect(lo[0], lo[1], hi[0], hi[1]));
     let (a, b) = strip
         .iter()
         .filter_map(poly::bounds)
         .map(|(a, b)| (a[axis], b[axis]))
         .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
-    (b - a >= MARK_WIDTH).then_some((a + b) / 2.0)
+    (b - a >= MARK_WIDTH).then_some(((a + b) / 2.0, b - a))
 }
 
 /// A ridge RIDGE wide along z, `tall` off a floor's face at `face`, up from its inside or `down` from its outside: it
@@ -481,10 +507,18 @@ fn ridge(mid: f64, face: f64, tall: f64, down: bool) -> Shapes {
     poly::intersection(&rib, &poly::rect(mid - half, y0, mid + half, y1))
 }
 
+/// We add both codes after identifying the panel, so the lettering can't change its ID.
+pub struct Lettering {
+    pub mark: Mark,
+    pub square: Solid,
+    /// Center of the panel code and how far its position dashes can run to the left on solid wall.
+    pub panel_at: Option<([f64; 3], f64)>,
+}
+
 /// A device's mount, in its own frame (see [`DeviceFit::module`]).
 pub struct Module {
-    pub mark: Option<Mark>,
-    /// What stands on the faceplate for it besides the collar: the raised mark, the latch's nubs, and
+    pub lettering: Option<Lettering>,
+    /// What stands on the faceplate for it besides the collar: the latch's nubs, and
     /// behind a blank faceplate the posts that keep the device out of its room in front, and how far off the plate
     /// those stand.
     pub holds: Solid,

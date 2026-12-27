@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, FlipVertical2, RotateCcw, RotateCw, Ruler, SquareMousePointer, Trash2 } from '@lucide/svelte';
-  import { describe, partName, rackEars, rowNumber, sameEars, studio } from './studio.svelte.ts';
+  import { describe, partName, pieceName, rackEars, rowNumber, sameEars, studio } from './studio.svelte.ts';
   import type { Align, Front, Mark, RackEars, RackWidth, Side } from './wasm/snugrack.js';
 
   const FRONTS: Record<Front, string> = { flush: 'Flush', lip: 'Behind a lip', blank: 'Behind a blank faceplate' };
@@ -19,6 +19,8 @@
   const prefix = $derived(query.toUpperCase().replace(/\s/g, ''));
   const codes = $derived(studio.design?.rows.flatMap(({ devices }, row) =>
     devices.flatMap((d, device) => d?.mark ? [{ row, device, mark: d.mark }] : [])) ?? []);
+  const matches = $derived(codes.filter(({ mark: { code, panel } }) =>
+    code.startsWith(prefix) || (panel && (panel.code + code).startsWith(prefix))));
 
   function setRack(kind: RackWidth['kind']) {
     const { project } = studio.doc!;
@@ -166,14 +168,18 @@
 {/snippet}
 
 {#snippet pairing(row: number, device: number, mark: Mark, note = '')}
+  {@const piece = pieceName(mark.panel)}
   <button
     class="flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-raised"
     disabled={!studio.current}
     onclick={() => { query = ''; studio.selection = { row, device }; }}
   >
-    <span class="font-mono font-semibold text-accent">{mark.code}</span>
+    <span class="shrink-0 font-mono font-semibold">
+      {#if mark.panel}<span class="mr-2 text-accent">{mark.panel.code}</span>{/if}{mark.code}
+    </span>
     <span class="min-w-0 break-words">
       {partName({ row, device, kind: 'cage' })}
+      {#if piece}<span class="block text-muted">{piece}</span>{/if}
       {#if note}<span class="block text-muted">{note}</span>{/if}
     </span>
   </button>
@@ -279,13 +285,36 @@
             {@render fact('Front', FRONTS[report.front])}
             {@const mark = report.mark}
             {#if mark}
-              <div class="my-2 flex items-center gap-3" title="Looking from behind, check the left side of the cage and the underside of the collar. Read the letters first.">
-                <div role="img" aria-label="Pairing code {mark.code}" class="grid size-14 shrink-0 place-content-center rounded-lg bg-raised font-mono text-xl leading-none font-bold tracking-widest">
-                  <span>{mark.code.slice(0, 2)}</span><span>{mark.code.slice(2)}</span>
+              {@const panel = mark.panel}
+              {@const piece = pieceName(panel)}
+              <div class="my-2 flex items-center gap-3" title="Look near the back on either side of the cage and under the collar. Check the device and depth even when the codes match.">
+                <div class="flex h-14 shrink-0 items-center gap-3 rounded-lg bg-raised px-3 font-mono text-xl leading-none font-bold tracking-widest">
+                  {#if panel}
+                    <span role="img" aria-label="Panel code {panel.code}" class="grid justify-items-center text-accent" title={`Faceplate ${panel.id}`}>
+                      <span>{panel.code[0]}</span><span>{panel.code[1]}</span>
+                      {#if piece}
+                        <span class="flex h-1 w-6 items-end justify-center gap-px">
+                          {#each Array(panel.pieces) as _, i}
+                            <span class={i + 1 === panel.piece ? 'h-1 w-2 bg-current' : 'h-0.5 w-1 bg-current'}></span>
+                          {/each}
+                        </span>
+                      {/if}
+                    </span>
+                  {/if}
+                  <span role="img" aria-label="Pairing code {mark.code}" class="grid">
+                    <span>{mark.code.slice(0, 2)}</span><span>{mark.code.slice(2)}</span>
+                  </span>
                 </div>
                 <div title={`Joint ${mark.joint}\nSettings and models ${studio.design!.settings}\nSource ${studio.design!.source}`}>
-                  <p class="font-semibold">Pairing code</p>
-                  <p class="text-muted">The first letter hints at size. Match all four and check depth.</p>
+                  <p class="font-semibold">{piece || (panel ? 'Panel and cage' : 'Pairing code')}</p>
+                  <p class="text-muted">
+                    {#if panel}
+                      {piece ? 'Count from the left as you face the rack.' : 'Group faceplates by the left column.'}
+                      Match the square to the cage.
+                    {:else}
+                      Match all four and check depth.
+                    {/if}
+                  </p>
                 </div>
               </div>
               {#if mark.similar.length}
@@ -579,6 +608,10 @@
           </div>
         </fieldset>
         {#if used}
+          {@const panel = codes.find((c) => c.row === s.row && c.mark.panel)?.mark.panel}
+          {#if panel}
+            {@render fact('Panel code', panel.code, '', 'Shared by the faceplate pieces in this design')}
+          {/if}
           {@render fact('Width', `${used.width.toFixed(0)} of ${used.room.toFixed(0)}`, 'mm', 'What its devices take, collars and joints included, of what the panel has between the ears or the rails')}
           {#if used.gaps.length}
             {@render fact('Gaps', used.gaps.map((g) => g.toFixed(0)).join(' · '), 'mm', 'What’s left of the panel, from left to right: before the first device, between each two, after the last')}
@@ -674,9 +707,9 @@
       </section>
       {#if codes.length}
         <details class={section}>
-          <summary class={summary}>Find a pairing code</summary>
-          <input class="input w-full" type="search" aria-label="Pairing code" placeholder="Letters or full code" bind:value={query} />
-          {#each codes.filter(({ mark }) => mark.code.startsWith(prefix)) as { row, device, mark }}
+          <summary class={summary}>Find a panel or pairing code</summary>
+          <input class="input w-full" type="search" aria-label="Panel or pairing code" placeholder="Panel, cage or both" bind:value={query} />
+          {#each matches as { row, device, mark }}
             {@render pairing(row, device, mark)}
           {:else}
             <p class="mt-2 text-muted" role="status">No matching code in this rack.</p>

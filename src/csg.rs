@@ -1,5 +1,7 @@
 //! A tiny CSG tree. The core decides what to build; a CAD kernel in a web worker (`ui/engine/brep.ts`) builds it.
 
+use std::hash::Hasher;
+
 use serde::Serialize;
 use tsify::Tsify;
 
@@ -144,6 +146,57 @@ impl Solid {
 
     pub fn difference(base: Solid, cut: Vec<Solid>) -> Solid {
         if cut.is_empty() { base } else { Solid::Difference { base: Box::new(base), cut } }
+    }
+
+    /// Faceplate codes follow the shape, independent of source labels, line numbers and sub-micron noise.
+    pub(crate) fn hash_geometry(&self, hash: &mut impl Hasher) {
+        fn length(n: usize) -> [u8; 4] {
+            (n as u32).to_le_bytes()
+        }
+        fn mm(v: f64) -> [u8; 8] {
+            ((v * 1000.0).round() as i64).to_le_bytes()
+        }
+        fn profiles<const N: usize>(hash: &mut impl Hasher, rings: &[Vec<[f64; N]>]) {
+            hash.write(&length(rings.len()));
+            for ring in rings {
+                hash.write(&length(ring.len()));
+                for &x in ring.iter().flatten() {
+                    hash.write(&mm(x));
+                }
+            }
+        }
+        match self {
+            Self::Extrude { axis, contours, lo, hi } => {
+                hash.write(&[0, *axis as u8]);
+                hash.write(&mm(*lo));
+                hash.write(&mm(*hi));
+                profiles(hash, contours);
+            }
+            Self::Loft { rings } => {
+                hash.write(&[1]);
+                profiles(hash, rings);
+            }
+            Self::Revolve { contour, at } => {
+                hash.write(&[2]);
+                hash.write(&length(contour.len()));
+                for &x in at.iter().chain(contour.iter().flatten()) {
+                    hash.write(&mm(x));
+                }
+            }
+            Self::Union { children } | Self::Difference { cut: children, .. } => {
+                if let Self::Difference { base, .. } = self {
+                    hash.write(&[4]);
+                    base.hash_geometry(hash);
+                } else {
+                    hash.write(&[3]);
+                }
+                hash.write(&length(children.len()));
+                for child in children {
+                    child.hash_geometry(hash);
+                }
+            }
+            Self::Label { solid, .. } => solid.hash_geometry(hash),
+        }
     }
 
     /// The same solid `by` further along x.

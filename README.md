@@ -52,13 +52,29 @@ imported; those from the library go as links, and download again from their make
 such a file in place of this rack, and **New rack**, on the Rack row of the layout, starts an empty one; both ask first.
 If browser storage is blocked, use **Save rack** before leaving. It keeps imported files even if a model cannot be shown.
 
-### Matching a cage to its collar
+### Grouping faceplates and matching cages
 
-Read the two raised letters above the two digits. Looking from behind, find the code on the left side of the
-cage near the device's back. Its mate is under the collar. Each collar on a shared faceplate matches its own cage.
-If either wall lacks room, both stay plain.
+Look under the collar. Read the extra column on the left from top to bottom (for example **K5**) to group the
+pieces of a panel. Then match the square on the right, two letters above two digits (**CP63**), to the cage.
+The same square reads upright on both sides of the cage near the device's back, wherever there's a flat wall.
+Each collar on a shared plate matches its own cage. A narrow collar keeps just the square. If the collar or both
+cage walls lack room for the square, the pair stays plain.
 
-Under **Rack → Find a pairing code**, type part or all of the code and select a device. Under **Mount**, **Compare
+The codes use [Sono Bold](https://github.com/googlefonts/sono), a rounded monospaced font. The letters stand
+0.4 mm proud and count toward the printer bed footprint. On the collar they use part of the gap between rows,
+leaving the panel height and collar depth unchanged.
+
+On a split panel, the dashes under the left column show one position per faceplate piece. The larger dash marks
+this piece, counting from the left as you face the rack. Separate ears and clips don't count. All collars on one
+piece share its position. If the dashes would run off the flat wall, look up the position in **Mount** or `settings.txt`.
+
+The left column comes from the shapes of all the faceplate pieces in order, including their joints. Identical
+panels keep their code anywhere in the rack. Lettering, separate ears, cable holes and edge finishing don't affect it.
+Panels made before the switch to Sono can have a different two-character code. The four-character pairing code
+stays the same. There are 200 panel codes. If different designs share one in the same rack, both panels show a warning.
+
+Under **Rack → Find a panel or pairing code**, type either code or both together (`K5 CP63`). The first few
+characters also work. Select a device to see its mount. Under **Mount**, **Compare
 joints** lists other marked joints in this rack within 1 mm at every sampled point, closest first. The distance is
 the largest sampled difference between corresponding profiles, including the latch and locating tab. It isn't a fit
 tolerance. Check the device and depth even for identical joints.
@@ -68,7 +84,7 @@ Small changes can cross a boundary. The other three characters come from the joi
 finishing leaves the code alone. There are 40,000 codes. If different joints share one in the same rack, both devices
 show a warning. Keep the ZIP to compare the longer joint IDs across prints.
 
-The ZIP's `settings.txt` lists the codes, joint IDs and two hashes also in every STL header.
+The ZIP's `settings.txt` lists the codes, full faceplate and joint IDs, and two hashes also in every STL header.
 **S** covers the rack settings and models. **C** covers the generator source and dependency locks, including local
 edits when rebuilt. When space permits, the header also lists nest, cage and collar clearances, wall thickness
 and air under the device in millimeters, separated by slashes.

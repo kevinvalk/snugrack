@@ -735,8 +735,11 @@ test('a device with its own settings', { timeout: 120_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
   const code = () => page.getByRole('img', { name: /Pairing code/ }).innerText().then((text) => text.replace(/\s/g, ''));
+  const panel = () => page.getByRole('img', { name: /Panel code/ }).innerText().then((text) => text.replace(/\s/g, ''));
   const original = await code();
+  const group = await panel();
   assert.match(original, /^[A-Z]{2}\d{2}$/);
+  assert.match(group, /^[A-Z]\d$/);
   const air = page.getByLabel('Air under device').first();
   const project = async () => (await page.evaluate(() => JSON.parse(localStorage.getItem('snugrack.doc')!))).project;
   // Empty, showing the project's, until it has its own.
@@ -746,8 +749,10 @@ test('a device with its own settings', { timeout: 120_000 }, async () => {
   const changed = await code();
   assert.notEqual(changed, original);
   const files = unzipSync(await download(page, /^All parts/));
-  const stamp = /Cage · Box · ([A-Z]{2}\d{2}) · Joint [a-f0-9]{16}/.exec(Buffer.from(files['settings.txt']).toString());
+  const record = Buffer.from(files['settings.txt']).toString();
+  const stamp = /Cage · Box · ([A-Z]{2}\d{2}) · Joint [a-f0-9]{16} · Panel code ([A-Z]\d) · Faceplate [a-f0-9]{16}/.exec(record);
   assert.equal(stamp?.[1], changed);
+  assert.equal(stamp?.[2], await panel());
   assert.deepEqual(await download(page, /· Cage/), Buffer.from(files['panel-1-cage-box.stl']));
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('snugrack.doc')!).project.overrides.length === 1);
   assert.deepEqual((await project()).overrides.map((o: { air: number }) => o.air), [0]);
@@ -756,6 +761,7 @@ test('a device with its own settings', { timeout: 120_000 }, async () => {
   assert.equal(await code(), changed);
   await designed(page, () => air.fill(''));
   assert.equal(await code(), original);
+  assert.equal(await panel(), group);
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('snugrack.doc')!).project.overrides[0]?.air === null);
   assert.deepEqual((await project()).overrides.map((o: { vents: boolean }) => o.vents), [false]);
   await page.screenshot({ path: 'test-results/own-settings.png' });
@@ -766,6 +772,7 @@ test('a device with its own settings', { timeout: 120_000 }, async () => {
   // Compare across panels, then find the first cage by the code on the print.
   await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
   await addBox(page, 1);
+  assert.equal(await panel(), group);
   await page.getByText('Compare joints (1)').click();
   const first = page.getByRole('complementary').getByRole('button', { name: /Panel 1 · Cage · Box/ });
   assert.match(await first.innerText(), /Same joint/);
@@ -773,14 +780,20 @@ test('a device with its own settings', { timeout: 120_000 }, async () => {
   await width.fill('200.2');
   await designed(page, () => width.press('Tab'));
   assert.notEqual(await code(), original);
+  assert.notEqual(await panel(), group);
   assert.match(await first.innerText(), /0\.11 mm difference/);
   await page.getByRole('complementary').screenshot({ path: 'test-results/compare-joints.png' });
   await first.click();
   assert.equal(await code(), original);
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
-  await page.getByText('Find a pairing code').click();
-  const search = page.getByRole('searchbox', { name: 'Pairing code' });
+  await page.getByText('Find a panel or pairing code').click();
+  const search = page.getByRole('searchbox', { name: 'Panel or pairing code' });
   await page.getByRole('complementary').screenshot({ path: 'test-results/pairing-codes.png' });
+  await search.fill(group.toLowerCase());
+  assert.ok(await first.isVisible());
+  assert.equal(await page.getByRole('complementary').getByRole('button', { name: /Panel 2 · Cage/ }).count(), 0);
+  await search.fill(`${group} ${original}`);
+  assert.ok(await first.isVisible());
   await search.fill('OO');
   assert.ok(await page.getByText('No matching code in this rack.').isVisible());
   await search.fill(original.slice(0, 2).toLowerCase() + ' ' + original.slice(2));
@@ -1460,9 +1473,20 @@ test('a panel’s faceplate is as few pieces as fit the printer bed', { timeout:
   const panel = page.getByRole('complementary', { name: 'Properties' });
   await designed(page, () => panel.getByRole('combobox', { name: /^Width/ }).selectOption({ label: 'Fit the devices' }));
   await designed(page, () => panel.getByLabel('Faceplate pieces').selectOption({ label: 'As few as fit the bed' }));
-  const faceplates = async () => Object.keys(unzipSync(await download(page, /^All parts/))).filter((name) => /faceplate.*\.stl$/i.test(name));
+  const faceplates = async () => {
+    const files = unzipSync(await download(page, /^All parts/));
+    const pieces = Object.keys(files).filter((name) => /faceplate.*\.stl$/i.test(name));
+    const positions = Buffer.from(files['settings.txt']).toString().match(/Piece \d+ of \d+/g) ?? [];
+    assert.deepEqual(positions, pieces.length === 1 ? [] : ['Piece 1 of 2', 'Piece 2 of 2']);
+    return pieces;
+  };
   // Side by side, the two boxes are too wide for the bed together, and get a piece each.
   assert.equal((await faceplates()).length, 2);
+  await panel.getByText('Find a panel or pairing code').click();
+  await panel.getByRole('button', { name: /Piece 2 of 2/ }).click();
+  assert.ok(await panel.getByText('Piece 2 of 2', { exact: true }).isVisible());
+  await panel.screenshot({ path: 'test-results/piece-position.png' });
+  await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   assert.deepEqual(await problems(page), []);
   const width = panel.getByLabel('Bed width');
   await designed(page, () => width.fill('500'));

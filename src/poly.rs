@@ -181,7 +181,7 @@ pub fn fair(s: &Shapes, by: f64) -> Shapes {
 
 /// Douglas-Peucker to within `tolerance`, then snapped to [`RESOLUTION`], so outlines that should share vertices
 /// do. A closed ring has no chord to measure against, so we split each at the point farthest from its start.
-fn simplify(s: &Shapes, tolerance: f64) -> Shapes {
+pub(crate) fn simplify(s: &[Vec<Contour>], tolerance: f64) -> Shapes {
     let q = |v: f64| (v / RESOLUTION).round() * RESOLUTION;
     let ring = |c: &Contour| -> Contour {
         let d2 = |p: &P2| (p[0] - c[0][0]).powi(2) + (p[1] - c[0][1]).powi(2);

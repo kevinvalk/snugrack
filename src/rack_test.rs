@@ -88,6 +88,109 @@ fn a_repeated_code_warns_only_when_the_joints_differ() {
 }
 
 #[test]
+fn each_faceplate_piece_carries_the_panel_code_beside_its_pairing_codes() {
+    fn panel(a: &Assembly, row: usize, device: usize) -> &PanelCode {
+        a.rows[row].devices[device].as_ref().unwrap().mark.as_ref().unwrap().panel.as_ref().unwrap()
+    }
+    fn bounds(solid: &Solid, name: &str) -> (f64, f64) {
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for stroke in solid.find(name) {
+            let Solid::Loft { rings } = stroke else { panic!() };
+            for &[x, ..] in &rings[1] {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+        assert!(lo < hi, "missing {name}");
+        (lo, hi)
+    }
+    let rows = [&["box", "chamfered"][..], &["chamfered", "box"], &["box", "chamfered"]];
+    let a = rack(&rows, true);
+    let first = panel(&a, 0, 0);
+    assert_eq!(first.id, panel(&a, 0, 1).id);
+    assert_eq!(first.id, panel(&a, 2, 0).id);
+    assert_ne!(first.id, panel(&a, 1, 0).id);
+    assert!(a.warnings.iter().all(|w| !matches!(w.issue, Issue::SharedPanelCode { .. })));
+    let cage = |row, device| {
+        let part =
+            a.parts.iter().find(|p| p.row == row && p.device == Some(device) && p.kind == PartKind::Cage).unwrap();
+        serde_json::to_string(&part.solid).unwrap()
+    };
+    assert_eq!(cage(0, 0), cage(1, 1));
+    for part in &a.parts {
+        if part.kind == PartKind::Faceplate {
+            assert!(bounds(&part.solid, "match mark").0 - bounds(&part.solid, "panel code").1 >= 3.0);
+        } else {
+            assert!(part.solid.find("panel code").is_empty());
+        }
+    }
+    let joined = rack_on(&rows[..1], false, [512.0; 3]);
+    assert_ne!(first.id, panel(&joined, 0, 0).id);
+    assert_eq!(panel(&joined, 0, 0).id, panel(&joined, 0, 1).id);
+    let faces = joined.parts.iter().filter(|p| p.kind == PartKind::Faceplate).collect::<Vec<_>>();
+    assert_eq!(faces.len(), 1);
+    let (lo, hi) = bounds(&faces[0].solid, "panel code");
+    assert!(hi - lo > 100.0, "missing a column on a shared plate");
+}
+
+#[test]
+fn dashes_count_faceplate_pieces_from_the_front_left() {
+    let rows = [&["chamfered", "chamfered", "chamfered"][..]];
+    let a = rack(&rows, true);
+    let mut piece = 0;
+    for part in &a.parts {
+        let dashes = part.solid.prisms("piece position");
+        if part.kind != PartKind::Faceplate {
+            assert!(dashes.is_empty());
+            continue;
+        }
+        assert_eq!(dashes.len(), 3);
+        for (i, (lo, hi, _)) in dashes.iter().enumerate() {
+            assert_eq!(hi - lo, if i == piece { 2.0 } else { 1.0 });
+            if i > 0 {
+                assert_eq!(lo - dashes[i - 1].1, 1.0);
+            }
+        }
+        piece += 1;
+    }
+    assert_eq!(piece, 3);
+    // Two collars share the first print on a wider bed.
+    let mixed = rack_on(&rows, false, [300.0, 160.0, 256.0]);
+    let positions = mixed.rows[0].devices.iter().flatten().map(|d| {
+        let p = d.mark.as_ref().unwrap().panel.as_ref().unwrap();
+        (p.piece, p.pieces)
+    });
+    assert_eq!(positions.collect::<Vec<_>>(), [(1, 2), (1, 2), (2, 2)]);
+    let widths = mixed.parts.iter().flat_map(|p| p.solid.prisms("piece position")).map(|(a, b, _)| b - a);
+    assert_eq!(widths.collect::<Vec<_>>(), [2.0, 1.0, 2.0, 1.0, 1.0, 2.0]);
+    let joined = rack_on(&rows, false, [512.0; 3]);
+    assert!(joined.parts.iter().all(|p| p.solid.find("piece position").is_empty()));
+}
+
+#[test]
+fn a_panel_code_collision_warns_on_both_rows_and_a_narrow_collar_keeps_its_pairing_code() {
+    // Both wide panels read F9 even though their openings differ.
+    let mut p = Project::default();
+    let mut models = HashMap::new();
+    p.rows = [143.0, 83.0, 15.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, width)| {
+            models.insert(i.to_string(), Device::boxed([width, 30.0, 100.0]));
+            Row { devices: vec![i.to_string()], ..Row::default() }
+        })
+        .collect();
+    let a = generate(&p, &models);
+    let warnings = a.warnings.iter().filter(|w| matches!(w.issue, Issue::SharedPanelCode { .. }));
+    assert_eq!(warnings.map(|w| w.row).collect::<Vec<_>>(), [Some(0), Some(1)]);
+    let narrow = a.rows[2].devices[0].as_ref().unwrap().mark.as_ref().unwrap();
+    assert!(narrow.panel.is_none());
+    for part in a.parts.iter().filter(|p| p.row == 2 && matches!(p.kind, PartKind::Faceplate | PartKind::Cage)) {
+        assert!(part.solid.find("panel code").is_empty() && !part.solid.find("match mark").is_empty());
+    }
+}
+
+#[test]
 fn marks_follow_the_joint_and_the_export_tracks_the_whole_rack() {
     let models = models();
     let mut p = Project::default();
@@ -1299,13 +1402,31 @@ fn a_part_bigger_than_the_bed_says_so() {
     let plate = a.parts.iter().find(|p| p.kind == PartKind::Faceplate).unwrap();
     let Solid::Loft { rings } = plate.solid.find("match mark")[0] else { panic!() };
     let bottom = rings[1][0][1];
-    let height = (U - PANEL_GAP) / 2.0 - bottom;
-    assert!(height > U - PANEL_GAP && height <= U - 0.4 + 1e-6);
+    let rim = plate.solid.profiles("collar");
+    let top = poly::bounds(&rim).unwrap().1[1].max((U - PANEL_GAP) / 2.0);
+    let height = top - bottom;
+    assert!(height > U - PANEL_GAP && height <= U - PANEL_GAP + RELIEF + poly::RESOLUTION + 1e-6);
     assert!(wide.is_some_and(|s| s[0] > 150.0 && s[1] == height && s[2] == b.plate + b.collar_depth), "{wide:?}");
     // A row's clips are all alike, and say so once.
     let a = rack_on(&[&["box", "box"]], true, [400.0, 400.0, 10.0]);
     let clips = a.warnings.iter().filter(|w| matches!(w.issue, Issue::TooBig { part: PartKind::Clip, .. }));
     assert_eq!(clips.count(), 1, "{:?}", a.warnings);
+}
+
+#[test]
+fn lettering_keeps_the_panel_identity_and_rack_fit() {
+    let mut p = Project::default();
+    p.rows[0].devices.push("box".into());
+    let models = HashMap::from([("box".to_string(), Device::boxed([104.0, 30.0, 100.0]))]);
+    let a = generate(&p, &models);
+    let mark = a.rows[0].devices[0].as_ref().unwrap().mark.as_ref().unwrap();
+    // We identify the joint and the panel before adding either inscription.
+    assert_eq!(mark.code, "PE36");
+    assert_eq!(mark.panel.as_ref().unwrap().code, "M4");
+    assert_eq!(a.rows[0].units, 1);
+    let plate = a.parts.iter().find(|p| p.kind == PartKind::Faceplate).unwrap();
+    let (_, top) = poly::bounds(&plate.solid.profiles("panel")).unwrap();
+    assert_eq!(top[1], (U - PANEL_GAP) / 2.0);
 }
 
 /// A piece too big for the bed says what of it could go: the ends that run on to the panel's edge as rack ears, and

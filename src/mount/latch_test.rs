@@ -349,19 +349,25 @@ fn a_tight_panel_thins_the_collar() {
     // Even on a thin collar the roots of the raised letters must stay out of the latch.
     let fit = crate::Device::boxed([160.0, 50.0, 100.0]).fit(p).unwrap();
     let m = fit.module(60.0);
-    let bottom = poly::bounds(&poly::intersection(&m.outside, &poly::rect(-1.0, -60.0, 1.0, 60.0))).unwrap().0[1];
-    let rim = poly::bounds(&fit.cavity).unwrap().0[1] + m.shift.y - p.build.wall - p.fit.collar;
-    let thick = rim - bottom;
-    assert!(thick < 2.0 * RELIEF && m.hollow.find("match mark").is_empty());
-    for letter in m.holds.find("match mark") {
-        let Solid::Loft { rings } = letter else { panic!() };
-        assert!(rings[0].iter().all(|p| p[1] < rim), "a mark through {thick} mm of collar");
-        assert!(rings[1].iter().all(|p| p[1] < bottom));
-    }
+    assert!(m.lettering.is_none());
     // Nor does its tab stand past the panel, into the next.
     assert!(m.cage.prisms("tab").iter().all(|(_, hi, _)| *hi <= 30.0 + 1e-9), "a tab past the panel");
     // A slot only for a tab.
     assert_eq!(m.hollow.prisms("slot").len(), m.cage.prisms("tab").len());
+
+    // Another 0.2 mm per side gives the lettering just enough wall to stand on.
+    let m = fit.module(60.4);
+    let bottom = poly::bounds(&poly::intersection(&m.outside, &poly::rect(-1.0, -60.0, 1.0, 60.0))).unwrap().0[1];
+    let rim = poly::bounds(&fit.cavity).unwrap().0[1] + m.shift.y - p.build.wall - p.fit.collar;
+    let thick = rim - bottom;
+    assert!(thick < 2.0 * RELIEF && m.hollow.find("match mark").is_empty());
+    let letters = m.lettering.as_ref().unwrap().square.find("match mark");
+    assert!(!letters.is_empty());
+    for letter in letters {
+        let Solid::Loft { rings } = letter else { panic!() };
+        assert!(rings[0].iter().all(|p| p[1] < rim), "a mark through {thick} mm of collar");
+        assert!(rings[1].iter().all(|p| p[1] < bottom));
+    }
 }
 
 /// Each tongue is as short as it can be without straining more than `Fit::strain` at its root as the

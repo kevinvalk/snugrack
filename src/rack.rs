@@ -12,7 +12,7 @@ use tsify::Tsify;
 
 use crate::Device;
 use crate::csg::Solid;
-use crate::mount::{DeviceFit, Mark, Module, RELIEF, ROUND};
+use crate::mount::{DeviceFit, Mark, Module, PanelCode, RELIEF, ROUND};
 use crate::poly;
 use crate::project::{Align, Build, Panel, Project, RackEars, RackWidth, Row, Side, U};
 
@@ -124,6 +124,9 @@ pub enum Issue {
     },
     RailOpening,
     SharedCode {
+        code: String,
+    },
+    SharedPanelCode {
         code: String,
     },
     MissingModel {
@@ -431,7 +434,7 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
         warnings.extend(issues);
         let report =
             |device: &Device, size: DVec3, retention, front, mount: Option<&Module>, shift: DVec3| DeviceReport {
-                mark: mount.and_then(|m| m.mark.clone()),
+                mark: mount.and_then(|m| m.lettering.as_ref()).map(|l| l.mark.clone()),
                 matrix: (DMat4::from_translation(shift) * DMat4::from(device.to_device)).to_cols_array(),
                 origin: shift.to_array(),
                 size: size.to_array(),
@@ -551,15 +554,18 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
         let printed_size = |piece: &Piece| {
             let mine = &modules[piece.range.clone()];
             let posts = mine.iter().map(|(.., m)| m.posts).fold(0.0, f64::max);
-            let bottom = mine
-                .iter()
-                .filter(|(.., m)| m.mark.is_some())
-                .filter_map(|(.., m)| poly::bounds(&m.outside))
-                .map(|(lo, _)| lo[1] - RELIEF)
-                .fold(-height / 2.0, f64::min);
+            // Only the bed sees the embossing. Either edge of a collar can round past the panel on the outline grid.
+            let (mut bottom, mut top) = (y0, y1);
+            for (.., m) in mine {
+                if let Some((lo, hi)) = poly::bounds(&m.outside) {
+                    let relief = if m.lettering.is_some() { RELIEF } else { 0.0 };
+                    bottom = bottom.min(lo[1] - relief);
+                    top = top.max(hi[1]);
+                }
+            }
             let collar = if mine.is_empty() { 0.0 } else { p.build.collar_depth };
             let rib = if piece.ribs.0 || piece.ribs.1 { DEPTH } else { 0.0 };
-            [piece.extent.1 - piece.extent.0, height / 2.0 - bottom, t + collar.max(rib).max(posts)]
+            [piece.extent.1 - piece.extent.0, top - bottom, t + collar.max(rib).max(posts)]
         };
         let mut pieces = Vec::new();
         let mut seams = Vec::new();
@@ -599,7 +605,6 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             beside[i] = Some((DMat4::from_translation(at) * DMat4::from(d.to_device)).to_cols_array());
             x += size.x + ASIDE;
         }
-        rows.push(RowReport { devices, aside: beside, width: total, room: hi - lo, gaps, seams, units, bracket: None });
 
         // Each device's cable holes, where it sits: across in the rack, up in the row, and how big round. All of one
         // stays between the rails: past them it opens onto a rail, where no cable passes. Not `clamp`, which panics
@@ -626,6 +631,9 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
         if let Some((_, size)) = joint_clip {
             check(PartKind::Clip, None, size, [false; 2], 0.0);
         }
+        let mut plates = Vec::with_capacity(pieces.len());
+        let mut design = DefaultHasher::new();
+        let mut count = 0;
         for piece in pieces {
             let size = printed_size(&piece);
             let Piece { kind, range, extent: (x0, x1), ribs: (rib_l, rib_r) } = piece;
@@ -677,6 +685,7 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             let plate = poly::sided_rect(x0, y0, x1, y1, corner(rib_l), corner(rib_r));
             let mut add = vec![Solid::prism_z(vec![plate], -t, 0.0).labeled("panel")];
             let mut cut = Vec::new();
+            let mut labels = Vec::new();
             let across = |shapes: &poly::Shapes, by: f64| -> poly::Shapes {
                 shapes.iter().map(|shape| poly::translate(shape, by, 0.0)).collect()
             };
@@ -694,8 +703,11 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             let z_collar = p.build.z_collar();
             // Each gap gets a pair of webs. A separate ear is one gap from its rail to its joint.
             let mut left = End::Bare(bare.0);
-            for ((_, x, m), collar) in mine.iter().zip(&collars) {
+            for ((i, x, m), collar) in mine.iter().zip(&collars) {
                 let by = local(*x);
+                if let Some(label) = &m.lettering {
+                    labels.push((*i, by, label));
+                }
                 let [lo, hi] = m.inside.map(|i| i + by);
                 add.extend(webs([left, End::Collar(collar, lo)], (y0, y1), &p.build));
                 left = End::Collar(collar, hi);
@@ -713,9 +725,33 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             let through = z_collar.min(-size[2]) - 1.0;
             let holes = (!holes.is_empty()).then(|| Solid::prism_z(holes, through, 1.0).labeled("cable holes"));
             let solid = Solid::difference(Solid::union(add), cut);
-            parts.push(Part { row: r, kind, device, bed: Bed::Front, origin: [origin, middle, 0.0], solid, holes });
+            // Only the faceplate stock belongs to the set. Detachable ears and late cable cuts can change separately.
+            if kind == PartKind::Faceplate {
+                solid.hash_geometry(&mut design);
+                count += 1;
+            }
+            let part = Part { row: r, kind, device, bed: Bed::Front, origin: [origin, middle, 0.0], solid, holes };
+            plates.push((part, clip, labels));
+        }
+        // Faceplates run from left to right, followed by any detachable ears.
+        for (index, (mut part, clip, labels)) in plates.into_iter().enumerate() {
+            if !labels.is_empty() {
+                let panel_code = PanelCode::new(design.finish(), index + 1, count);
+                let mut add = vec![part.solid];
+                for (i, by, label) in labels {
+                    add.push(label.square.clone().across(by));
+                    if let Some(([x, y, z], room)) = label.panel_at {
+                        let mark = devices[i].as_mut().and_then(|d| d.mark.as_mut()).expect("a marked collar");
+                        mark.panel = Some(panel_code.clone());
+                        add.push(panel_code.stamp([x + by, y, z], room));
+                    }
+                }
+                part.solid = Solid::union(add);
+            }
+            parts.push(part);
             parts.extend(clip);
         }
+        rows.push(RowReport { devices, aside: beside, width: total, room: hi - lo, gaps, seams, units, bracket: None });
         for (i, x, m) in modules {
             let (kind, device) = (PartKind::Cage, Some(i));
             let room = p.room(&row.devices[i]).map_or(0.0, |r| r.iter().sum());
