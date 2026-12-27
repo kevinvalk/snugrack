@@ -8,8 +8,7 @@ use i_overlay::float::single::SingleFloatOverlay;
 use i_overlay::i_shape::float::area::Area;
 use i_overlay::i_shape::source::float::resource::ShapeResource;
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
-use i_overlay::mesh::float::stroke::offset::StrokeOffset;
-use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
+use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
 
 #[tsify::declare]
 pub type P2 = [f64; 2];
@@ -114,8 +113,8 @@ pub fn inside(contours: &[Contour], p: P2) -> bool {
 }
 
 /// How far `p` is from the nearest edge of the outlines.
-pub fn distance(s: &Shapes, p: P2) -> f64 {
-    let edges = s.iter().flatten().flat_map(|c| c.iter().zip(c.iter().cycle().skip(1)));
+pub fn distance(s: &impl ShapeResource<P2>, p: P2) -> f64 {
+    let edges = s.iter_paths().flat_map(|c| c.iter().zip(c.iter().cycle().skip(1)));
     edges.fold(f64::INFINITY, |best, (a, b)| {
         let (d, e) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
         let t = ((e[0] * d[0] + e[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-18)).clamp(0.0, 1.0);
@@ -218,78 +217,6 @@ fn chord(pts: &[P2], tolerance: f64) -> Contour {
 
 pub fn translate(s: &(impl ShapeResource<P2> + ?Sized), dx: f64, dy: f64) -> Vec<Contour> {
     s.iter_paths().map(|c| c.iter().map(|p| [p[0] + dx, p[1] + dy]).collect()).collect()
-}
-
-/// The label font on a four by six grid. Lowercase letters can descend two units below the line.
-#[rustfmt::skip]
-fn glyph(c: char) -> &'static [&'static [P2]] {
-    match c {
-        '0' => &[&[[1., 0.], [3., 0.], [4., 1.], [4., 5.], [3., 6.], [1., 6.], [0., 5.], [0., 1.], [1., 0.]]],
-        '1' => &[&[[0.5, 5.], [2., 6.], [2., 0.]], &[[0.5, 0.], [3.5, 0.]]],
-        '2' => &[&[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [0., 0.], [4., 0.]]],
-        '3' => &[
-            &[[0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.],
-              [4., 2.], [4., 1.], [3., 0.], [1., 0.], [0., 1.]],
-            &[[1.5, 3.], [3., 3.]],
-        ],
-        '4' => &[&[[3., 0.], [3., 6.], [0., 2.], [4., 2.]]],
-        '5' => &[&[[4., 6.], [0., 6.], [0., 3.5], [3., 3.5], [4., 2.5], [4., 1.], [3., 0.], [1., 0.], [0., 1.]]],
-        '6' => &[
-            &[[3.5, 6.], [1., 6.], [0., 5.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 2.5], [3., 3.5], [0., 3.5]],
-        ],
-        '7' => &[&[[0., 6.], [4., 6.], [1.5, 0.]]],
-        '8' => &[
-            &[[1., 3.], [0., 4.], [0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 4.], [3., 3.], [1., 3.],
-              [0., 2.], [0., 1.], [1., 0.], [3., 0.], [4., 1.], [4., 2.], [3., 3.]],
-        ],
-        '9' => &[
-            &[[4., 2.5], [1., 2.5], [0., 3.5], [0., 5.], [1., 6.], [3., 6.], [4., 5.], [4., 1.], [3., 0.], [0.5, 0.]],
-        ],
-        '.' => &[&[[2., 0.], [2., 0.1]]],
-        'a' => &[&[[0.5, 4.], [3., 4.], [4., 3.], [4., 0.]], &[[4., 2.], [1., 2.], [0., 1.], [1., 0.], [4., 0.]]],
-        'c' => &[&[[4., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.], [4., 0.]]],
-        'e' => &[&[[0., 2.], [4., 2.], [4., 3.], [3., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.], [4., 0.]]],
-        'g' => &[
-            &[[4., 3.], [3., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.], [3., 0.], [4., 1.]],
-            &[[4., 4.], [4., -1.], [3., -2.], [0.5, -2.]],
-        ],
-        'l' => &[&[[1., 6.], [2., 6.], [2., 1.], [3., 0.]]],
-        'n' => &[&[[0., 0.], [0., 4.]], &[[0., 3.], [1., 4.], [3., 4.], [4., 3.], [4., 0.]]],
-        'o' => &[&[[1., 0.], [3., 0.], [4., 1.], [4., 3.], [3., 4.], [1., 4.], [0., 3.], [0., 1.], [1., 0.]]],
-        'r' => &[&[[0., 0.], [0., 4.]], &[[0., 3.], [1., 4.], [3.5, 4.]]],
-        's' => &[&[[4., 4.], [1., 4.], [0., 3.], [1., 2.], [3., 2.], [4., 1.], [3., 0.], [0., 0.]]],
-        't' => &[&[[1.5, 6.], [1.5, 1.], [2.5, 0.], [3.5, 0.]], &[[0., 4.], [3., 4.]]],
-        _ => &[],
-    }
-}
-
-/// Engraving outlines with the last line on the baseline. Height is measured on the digits before we widen
-/// the strokes with round ends. Each glyph takes its own width plus a gap, unknown characters take a space.
-pub fn text(lines: &[String], height: f64, stroke: f64) -> Shapes {
-    const GAP: f64 = 2.5;
-    const SPACE: f64 = 2.0;
-    const LINE: f64 = 10.5;
-    let unit = height / 6.0;
-    let mut paths: Vec<Contour> = Vec::new();
-    for (n, line) in lines.iter().rev().enumerate() {
-        let mut x = 0.0;
-        for c in line.chars() {
-            let strokes = glyph(c);
-            let Some(([lo, _], [hi, _])) = bounds(strokes) else {
-                x += SPACE;
-                continue;
-            };
-            let at = |p: &P2| [(x + p[0] - lo) * unit, (LINE * n as f64 + p[1]) * unit];
-            paths.extend(strokes.iter().map(|path| path.iter().map(at).collect()));
-            x += hi - lo + GAP;
-        }
-    }
-    let round = step(stroke / 2.0);
-    let style = StrokeStyle::new(stroke)
-        .start_cap(LineCap::Round(round))
-        .end_cap(LineCap::Round(round))
-        .line_join(LineJoin::Round(round));
-    paths.stroke(style, false)
 }
 
 // ---- outlines ----------------------------------------------------------------------------

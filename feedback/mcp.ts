@@ -140,12 +140,10 @@ function mine(note?: store.Note): Promise<string> {
   const ready = async () => {
     clearTimeout(idle);
     idle = setTimeout(close, IDLE);
-    // A commit since we started is a new version: the core takes it as it's built, the app's config only as its
-    // server starts, so a new one starts our server again.
+    // Vite reads the release date at startup.
     const version = (await promisify(execFile)('node', ['version.ts'])).stdout.trim();
     if (ours && ours.version !== version) await close();
-    const env = { ...process.env, SNUGRACK_VERSION: version };
-    await promisify(execFile)('node_modules/.bin/wasm-pack', ['build', '--target', 'web', '--out-dir', OWN.wasm, '--no-pack'], { env });
+    await promisify(execFile)('node_modules/.bin/wasm-pack', ['build', '--target', 'web', '--out-dir', OWN.wasm, '--no-pack']);
     const core = await readFile(join(OWN.wasm, 'snugrack_bg.wasm'));
     if (!ours) {
       // The app's config reads where its core is as it loads.

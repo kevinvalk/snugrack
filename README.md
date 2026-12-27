@@ -25,10 +25,8 @@ just its size, and lays out a whole rack of them at once.
    cuts each panel's faceplate into one piece per device, or as few as fit the bed, neighbors sharing a piece where
    they fit on it together.
 3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
-   Fit after a test print: each part says the SnugRack version and its clearances where it's out of sight once
-   together, a cage on its floor and a faceplate on its collar's underside, the zip of all parts lists every
-   setting they were made with in `settings.txt`, and each STL says its own in its header. The zip has each part as
-   STEP too, to change it in CAD. Tune tongue bend and preload under Fit, and the overhang of the catch under Build.
+   Fit after a test print. The zip of all parts lists every setting in `settings.txt` and includes STEP files
+   for CAD. Tune tongue bend and preload under Fit, and the overhang of the catch under Build.
    Each changed setting has a button to restore its default. **Reset** restores a whole section.
 4. **Assemble.** First snap the tie at each tongue's tip in a cage: the dab across the slit beyond its free end that
    holds the tongue up as it prints. Lay the panel pieces face down. Fit each tapered tongue into its groove and
@@ -45,6 +43,27 @@ Your rack saves in this browser as you go. **Save rack**, beside its name, keeps
 imported; those from the library go as links, and download again from their makers when it opens. **Open rack** opens
 such a file in place of this rack, and **New rack**, on the Rack row of the layout, starts an empty one; both ask first.
 If browser storage is blocked, use **Save rack** before leaving. It keeps imported files even if a model cannot be shown.
+
+### Matching a cage to its collar
+
+Read the two raised letters above the two digits. Looking from behind, find the code on the left side of the
+cage near the device's back. Its mate is under the collar. Each collar on a shared faceplate matches its own cage.
+If either wall lacks room, both stay plain.
+
+Under **Rack → Find a pairing code**, type part or all of the code and select a device. Under **Mount**, **Compare
+joints** lists other marked joints in this rack within 1 mm at every sampled point, closest first. The distance is
+the largest sampled difference between corresponding profiles, including the latch and locating tab. It isn't a fit
+tolerance. Check the device and depth even for identical joints.
+
+The first letter groups similar plug sizes in 2 mm steps, taking the latch and tab into account. It's a hint.
+Small changes can cross a boundary. The other three characters come from the joint geometry. Changing vents or edge
+finishing leaves the code alone. There are 40,000 codes. If different joints share one in the same rack, both devices
+show a warning. Keep the ZIP to compare the longer joint IDs across prints.
+
+The ZIP's `settings.txt` lists the codes, joint IDs and two hashes also in every STL header.
+**S** covers the rack settings and models. **C** covers the generator source and dependency locks, including local
+edits when rebuilt. When space permits, the header also lists nest, cage and collar clearances, wall thickness
+and air under the device in millimeters, separated by slashes.
 
 ### Rails and rack ears
 

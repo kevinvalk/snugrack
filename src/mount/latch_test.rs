@@ -1,7 +1,7 @@
 use super::*;
 use crate::csg::Axis;
 use crate::mount::tests::{extruded, full, vents};
-use crate::mount::{Module, SINK};
+use crate::mount::{Module, RELIEF};
 use crate::poly::{Contour, P2};
 use crate::rack::Issue;
 
@@ -289,13 +289,18 @@ fn a_tight_panel_thins_the_collar() {
     assert!(depth >= HOOK && depth < p.build.wall && fits(depth) && !fits(depth + 0.01), "{depth} mm deep");
     let least = around(HOOK) + 2.0 * COLLAR;
     assert!(matches!(fit.module(least - 0.01).issue, Some(Issue::Unlatched { .. })));
-    // A collar's bottom thinned past what holds a label, round a device the panel barely holds, says nothing.
+    // Even on a thin collar the roots of the raised letters must stay out of the latch.
     let fit = crate::Device::boxed([160.0, 50.0, 100.0]).fit(p).unwrap();
     let m = fit.module(60.0);
     let bottom = poly::bounds(&poly::intersection(&m.outside, &poly::rect(-1.0, -60.0, 1.0, 60.0))).unwrap().0[1];
     let rim = poly::bounds(&fit.cavity).unwrap().0[1] + m.shift.y - p.build.wall - p.fit.collar;
     let thick = rim - bottom;
-    assert!(thick < 2.0 * SINK && m.hollow.prisms("label").is_empty(), "a label in {thick} mm of collar");
+    assert!(thick < 2.0 * RELIEF && m.hollow.find("match mark").is_empty());
+    for letter in m.holds.find("match mark") {
+        let Solid::Loft { rings } = letter else { panic!() };
+        assert!(rings[0].iter().all(|p| p[1] < rim), "a mark through {thick} mm of collar");
+        assert!(rings[1].iter().all(|p| p[1] < bottom));
+    }
     // Nor does its tab stand past the panel, into the next.
     assert!(m.cage.prisms("tab").iter().all(|(_, hi, _)| *hi <= 30.0 + 1e-9), "a tab past the panel");
     // A slot only for a tab.

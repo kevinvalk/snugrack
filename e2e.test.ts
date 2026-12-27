@@ -734,22 +734,59 @@ test('an export is of the rack as it was, finished, whatever changes while it wa
 test('a device with its own settings', { timeout: 120_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
+  const code = () => page.getByRole('img', { name: /Pairing code/ }).innerText().then((text) => text.replace(/\s/g, ''));
+  const original = await code();
+  assert.match(original, /^[A-Z]{2}\d{2}$/);
   const air = page.getByLabel('Air under device').first();
   const project = async () => (await page.evaluate(() => JSON.parse(localStorage.getItem('snugrack.doc')!))).project;
   // Empty, showing the project's, until it has its own.
   assert.equal(await air.inputValue(), '');
   assert.equal(await air.getAttribute('placeholder'), String((await project()).build.air));
   await designed(page, () => air.fill('0'));
+  const changed = await code();
+  assert.notEqual(changed, original);
+  const files = unzipSync(await download(page, /^All parts/));
+  const stamp = /Cage · Box · ([A-Z]{2}\d{2}) · Joint [a-f0-9]{16}/.exec(Buffer.from(files['settings.txt']).toString());
+  assert.equal(stamp?.[1], changed);
+  assert.deepEqual(await download(page, /· Cage/), Buffer.from(files['panel-1-cage-box.stl']));
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('snugrack.doc')!).project.overrides.length === 1);
   assert.deepEqual((await project()).overrides.map((o: { air: number }) => o.air), [0]);
   // Its walls closed too; with no air of its own any more, it still has that.
   await designed(page, () => page.getByLabel('Open cage walls').selectOption({ label: 'No' }));
+  assert.equal(await code(), changed);
   await designed(page, () => air.fill(''));
+  assert.equal(await code(), original);
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('snugrack.doc')!).project.overrides[0]?.air === null);
   assert.deepEqual((await project()).overrides.map((o: { vents: boolean }) => o.vents), [false]);
   await page.screenshot({ path: 'test-results/own-settings.png' });
   await designed(page, () => page.getByLabel('Open cage walls').selectOption({ index: 0 }));
+  assert.equal(await code(), original);
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('snugrack.doc')!).project.overrides.length === 0);
+
+  // Compare across panels, then find the first cage by the code on the print.
+  await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
+  await addBox(page, 1);
+  await page.getByText('Compare joints (1)').click();
+  const first = page.getByRole('complementary').getByRole('button', { name: /Panel 1 · Cage · Box/ });
+  assert.match(await first.innerText(), /Same joint/);
+  const width = page.getByRole('complementary').getByLabel('Width');
+  await width.fill('200.2');
+  await designed(page, () => width.press('Tab'));
+  assert.notEqual(await code(), original);
+  assert.match(await first.innerText(), /0\.11 mm difference/);
+  await page.getByRole('complementary').screenshot({ path: 'test-results/compare-joints.png' });
+  await first.click();
+  assert.equal(await code(), original);
+  await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
+  await page.getByText('Find a pairing code').click();
+  const search = page.getByRole('searchbox', { name: 'Pairing code' });
+  await page.getByRole('complementary').screenshot({ path: 'test-results/pairing-codes.png' });
+  await search.fill('OO');
+  assert.ok(await page.getByText('No matching code in this rack.').isVisible());
+  await search.fill(original.slice(0, 2).toLowerCase() + ' ' + original.slice(2));
+  assert.equal(await page.getByRole('complementary').getByRole('button', { name: /Panel 2 · Cage · Box/ }).count(), 0);
+  await first.click();
+  assert.equal(await code(), original);
   await page.close();
 });
 
@@ -1167,6 +1204,8 @@ async function exportParts(page: Page) {
   assert.deepEqual((await problems(page)).filter((problem) => /stretched|couldn’t be finished/.test(problem)), []);
   const text = Buffer.from(settings).toString();
   assert.match(text, /made with SnugRack \d{4}\./);
+  const ids = /Settings and models \(S\) ([0-9a-f]{16}) · Source \(C\) ([0-9a-f]{16})/.exec(text);
+  assert.ok(ids);
   assert.match(text, /"cage": [\d.]+/);
   const most = Number(/"overhang": ([\d.]+)/.exec(text)![1]);
   await mkdir('test-results/parts', { recursive: true });
@@ -1178,7 +1217,9 @@ async function exportParts(page: Page) {
       continue;
     }
     assert.ok(name.replace(/stl$/, 'step') in files, `${name} has no STEP file`);
-    assert.match(stl.subarray(0, 80).toString(), /^SnugRack \d{4}\.\S+ nest [\d.]+ cage [\d.]+ collar [\d.]+ wall [\d.]+ air [\d.]+\0*$/, `${name} doesn't say what it was made with`);
+    const header = stl.subarray(0, 80).toString();
+    assert.match(header, /^SnugRack \d{4}\.\S+ S[0-9a-f]{16} C[0-9a-f]{16} [\d.]+(\/[\d.]+){4}\0*$/, name);
+    assert.ok(header.includes(`S${ids[1]} C${ids[2]}`), name);
     const { grams, overhang, leaks, sharp } = inspect(stl, most);
     console.log(`${name}: ${grams.toFixed(1)} g, ${overhang.toFixed(0)} mm² overhang, ${sharp.toFixed(0)} mm sharp${slice(`test-results/parts/${name}`)}`);
     assert.equal(leaks, 0, `${name} is not watertight`);

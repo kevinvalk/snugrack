@@ -587,9 +587,14 @@ class Studio {
 
   async exportAll() {
     // The design as it is now: one that replaces it while we wait isn't what was asked for.
-    const [made, { meshes, panel, rows }] = [this.made!, this.design!];
+    const [made, design] = [this.made!, this.design!];
+    const { meshes, panel, rows } = design;
     const { name, models } = this.doc!;
     const names = meshes.map(partName);
+    const marks = rows.flatMap(({ devices }, row) => devices.flatMap((d, device) => {
+      if (!d?.mark) return [];
+      return [`${partName({ row, device, kind: 'cage' })} · ${d.mark.code} · Joint ${d.mark.joint}`];
+    }));
     // The rack keeps the preferred stock. The machining record needs the actual stock in this export.
     const ears = made.ears.map((ear) => {
       const index = made.rows.findIndex((r) => r.racked && r.devices[0] === ear.model);
@@ -600,7 +605,8 @@ class Studio {
     try {
       const fine = await engine.finished(meshes, made.build.round);
       if (!this.ready(fine)) return;
-      const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n\n`
+      const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n`
+        + `Settings and models (S) ${design.settings} · Source (C) ${design.source}\n\n`
         + `Rails span ${mm(panel.overallWidth, 2)} outside to outside. Panels with ears span ${mm(panel.width, 2)}.\n\n`
         + (fine.some((m) => m.bed !== 'mill') ? 'Print each STL as it lies in its file, without supports.\n\n' : '')
         + (fine.some((m) => m.bed === 'side')
@@ -609,8 +615,9 @@ class Studio {
           ? `Machine the STEP-only ears for a ${mm(panel.railOpening, 2)} opening with ${mm(panel.holeSpacing, 2)} between rail holes.\n`
             + 'Verify both sides, hole spacing, pads, screw seats, thread depth and rails before cutting.\n\n'
           : '')
+        + (marks.length ? `Pairing codes — letters above digits. Check the device and depth. If a code repeats, compare the joint IDs.\n${marks.join('\n')}\n\n` : '')
         + `Its settings, in millimeters and degrees:\n${settings}\n`;
-      const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(made, mesh) }));
+      const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(design, made, mesh) }));
       download(`${slug(name)}.zip`, await packParts(parts, readme));
     } catch (e) {
       this.notice = { text: `Couldn’t export ${name}: ${message(e)}` };
@@ -621,11 +628,11 @@ class Studio {
 
   /** The part as requested, even if its model changes before the file is ready. */
   async exportPart(part: PartMesh) {
-    const [made, name] = [this.made!, slug(partName(part))];
+    const [made, design, name] = [this.made!, this.design!, slug(partName(part))];
     const [m] = await engine.finished([part], made.build.round);
     if (!this.ready([m])) return;
     if (m.bed === 'mill') download(`${name}.step`, new TextEncoder().encode(m.step!));
-    else download(`${name}.stl`, stl(m, madeWith(made, m)));
+    else download(`${name}.stl`, stl(m, madeWith(design, made, m)));
   }
 
   private ready(meshes: PartMesh[]): boolean {
@@ -713,11 +720,14 @@ export function partName(m: Pick<PartMesh, 'row' | 'device'> & { kind: PartKind 
 /** A panel's number, counting panels only: devices on their own rack ears sit between them. */
 export const rowNumber = (row: number) => studio.doc!.project.rows.slice(0, row + 1).filter((r) => !r.racked).length;
 
-// The STL header has 80 bytes for the most important settings.
-function madeWith({ fit, build, overrides, rows }: Project, m: PartMesh): string {
-  if (m.bed === 'side') return `SnugRack ${import.meta.env.VERSION} FDM rack ear, print on its L-shaped side`;
+// Keep both IDs intact in the 80-byte STL header, even with unusually long decimal settings.
+function madeWith({ settings, source }: Design, { fit, build, overrides, rows }: Project, m: PartMesh): string {
+  const header = `SnugRack ${import.meta.env.VERSION} S${settings} C${source}`;
+  if (m.bed === 'side') return `${header} Print on L side`;
   const own = m.device === null ? undefined : overrides.find((o) => o.model === rows[m.row]?.devices[m.device!]);
-  return `SnugRack ${import.meta.env.VERSION} nest ${fit.nest} cage ${own?.cage ?? fit.cage} collar ${fit.collar} wall ${own?.wall ?? build.wall} air ${own?.air ?? build.air}`;
+  const dims = [fit.nest, own?.cage ?? fit.cage, fit.collar, own?.wall ?? build.wall, own?.air ?? build.air];
+  const full = `${header} ${dims.join('/').replace(/\b0\./g, '.')}`;
+  return full.length <= 80 ? full : header;
 }
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -729,6 +739,8 @@ export function describe(issue: Issue): string {
   switch (issue.kind) {
     case 'railWidth':
       return `Use rails at least ${mm(issue.min)} wide to clear the mounting holes.`;
+    case 'sharedCode':
+      return `Different joints share ${issue.code}. Check the joint IDs in settings.txt before pairing.`;
     case 'railOpening':
       return 'Leave an opening between the rails. The overall width must exceed the width of both rails together.';
     case 'missingModel':

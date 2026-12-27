@@ -2,6 +2,7 @@
 //! clipped together on the back, one per device or as few as fit the bed. A detachable ear gets its own piece.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -11,7 +12,7 @@ use tsify::Tsify;
 
 use crate::Device;
 use crate::csg::Solid;
-use crate::mount::{DeviceFit, ROUND};
+use crate::mount::{DeviceFit, Mark, Module, RELIEF, ROUND};
 use crate::poly;
 use crate::project::{Align, Build, Panel, Project, RackEars, RackWidth, Row, Side, U};
 
@@ -45,6 +46,8 @@ const SINK: f64 = 0.1;
 #[derive(Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct Assembly {
+    pub settings: String,
+    pub source: &'static str,
     pub parts: Vec<Part>,
     pub warnings: Vec<Warning>,
     pub rows: Vec<RowReport>,
@@ -120,6 +123,9 @@ pub enum Issue {
         min: f64,
     },
     RailOpening,
+    SharedCode {
+        code: String,
+    },
     MissingModel {
         id: String,
     },
@@ -208,6 +214,7 @@ pub struct RowReport {
 #[derive(Clone, Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceReport {
+    pub mark: Option<Mark>,
     /// Source model to rack frame, column-major 4x4.
     pub matrix: [f64; 16],
     /// Where in the rack the device's own frame starts, which its holes are in: the middle of its bottom front edge.
@@ -354,7 +361,31 @@ fn fits(size: [f64; 3], bed: [f64; 3]) -> bool {
     size[2] <= bed[2] && (flat || angled)
 }
 
+/// A plate can carry several marks, so the file IDs cover the whole rack. Number models in order of use
+/// to keep random import IDs out of the hash while preserving which overrides belong to which copy.
+fn settings_id(mut rack: Project, models: &HashMap<String, Device>) -> String {
+    let ids = rack
+        .rows
+        .iter_mut()
+        .flat_map(|row| &mut row.devices)
+        .chain(rack.holes.iter_mut().map(|h| &mut h.model))
+        .chain(rack.blanks.iter_mut().map(|b| &mut b.model))
+        .chain(rack.ears.iter_mut().map(|e| &mut e.model))
+        .chain(rack.overrides.iter_mut().map(|o| &mut o.model));
+    let mut order = HashMap::new();
+    let mut hash = DefaultHasher::new();
+    for id in ids {
+        hash.write(&models.get(id).map_or(0, |d| d.profile.mesh_id).to_le_bytes());
+        let next = order.len();
+        *id = order.entry(std::mem::take(id)).or_insert(next).to_string();
+    }
+    hash.write(&serde_json::to_vec(&rack).unwrap());
+    format!("{:016x}", hash.finish())
+}
+
 pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
+    let settings = settings_id(p.clone(), models);
+    let source = env!("SNUGRACK_SOURCE");
     // The face must take a square cage nut hole and leave room for the return at the outside edge.
     let panel = p.rack.dimensions(p.rails);
     let min = 14.0;
@@ -367,7 +398,7 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
     };
     if let Some(issue) = issue {
         let warnings = vec![Warning { row: None, device: None, issue }];
-        return Assembly { parts: vec![], rows: vec![], warnings, panel };
+        return Assembly { settings, source, parts: vec![], rows: vec![], warnings, panel };
     }
     let joint = joint_room(p.build.wall);
     let measured: Vec<_> = (0..p.rows.len()).map(|r| measure(p, panel, r, models)).collect();
@@ -398,14 +429,16 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
     for (r, (row, measured)) in p.rows.iter().zip(measured).enumerate() {
         let Measured { standing, ears, width: total, devices: fitted, aside, warnings: issues } = measured;
         warnings.extend(issues);
-        let report = |device: &Device, size: DVec3, retention, front, latch, shift: DVec3| DeviceReport {
-            matrix: (DMat4::from_translation(shift) * DMat4::from(device.to_device)).to_cols_array(),
-            origin: shift.to_array(),
-            size: size.to_array(),
-            retention,
-            front,
-            latch,
-        };
+        let report =
+            |device: &Device, size: DVec3, retention, front, mount: Option<&Module>, shift: DVec3| DeviceReport {
+                mark: mount.and_then(|m| m.mark.clone()),
+                matrix: (DMat4::from_translation(shift) * DMat4::from(device.to_device)).to_cols_array(),
+                origin: shift.to_array(),
+                size: size.to_array(),
+                retention,
+                front,
+                latch: mount.and_then(|m| m.latch),
+            };
         if row.racked {
             let size = standing.map_or(DVec3::ZERO, |d| d.profile.size);
             let units = rack_units(size.y);
@@ -489,7 +522,7 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             let [left, right] = f.reach();
             let x = x0 + l + left;
             let at = m.shift + DVec3::new(x, middle, 0.0);
-            devices[i] = Some(report(device, f.size, f.retention, f.front, m.latch, at));
+            devices[i] = Some(report(device, f.size, f.retention, f.front, Some(&m), at));
             modules.push((i, x, m));
             edges.push(x + right + r);
         }
@@ -518,9 +551,15 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
         let printed_size = |piece: &Piece| {
             let mine = &modules[piece.range.clone()];
             let posts = mine.iter().map(|(.., m)| m.posts).fold(0.0, f64::max);
+            let bottom = mine
+                .iter()
+                .filter(|(.., m)| m.mark.is_some())
+                .filter_map(|(.., m)| poly::bounds(&m.outside))
+                .map(|(lo, _)| lo[1] - RELIEF)
+                .fold(-height / 2.0, f64::min);
             let collar = if mine.is_empty() { 0.0 } else { p.build.collar_depth };
             let rib = if piece.ribs.0 || piece.ribs.1 { DEPTH } else { 0.0 };
-            [piece.extent.1 - piece.extent.0, height, t + collar.max(rib).max(posts)]
+            [piece.extent.1 - piece.extent.0, height / 2.0 - bottom, t + collar.max(rib).max(posts)]
         };
         let mut pieces = Vec::new();
         let mut seams = Vec::new();
@@ -692,7 +731,8 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             });
         }
     }
-    Assembly { parts, warnings, rows, panel }
+    crate::mount::compare(&mut rows, &mut warnings);
+    Assembly { settings, source, parts, warnings, rows, panel }
 }
 
 /// One end of a web: the side of a collar facing it, with where that collar's inside lies, or on bare plate.

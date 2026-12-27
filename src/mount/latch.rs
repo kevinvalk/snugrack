@@ -4,7 +4,7 @@
 use glam::DVec3;
 use i_overlay::i_shape::float::area::Area;
 
-use super::{DeviceFit, EPS, RAIL, ROUND, STRAIGHT, Vent, bump, rise, span};
+use super::{DeviceFit, EPS, Joint, RAIL, ROUND, STRAIGHT, Vent, bump, rise, span};
 use crate::csg::Solid;
 use crate::poly::{self, Shapes};
 use crate::project::{Build, Fit, Settings};
@@ -132,7 +132,7 @@ impl DeviceFit {
     /// stands proud of it, which the collar follows, ending halfway into the slit behind. The pocket behind the tongue
     /// opens into the cavity, with a 45-degree root, which a sharp corner would crack at. The cuts reach past the
     /// device's face, into the cavity, however the wall runs over them.
-    pub(super) fn latch(&self, ts: &Tongues, depth: f64, shift: DVec3) -> Parts {
+    pub(super) fn latch(&self, ts: &Tongues, depth: f64, shift: DVec3, joint: &mut Joint) -> Parts {
         let (b, fit) = (&self.build, &self.fit);
         let (t, wall, g) = (b.plate, b.wall, fit.collar);
         let (clo, chi) = self.bounds();
@@ -240,6 +240,9 @@ impl DeviceFit {
                     [[n0 - reach, side], [mid, z], [n1 + reach, side]]
                 };
                 let [l, tip, r] = point(z_point, 2.0);
+                joint.trace(&nub);
+                joint.trace(&tips.map(|(z, h)| [z + t, h]));
+                joint.trace(&[l, tip, r].map(|[x, z]| [x, z + t]));
                 let ahead = vec![vec![l, tip, r, [r[0], z_point + 2.0], [l[0], z_point + 2.0]]];
                 let over = span(foot + s * (2.0 * EPS + 1.0), foot - s * (proud + 1.0));
                 nubs.push(Solid::difference(
@@ -250,7 +253,9 @@ impl DeviceFit {
                 // the collar's gap either side.
                 let zb = z_top - RAMP * depth - fit.play;
                 let [l, peak, r] = point(z_point + fit.play, g);
-                let hole = vec![[l[0], zb], [r[0], zb], r, peak, l];
+                let hole = [[l[0], zb], [r[0], zb], r, peak, l];
+                joint.trace(&tongue);
+                joint.trace(&hole.map(|[x, z]| [x, z + t]));
                 // Its outer edge at the front leans in at 45 degrees, down to a millimeter of it at its free end, or
                 // half a thinner wall, which stands out the most: pressed in, it rides into the collar's rim on that.
                 // Further in, where it's bent out less, more of it is left.
@@ -266,7 +271,7 @@ impl DeviceFit {
                 tongues.push(Solid::difference(
                     Solid::prism_z(vec![tongue], z_free, -t).labeled("tongue"),
                     vec![
-                        Solid::through(vec![hole], reach).labeled("latch hole"),
+                        Solid::through(vec![hole.into()], reach).labeled("latch hole"),
                         Solid::prism_x(vec![lead], along.0, along.1).labeled("tongue lead-in"),
                     ],
                 ));
@@ -290,6 +295,7 @@ impl DeviceFit {
         height: f64,
         collar: &Shapes,
         vents: &[Vent],
+        joint: &mut Joint,
     ) -> Option<(Solid, Solid)> {
         let (b, g, wall) = (&self.build, self.fit.collar, self.build.wall);
         let (_, chi) = self.bounds();
@@ -326,6 +332,8 @@ impl DeviceFit {
         let slot = Solid::prism_z(vec![slot], z_collar - 1.0, reach).labeled("slot");
         let start = if column { self.z_back } else { foot - lean };
         let lead = TAB_LEAD.min((front - start).min(TAB - g) / 2.0);
+        // Only the nose enters the slot. The back may extend along a vent column.
+        joint.trace(&[[x0, x1], [front - z_collar, lead], [TAB, reach - z_collar]]);
         let plan = vec![
             [start, x0],
             [front - lead, x0],

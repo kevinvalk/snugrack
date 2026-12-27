@@ -70,87 +70,105 @@ fn the_collar_is_round_inside_and_out() {
     assert!(sharp.iter().all(|q| ends.iter().any(|e| (q[0] - e).abs() < 0.5)), "{sharp:?}, pads end at {ends:?}");
 }
 
-/// Each part says what made it, where it's out of sight once it's together, in front of the openings: the cage on its
-/// floor, between the bottom tongues and its ridges, reading from behind as the cage goes in, the front up, so seen
-/// from above x runs to the left; the faceplate on its collar's underside, reading from below, the front up, x to the
-/// right, whatever the device, behind a blank faceplate too. Both in the same figures, TEXT tall where there's room,
-/// sunk SINK into the face. Where there's less room, they're smaller, and where they'd be smaller than MIN_TEXT,
-/// they say nothing.
+/// Every ramp must stay planar, even on a diagonal stroke, with no vertical edge folded back on itself.
 #[test]
-fn each_part_says_what_made_it() {
-    let mut p = Settings::default();
-    (p.fit.cage, p.fit.nest) = (0.25, 0.4);
-    let (t, z_collar) = (p.build.plate, -p.build.plate - p.build.collar_depth);
-    let layouts = |a: &str, b: &str| {
-        [vec![VERSION.to_string(), format!("{a} {b}")], vec![VERSION.to_string(), a.to_string(), b.to_string()]]
-    };
-    let cage_says = layouts("cage 0.25", "collar 0.2");
-    let plate_says = layouts("nest 0.4", "collar 0.2");
-    // At 220 mm, a floor ridge stands in the middle; at 105 the bottom tongues leave the cage's no room, nor a 75 mm
-    // power supply's behind a blank faceplate.
-    let blank = Some([50.0, 30.0, 0.0, 0.0]);
-    for (width, room, said) in [(150.0, None, true), (220.0, None, true), (105.0, None, false), (75.0, blank, false)] {
-        let fit = crate::Device::boxed([width, 30.0, 100.0]).fit(Settings { room, ..p }).unwrap();
-        let m = fit.module(60.0);
-        let floor = poly::bounds(&fit.cavity).unwrap().0[1] + m.shift.y;
-        let collar = poly::bounds(&m.outside).unwrap().0[1];
-        // What the cage's label stands clear of, across: its floor's ridges, and its bottom tongues, in (z, x).
-        let bounds = |r: &Contour| poly::bounds(r).unwrap();
-        let mut ridges: Vec<(P2, P2)> = m.cage.profiles("floor ridges").iter().map(bounds).collect();
-        let below = m.cage.prisms("tongue cut").into_iter().filter(|(_, hi, _)| *hi < m.shift.y);
-        ridges.extend(below.flat_map(|(.., c)| c.iter().map(bounds).map(|(lo, hi)| ([lo[1], lo[0]], [hi[1], hi[0]]))));
-        for (what, solid, lines, face, up, (z0, z1)) in [
-            ("cage", &m.cage, &cage_says, floor, true, (z_collar - BAND, -t)),
-            ("faceplate", &m.hollow, &plate_says, collar, false, (z_collar, -t)),
-        ] {
-            let labels = solid.prisms("label");
-            if up && !said {
-                assert!(labels.is_empty(), "{width}: the {what} says something");
-                continue;
+fn the_alphabet_leaves_room_for_both_print_directions() {
+    let mut shapes = std::collections::HashSet::new();
+    let mut mark = Joint::default().mark([0.0; 2], true, true);
+    for c in mark::LETTERS.iter().copied().chain(b'0'..=b'9') {
+        assert!(shapes.insert(mark::glyph(c)), "repeated {}", c as char);
+        mark.code = (c as char).to_string();
+        for cage in [true, false] {
+            let stamp = mark.stamp(0.0, 0.0, 0.0, cage);
+            let across = if cage { 1 } else { 0 };
+            let at = |p: [f64; 3]| DVec2::new(p[across], p[2]);
+            for (hole, piece) in stamp.find("match mark").iter().enumerate() {
+                let Solid::Loft { rings } = piece else { panic!() };
+                let [root, face] = &rings[..] else { panic!() };
+                for i in 0..face.len() {
+                    let j = (i + 1) % face.len();
+                    let edge = at(face[j]) - at(face[i]);
+                    let base = at(root[j]) - at(root[i]);
+                    assert!(edge.dot(base) > 0.0, "fold on {}", c as char);
+                    assert!(edge.perp_dot(base).abs() < 1e-6, "twisted side on {}", c as char);
+                    if edge.x != 0.0 {
+                        // Compare the two edges at the same position across the wall, even at a miter.
+                        let rise = edge.perp_dot(at(face[i]) - at(root[i])) / edge.x;
+                        let down = (edge.x > 0.0) == cage;
+                        let outward = face[i][1 - across] - root[i][1 - across];
+                        let expected = if down == (hole == 0) { outward } else { 0.0 };
+                        assert!((rise - expected).abs() < 1e-6, "unsupported edge on {}", c as char);
+                    }
+                }
             }
-            // Cut along y: its outlines are (z, x).
-            let [(y0, y1, text)] = labels[..] else { panic!("{width}: {} {what} labels", labels.len()) };
-            // Sunk SINK into the face, and cut from past it.
-            let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
-            let sunk = if up { near(y0, face - SINK) && y1 > face } else { near(y1, face + SINK) && y0 < face };
-            assert!(sunk, "{width}: {what} from {y0} to {y1} into {face}");
-            let text: Shapes = text.iter().map(|c| vec![c.iter().map(|q| [q[1], q[0]]).collect()]).collect();
-            let (lo, hi) = poly::bounds(&text).unwrap();
-            assert!(lo[1] >= z0 + 1.0 - 1e-6 && hi[1] <= z1 - 1.0 + 1e-6, "{width}: {what} z {lo:?} {hi:?}");
-            for (a, b) in ridges.iter().filter(|_| what == "cage") {
-                assert!(
-                    hi[0] < a[0] || lo[0] > b[0],
-                    "{width}: the {what} over a ridge or tongue from {} to {}",
-                    a[0],
-                    b[0]
-                );
-            }
-            // As the text is on one of its layouts, the front up, x mirrored on the cage's floor. Its size from how
-            // tall it is, which but for the strokes grows with it: full size where there's room.
-            let tall = |s: &Shapes| poly::bounds(s).map_or(0.0, |(lo, hi)| hi[1] - lo[1]);
-            let (off, size) = lines
-                .iter()
-                .map(|lines| {
-                    let full = tall(&poly::text(lines, TEXT, STROKE));
-                    let size = TEXT * (hi[1] - lo[1] - STROKE) / (full - STROKE);
-                    let says = poly::text(lines, size, STROKE);
-                    let (slo, shi) = poly::bounds(&says).unwrap();
-                    let x = |p: &P2| if up { lo[0] + shi[0] - p[0] } else { lo[0] + p[0] - slo[0] };
-                    let at = |p: &P2| [x(p), lo[1] + p[1] - slo[1]];
-                    let says: Shapes =
-                        says.iter().map(|s| s.iter().map(|c| c.iter().map(at).collect()).collect()).collect();
-                    (poly::difference(&says, &text).area() + poly::difference(&text, &says).area(), size)
-                })
-                .fold((f64::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a });
-            assert!(off < 1e-3, "{width}: the {what}'s text is {off} mm² off");
-            let full = width == 150.0 || !up;
-            assert!(!full || (size - TEXT).abs() < 1e-6, "{width}: the {what}'s text {size} mm tall");
         }
     }
-    // A collar no deeper than a label's margins says nothing, and still builds.
+}
+
+/// Seen from the side of the rack, letters sit above digits. Under the collar the letters face front.
+#[test]
+fn the_cage_and_collar_carry_the_same_mark() {
+    let blank = Some([40.0, 40.0, 0.0, 0.0]);
+    for (width, depth, room) in
+        [(150.0, 100.0, None), (220.0, 100.0, None), (105.0, 60.0, None), (105.0, 40.0, None), (75.0, 75.0, blank)]
+    {
+        let fit = crate::Device::boxed([width, 30.0, depth]).fit(Settings { room, ..Settings::default() }).unwrap();
+        let m = fit.module(60.0);
+        let mark = m.mark.as_ref().unwrap_or_else(|| panic!("no mark at {width} mm"));
+        let (lo, hi) = poly::bounds(&fit.outer).unwrap();
+        let bottom = poly::bounds(&m.outside).unwrap().0[1];
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+        near(m.print[0], hi[0] - lo[0] + RELIEF);
+        assert!(m.hollow.find("match mark").is_empty());
+        for (cage, solid) in [(true, &m.cage), (false, &m.holds)] {
+            let face = if cage { hi[0] } else { bottom };
+            let mut strokes = solid.find("match mark").into_iter();
+            let mut origin = None;
+            for (i, c) in mark.code.bytes().enumerate() {
+                for (j, path) in mark::glyph(c).iter().enumerate() {
+                    let Some(Solid::Loft { rings }) = strokes.next() else { panic!("missing stroke") };
+                    let at = |[x, y, z]: [f64; 3]| if cage { [-z, y, x - face] } else { [x, z, face - y] };
+                    let extra = if j == 0 { 0.0 } else { 0.1 };
+                    let x = if i % 2 == 0 { -4.75 } else { 0.75 };
+                    let y = if i < 2 { 0.65 } else { -6.05 };
+                    let expect = poly::counterclockwise(
+                        path.iter().map(|&(u, v)| [x + 0.5 * u as f64, y + 0.54 * v as f64]).collect(),
+                    );
+                    assert_eq!(rings[1].len(), expect.len());
+                    for (k, &[u, v]) in expect.iter().enumerate() {
+                        let [a, b, d] = at(rings[1][k]);
+                        let [r, s, t] = at(rings[0][k]);
+                        near(d, 0.4 + extra);
+                        assert!(t < -FAIR && t > -RELIEF);
+                        // Hole cutters extend past the raised face. Read their outline where it meets that face.
+                        let f = extra / (d - t);
+                        let offset = (a + f * (r - a) - u, b + f * (s - b) - v);
+                        let (x, y) = *origin.get_or_insert(offset);
+                        near(offset.0, x);
+                        near(offset.1, y);
+                    }
+                }
+            }
+            assert!(strokes.next().is_none());
+            let (x, y) = origin.unwrap();
+            if cage {
+                let z = -x;
+                assert!(z > fit.z_back + 5.15 && (z - fit.z_rest).abs() < depth * 0.2);
+                for v in m.vents.iter().filter(|v| v.name == "side openings") {
+                    for opening in &v.openings {
+                        let (lo, hi) = poly::bounds(opening).unwrap();
+                        assert!(hi[1] < z - 5.15 || lo[1] > z + 4.75, "mark over a vent at {width} mm");
+                    }
+                }
+            } else {
+                assert!(y - 6.05 > fit.build.z_collar() && y + 6.45 < -fit.build.plate);
+            }
+        }
+    }
+    let mut p = Settings::default();
     p.build.collar_depth = 2.0;
     let m = crate::Device::boxed([150.0, 30.0, 100.0]).fit(p).unwrap().module(60.0);
-    assert!(m.hollow.prisms("label").is_empty(), "a label in a 2 mm collar");
+    assert!(m.mark.is_none() && m.cage.find("match mark").is_empty() && m.holds.find("match mark").is_empty());
 }
 
 /// Behind a blank faceplate a device sits its room in front behind the plate, which has no opening, against two posts

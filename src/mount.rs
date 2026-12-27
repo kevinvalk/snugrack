@@ -7,6 +7,7 @@
 //! (see [`pocket`]), whatever layer height it's printed at. The cage prints back down: a tube the
 //! device slides into, open wherever it can be, ending in struts the device's back rests on.
 
+use std::hash::{DefaultHasher, Hasher};
 use std::rc::Rc;
 
 use glam::{DVec2, DVec3};
@@ -21,10 +22,14 @@ use crate::silhouette::Sweep;
 use crate::{Last, cached};
 
 mod latch;
+mod mark;
 mod nest;
 mod vents;
 
 use latch::Latch;
+use mark::Joint;
+pub use mark::Mark;
+pub(crate) use mark::compare;
 use nest::{looks, nest, pocket};
 pub use vents::Vent;
 
@@ -83,18 +88,11 @@ const POST: f64 = 5.0;
 const FILLET: f64 = 5.0;
 /// The tongues run where the device's top or underside is flat to within this.
 const STRAIGHT: f64 = 0.2;
-/// Each part says what made it where it's out of sight once it's together (see [`poly::text`]): figures this tall
-/// where the wall leaves room, as small as fit otherwise, and nothing where they'd be smaller than MIN_TEXT, in
-/// strokes STROKE wide, two lines of a nozzle, sunk SINK into the wall.
-const TEXT: f64 = 3.0;
-const MIN_TEXT: f64 = 2.5;
-const STROKE: f64 = 0.6;
-const SINK: f64 = 0.4;
-/// The SnugRack that makes the parts, which they say: the app's version, as its build hands it to ours.
-const VERSION: &str = match option_env!("SNUGRACK_VERSION") {
-    Some(version) => version,
-    None => "0000.00.00.0000",
-};
+/// Half the gap between panels, so even the lowest collar clears the row below.
+pub(crate) const RELIEF: f64 = 0.4;
+/// Leave a margin around the 9.5 × 12.1 mm code and its 45° ramps.
+const MARK_WIDTH: f64 = 12.5;
+const MARK_DEPTH: f64 = 14.5;
 
 /// Everything about a device's mount that doesn't depend on where it sits in the rack. Layers are in the device frame
 /// across and in the rack frame along z, since the panel front is z = 0 wherever the device sits.
@@ -141,6 +139,7 @@ type Rise = (Contour, f64, f64, Vec<(f64, f64)>);
 /// faces lie (see [`face`]), its outline, the outline of what stands out behind its back face, and
 /// of all that's behind each millimeter up to RAIL in front of it.
 pub struct Profile {
+    pub mesh_id: u64,
     pub size: DVec3,
     front: Sweep,
     pub(crate) face: f64,
@@ -173,7 +172,14 @@ impl Profile {
             near.push(outline.clone());
         }
         let front = Sweep::front(tris);
-        Profile { size, face: face(&front), front, back, outline, behind, near }
+        // Hash normalized geometry once per import, independent of file name and rack position.
+        let mut mesh = DefaultHasher::new();
+        for point in tris.iter().flatten() {
+            for v in point.to_array() {
+                mesh.write(&v.to_le_bytes());
+            }
+        }
+        Profile { mesh_id: mesh.finish(), size, face: face(&front), front, back, outline, behind, near }
     }
 }
 
@@ -288,8 +294,9 @@ impl DeviceFit {
             Solid::prism_z(poly::translate(&open, 0.0, shift.y), self.z_back - 1.0, self.z_struts + EPS)
                 .labeled("back struts"),
         ];
-        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: collar, outline } = if latched {
-            self.latch(&ts, depth, shift)
+        let mut joint = Joint::default();
+        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: mut collar, outline } = if latched {
+            self.latch(&ts, depth, shift, &mut joint)
         } else {
             latch::Parts { outline: self.outer.clone(), ..Default::default() }
         };
@@ -315,44 +322,43 @@ impl DeviceFit {
         let stops = [0, 1].map(|w| latched.then(|| ts.stops(w)));
         let vents = if b.vents { self.vents(&cavity, shift, stops, behind) } else { Vec::new() };
         cut.extend(vents.iter().map(|v| v.cut(wall).labeled(v.name)));
-        // Where the floor's columns stand, across, and its ridges, on those with air under the device (see below).
-        let raised = b.air / 2.0;
-        let columns = vents::columns(&vents);
-        let ridges: Vec<f64> = columns.iter().copied().filter(|_| raised > 0.0).collect();
-        let between = |w: usize| ts.between(w, latched);
-
-        // What each part was made with, which the next fit is tuned from, where it's out of sight once it's
-        // together: between the bottom tongues, in front of the openings, on the cage's floor, between its ridges,
-        // read from behind, as the cage goes in, the front up; and on the collar's underside, read from below.
-        let (x0, x1) = between(0);
-        // The widest gap between the ridges, their fillets and a millimeter.
-        let reach = RIDGE / 2.0 + 2.0 * ROUND + 1.0;
-        let mut edges = vec![x0];
-        edges.extend(ridges.iter().filter(|m| (x0..x1).contains(*m)).flat_map(|m| [m - reach, m + reach]));
-        edges.push(x1);
-        let widest = |a: &[f64], b: &[f64]| (a[1] - a[0]).total_cmp(&(b[1] - b[0]));
-        let gap =
-            edges.chunks(2).filter(|c| c.len() == 2).max_by(|a, b| widest(a, b)).map_or((x0, x1), |c| (c[0], c[1]));
-        let fits = [format!("cage {}", said(fit.cage)), format!("collar {}", said(g))];
-        let floor = (clo[1] + shift.y, wall, flat(&self.cavity, gap, clo[1]));
-        cut.extend(label(fits, gap, (z_collar - BAND, -t), floor, true).map(|l| l.labeled("label")));
-        // The collar's along its underside's widest run flat to within STRAIGHT, over the collar's bottom where
-        // that's thinnest, as under the pads.
-        let (lo, hi) = poly::bounds(&outside).expect("a collar has an outline");
-        let runs = poly::intersection(&outside, &poly::rect(lo[0], lo[1], hi[0], lo[1] + STRAIGHT));
-        let runs = runs.iter().filter_map(poly::bounds).map(|(a, b)| (a[0], b[0]));
-        let (x0, x1) = runs.max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap_or_default();
-        let over = poly::bounds(&poly::intersection(&inside, &poly::rect(x0, -height, x1, height)));
-        let thick = over.map_or(0.0, |(a, _)| a[1] + shift.y - lo[1]);
-        let fits = [format!("nest {}", said(fit.nest)), format!("collar {}", said(g))];
         let mut hollow = vec![hollow];
-        hollow.extend(label(fits, (x0, x1), (z_collar, -t), (lo[1], thick, true), false).map(|l| l.labeled("label")));
-
-        if let Some((slot, tab)) = self.tab(between(1), shift, height, &outside, &vents) {
+        let tab = self.tab(ts.between(1, latched), shift, height, &outside, &vents, &mut joint);
+        let has_tab = tab.is_some();
+        if let Some((slot, tab)) = tab {
             hollow.push(slot);
             shell.push(tab);
         }
         let hollow = Solid::union(hollow);
+
+        // At the device's rear support the side stays solid, even with a cable opening behind it.
+        let mark = (|| {
+            let [back, front] = self.side_land();
+            let back = back.max(self.z_back);
+            let open = vents.iter().any(|v| v.name == "side openings");
+            let front = if open { front } else { front.max(back + MARK_DEPTH) }.min(z_collar - g);
+            if b.collar_depth < MARK_DEPTH || front - back < MARK_DEPTH || wall < RELIEF {
+                return None;
+            }
+            let y = flat(&self.outer, [ohi[0] - FAIR, olo[1]], ohi, 1)? + shift.y;
+            let (lo, hi) = poly::bounds(&outside)?;
+            let x = flat(&outside, lo, [hi[0], lo[1] + FAIR], 0)?;
+            // Keep the roots of the raised letters out of the collar's bore, even on a thin rim.
+            let span = MARK_WIDTH / 2.0;
+            let over = poly::intersection(&inside, &poly::rect(x - span, -height, x + span, height));
+            if poly::bounds(&over)?.0[1] + shift.y - lo[1] < RELIEF {
+                return None;
+            }
+            joint.trace(&[[b.collar_depth, g]]);
+            for ring in outline.iter().chain(&inside).flatten() {
+                joint.trace(ring);
+            }
+            let mark = joint.mark([phi[0] - plo[0], phi[1] - plo[1]], latched, has_tab);
+            shell.push(mark.stamp(y, ohi[0], (back + front) / 2.0, true));
+            collar.push(mark.stamp(x, lo[1], (z_collar - t) / 2.0, false));
+            print[0] = phi[0].max(ohi[0] + RELIEF) - plo[0];
+            Some(mark)
+        })();
 
         // The tongues go in bent after the cuts.
         tongues.insert(0, Solid::difference(Solid::union(shell), cut));
@@ -363,6 +369,8 @@ impl DeviceFit {
         // Under a tongue, which they'd keep from bending in, both run only to where the openings beside it stop.
         // Elsewhere the ridge runs on into the collar, and the rib stops a collar's clearance short of it, which it
         // would stand against before the cage meets the plate.
+        let raised = b.air / 2.0;
+        let columns = vents::columns(&vents);
         let under = |mid: f64| {
             let half = RIDGE / 2.0 + ROUND;
             latched && ts.pad_spans(0, wall).iter().any(|&(a, b)| a < mid + half + RAIL && b > mid - half - RAIL)
@@ -396,7 +404,21 @@ impl DeviceFit {
         let nest = pocket(&nest, -t - 1.0).labeled("nest");
         let latch = latched.then_some(depth);
         let cage = Solid::union(cage);
-        Module { holds, posts: stand, hollow, inside: inside_x, outside, nest, cage, print, shift, issue, latch, vents }
+        Module {
+            mark,
+            holds,
+            posts: stand,
+            hollow,
+            inside: inside_x,
+            outside,
+            nest,
+            cage,
+            print,
+            shift,
+            issue,
+            latch,
+            vents,
+        }
     }
 }
 
@@ -435,51 +457,15 @@ impl DeviceFit {
     }
 }
 
-/// What a part was made with, `v`, as it says it: to a hundredth, no trailing zeros.
-fn said(v: f64) -> String {
-    format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// On a face at y `face`, facing `up` or down, over a wall `thick`: across `x0..x1` and along `z0..z1`, a millimeter
-/// clear all round, the version over its two `fits`, on a line or two, whichever is bigger in the room there is, up
-/// to TEXT; and only where the face is `flat` all across and the wall holds it.
-fn label(
-    [a, b]: [String; 2],
-    (x0, x1): (f64, f64),
-    (z0, z1): (f64, f64),
-    (face, thick, flat): (f64, f64, bool),
-    up: bool,
-) -> Option<Solid> {
-    if !flat || thick < 2.0 * SINK {
-        return None;
-    }
-    let measure = |lines: Vec<String>| {
-        let text = poly::text(&lines, TEXT, STROKE);
-        let (lo, hi) = poly::bounds(&text).expect("a label says something");
-        // The stroke is as wide at any size. Only what it follows scales.
-        let scale = |room: f64, run: f64| TEXT * (room - 2.0 - STROKE) / (run - STROKE);
-        let size = TEXT.min(scale(x1 - x0, hi[0] - lo[0])).min(scale(z1 - z0, hi[1] - lo[1]));
-        (size, lines, text)
-    };
-    // Two lines win ties.
-    let two = measure(vec![VERSION.into(), format!("{a} {b}")]);
-    let (size, lines, text) = if two.0 == TEXT {
-        two
-    } else {
-        let three = measure(vec![VERSION.into(), a, b]);
-        if three.0 > two.0 { three } else { two }
-    };
-    if size < MIN_TEXT {
-        return None;
-    }
-    let says = if size == TEXT { text } else { poly::text(&lines, size, STROKE) };
-    let (lo, hi) = poly::bounds(&says).expect("a label says something");
-    // Seen from above, from behind, x runs to the left; from below, the front up, to the right.
-    let (center, at) = ([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0], [(x0 + x1) / 2.0, (z0 + z1) / 2.0]);
-    let s = if up { -1.0 } else { 1.0 };
-    let place = |p: &P2| [at[0] + s * (p[0] - center[0]), at[1] + (p[1] - center[1])];
-    let text = says.iter().flatten().map(|c| c.iter().map(place).collect()).collect();
-    Some(Solid::through(text, if up { (face - SINK, face + 1.0) } else { (face - 1.0, face + SINK) }))
+/// Center on the widest flat run of the outside wall, clear of the corners.
+fn flat(wall: &Shapes, lo: P2, hi: P2, axis: usize) -> Option<f64> {
+    let strip = poly::intersection(wall, &poly::rect(lo[0], lo[1], hi[0], hi[1]));
+    let (a, b) = strip
+        .iter()
+        .filter_map(poly::bounds)
+        .map(|(a, b)| (a[axis], b[axis]))
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    (b - a >= MARK_WIDTH).then_some((a + b) / 2.0)
 }
 
 /// A ridge RIDGE wide along z, `tall` off a floor's face at `face`, up from its inside or `down` from its outside: it
@@ -496,22 +482,16 @@ fn ridge(mid: f64, face: f64, tall: f64, down: bool) -> Shapes {
     poly::intersection(&rib, &poly::rect(mid - half, y0, mid + half, y1))
 }
 
-/// Whether a face at y is flat to within STRAIGHT, as the latch's stretches are, less than a label sinks, across
-/// `x0..x1`: all of the strip over it is in what's `open` over the face.
-fn flat(open: &Shapes, (x0, x1): (f64, f64), y: f64) -> bool {
-    let over = poly::rect(x0, y + STRAIGHT, x1, y + STRAIGHT + poly::RESOLUTION);
-    poly::difference(&over, open).area() < 1e-6
-}
-
 /// A device's mount, in its own frame (see [`DeviceFit::module`]).
 pub struct Module {
-    /// What stands on the faceplate for it besides the collar: the latch's nubs, which hold the cage in that, and
+    pub mark: Option<Mark>,
+    /// What stands on the faceplate for it besides the collar: the raised mark, the latch's nubs, and
     /// behind a blank faceplate the posts that keep the device out of its room in front, and how far off the plate
     /// those stand.
     pub holds: Solid,
     pub posts: f64,
     /// The collar's outside, which what stands next to it on the faceplate joins, and what's cut from it: its
-    /// inside, the slot in its rim over the middle of the cage's top, and its label.
+    /// inside and the slot in its rim over the middle of the cage's top.
     pub outside: Shapes,
     pub hollow: Solid,
     /// Where the collar's inside, which the cage slides into, ends left and right: what stands next to the collar on

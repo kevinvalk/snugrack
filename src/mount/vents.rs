@@ -23,6 +23,11 @@ const SLOT: f64 = 10.0;
 pub(super) const SPAN: f64 = 40.0;
 
 impl DeviceFit {
+    /// The solid side wall around the rear support, between the two possible runs of vents.
+    pub(super) fn side_land(&self) -> [f64; 2] {
+        [self.z_rest - SHOULDER - LAND - RAIL, self.z_rest + RAIL.max(CLOSED * self.size.z)]
+    }
+
     /// Openings between the band at the back and the band the collar grips, through each wall only, planned on its
     /// inside face unrolled: how far along it, and z. The floor's keep to its flat stretch: beyond it the device rests
     /// on ledges, and under one that's round below they leave a column under its lowest line, which it rests on. The
@@ -50,7 +55,7 @@ impl DeviceFit {
         let mut vents = Vec::new();
         let (v0, front) = (end + RAIL, z_collar - BAND);
         // The sides open behind where the device's back rests too, with room there, short of its shoulders.
-        let (rest, closed) = (self.z_rest - SHOULDER - LAND - RAIL, self.z_rest + RAIL.max(CLOSED * self.size.z));
+        let [rest, closed] = self.side_land();
         let sides: Vec<[f64; 2]> =
             [[v0, rest], [closed, front]].into_iter().flat_map(|[a, b]| braced(a, b, TALL)).collect();
         for ring in cavity {

@@ -31,6 +31,109 @@ fn rack_on(rows: &[&[&str]], split: bool, bed: [f64; 3]) -> Assembly {
 }
 
 #[test]
+fn a_fresh_import_of_the_same_model_keeps_the_export_ids() {
+    let export = |id: &str, depth| {
+        let mut p = Project::default();
+        p.rows[0].devices.push(id.into());
+        p.overrides.push(Override { model: id.into(), vents: Some(false), ..Override::default() });
+        let models = HashMap::from([(id.to_string(), Device::boxed([150.0, 30.0, depth]))]);
+        let a = generate(&p, &models);
+        (a.settings, a.rows[0].devices[0].as_ref().unwrap().mark.as_ref().map(|m| m.code.clone()))
+    };
+    let (settings, mark) = export("first", 120.0);
+    // Keep the reference box's code stable across builds so we can still pair previously printed parts.
+    assert_eq!(mark, Some("ZD10".to_string()));
+    assert_ne!(export("first", 121.0).0, settings);
+    assert_eq!(export("again", 120.0), (settings, mark));
+}
+
+#[test]
+fn similar_joints_are_found_across_size_boundaries_and_sorted_by_the_actual_profiles() {
+    let mut p = Project::default();
+    let mut models = HashMap::new();
+    p.rows = [150.0, 151.0, 170.0, 150.1, 150.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| {
+            models.insert(i.to_string(), Device::boxed([w, 30.0, 120.0]));
+            Row { devices: vec![i.to_string()], ..Row::default() }
+        })
+        .collect();
+    let a = generate(&p, &models);
+    let at = |r: usize| a.rows[r].devices[0].as_ref().unwrap().mark.as_ref().unwrap();
+    let mark = at(0);
+    assert!(a.warnings.iter().all(|w| !matches!(w.issue, Issue::SharedCode { .. })));
+    assert_eq!(mark.similar.iter().map(|m| m.row).collect::<Vec<_>>(), [4, 3, 1]);
+    assert_eq!(mark.joint, at(4).joint);
+    assert_eq!(mark.code[..1], at(3).code[..1]);
+    assert_ne!(mark.code, at(3).code);
+    assert_ne!(mark.code[..1], at(1).code[..1]);
+    assert!((mark.similar[1].offset.unwrap() - 0.05).abs() < 1e-4);
+    assert!(at(2).similar.is_empty());
+}
+
+#[test]
+fn a_repeated_code_warns_only_when_the_joints_differ() {
+    // These two widths give the same four characters on different profiles.
+    let devices = [("a", 150.045), ("b", 150.73)].map(|(id, w)| (id.to_string(), Device::boxed([w, 30.0, 120.0])));
+    let mut p = Project::default();
+    p.rows[0].devices = vec!["a".into(), "b".into()];
+    let rack = generate(&p, &HashMap::from(devices));
+    let marks = &rack.rows[0].devices;
+    let [a, b] = [0, 1].map(|i| marks[i].as_ref().unwrap().mark.as_ref().unwrap());
+    assert_eq!(a.code, b.code);
+    assert_ne!(a.joint, b.joint);
+    assert!(a.similar[0].offset.is_none() && b.similar[0].offset.is_none());
+    assert_eq!(rack.warnings.iter().filter(|w| matches!(w.issue, Issue::SharedCode { .. })).count(), 2);
+}
+
+#[test]
+fn marks_follow_the_joint_and_the_export_tracks_the_whole_rack() {
+    let models = models();
+    let mut p = Project::default();
+    p.rows[0].devices = vec!["box".into(), "chamfered".into()];
+    let marks = |p: &Project| {
+        let a = generate(p, &models);
+        assert_eq!(a.parts.iter().filter(|part| part.kind == PartKind::Cage).count(), 2);
+        [0, 1].map(|i| a.rows[0].devices[i].as_ref().unwrap().mark.as_ref().unwrap().code.clone())
+    };
+    let [a, b] = marks(&p);
+    assert_ne!(a, b);
+    let before = generate(&p, &models);
+    p.build.vents = false;
+    p.build.plate += 0.5;
+    p.build.round = false;
+    p.build.back += 1.0;
+    assert_eq!(marks(&p), [a.clone(), b.clone()]);
+    let after = generate(&p, &models);
+    assert_ne!(before.settings, after.settings);
+    assert_eq!(before.source, after.source);
+    p.rows[0].devices.reverse();
+    p.build.bed = [512.0; 3];
+    p.build.split = false;
+    p.fit.rail = 1.0;
+    assert_eq!(marks(&p), [b.clone(), a.clone()]);
+    p.overrides.push(Override { model: "box".into(), cage: Some(p.fit.cage), ..Override::default() });
+    assert_eq!(marks(&p)[1], a);
+    p.fit.cage += 0.1;
+    let [changed, same] = marks(&p);
+    assert_ne!(changed, b);
+    assert_eq!(same, a);
+    for edit in [
+        |p: &mut Project| p.fit.play += 0.1,
+        |p: &mut Project| p.fit.preload += 0.1,
+        |p: &mut Project| p.fit.strain += 0.1,
+        |p: &mut Project| p.fit.collar += 0.1,
+        |p: &mut Project| p.build.collar_depth += 1.0,
+        |p: &mut Project| p.build.overhang -= 1.0,
+    ] {
+        let mut next = p.clone();
+        edit(&mut next);
+        assert_ne!(marks(&next)[1], a);
+    }
+}
+
+#[test]
 fn a_proud_led_does_not_close_the_opening() {
     // A box with a tiny LED standing 0.2 mm proud of its face: the face, not the LED, is the front.
     // In the device frame the frontmost point is at z = 0, so that's the LED; the face is behind it.
@@ -1192,10 +1295,13 @@ fn a_part_bigger_than_the_bed_says_so() {
         _ => None,
     });
     let b = Build::default();
-    assert!(
-        wide.is_some_and(|s| s[0] > 150.0 && s[1] == U - PANEL_GAP && s[2] == b.plate + b.collar_depth),
-        "{wide:?}"
-    );
+    // The collar's raised letters count against the bed and must leave room for the next row.
+    let plate = a.parts.iter().find(|p| p.kind == PartKind::Faceplate).unwrap();
+    let Solid::Loft { rings } = plate.solid.find("match mark")[0] else { panic!() };
+    let bottom = rings[1][0][1];
+    let height = (U - PANEL_GAP) / 2.0 - bottom;
+    assert!(height > U - PANEL_GAP && height <= U - 0.4 + 1e-6);
+    assert!(wide.is_some_and(|s| s[0] > 150.0 && s[1] == height && s[2] == b.plate + b.collar_depth), "{wide:?}");
     // A row's clips are all alike, and say so once.
     let a = rack_on(&[&["box", "box"]], true, [400.0, 400.0, 10.0]);
     let clips = a.warnings.iter().filter(|w| matches!(w.issue, Issue::TooBig { part: PartKind::Clip, .. }));

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, FlipVertical2, RotateCcw, RotateCw, Ruler, SquareMousePointer, Trash2 } from '@lucide/svelte';
-  import { describe, rackEars, rowNumber, sameEars, studio } from './studio.svelte.ts';
-  import type { Align, Front, RackEars, RackWidth, Side } from './wasm/snugrack.js';
+  import { describe, partName, rackEars, rowNumber, sameEars, studio } from './studio.svelte.ts';
+  import type { Align, Front, Mark, RackEars, RackWidth, Side } from './wasm/snugrack.js';
 
   const FRONTS: Record<Front, string> = { flush: 'Flush', lip: 'Behind a lip', blank: 'Behind a blank faceplate' };
   const SIDES: Record<Side, string> = { ear: 'Rack ear', boltedEar: 'Rack ear, clipped on', joiner: 'Joiner', plain: 'Plain' };
@@ -15,6 +15,10 @@
   const RACKS = { inch19: '19″ (EIA-310)', inch10: '10″', fit: 'Fit the devices', custom: 'Custom' };
 
   let trueLength = $state(0);
+  let query = $state('');
+  const prefix = $derived(query.toUpperCase().replace(/\s/g, ''));
+  const codes = $derived(studio.design?.rows.flatMap(({ devices }, row) =>
+    devices.flatMap((d, device) => d?.mark ? [{ row, device, mark: d.mark }] : [])) ?? []);
 
   function setRack(kind: RackWidth['kind']) {
     const { project } = studio.doc!;
@@ -161,6 +165,20 @@
   </div>
 {/snippet}
 
+{#snippet pairing(row: number, device: number, mark: Mark, note = '')}
+  <button
+    class="flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-raised"
+    disabled={!studio.current}
+    onclick={() => { query = ''; studio.selection = { row, device }; }}
+  >
+    <span class="font-mono font-semibold text-accent">{mark.code}</span>
+    <span class="min-w-0 break-words">
+      {partName({ row, device, kind: 'cage' })}
+      {#if note}<span class="block text-muted">{note}</span>{/if}
+    </span>
+  </button>
+{/snippet}
+
 <!-- Whatever is selected: a hole, a device, a panel, or the rack. -->
 <aside class="overflow-y-auto border-line bg-surface p-4 max-xl:row-start-3 max-xl:border-t xl:border-l" aria-label="Properties">
   {#if studio.doc}
@@ -259,6 +277,32 @@
           {#if !row.racked}
             {@render fact('Latch', report.latch == null ? '—' : report.latch.toFixed(2), report.latch == null ? '' : 'mm', 'How far the latch’s nubs reach into the cage’s tongues: right through them, the walls’ thickness, where the panel leaves room, and less where it doesn’t')}
             {@render fact('Front', FRONTS[report.front])}
+            {@const mark = report.mark}
+            {#if mark}
+              <div class="my-2 flex items-center gap-3" title="Looking from behind, check the left side of the cage and the underside of the collar. Read the letters first.">
+                <div role="img" aria-label="Pairing code {mark.code}" class="grid size-14 shrink-0 place-content-center rounded-lg bg-raised font-mono text-xl leading-none font-bold tracking-widest">
+                  <span>{mark.code.slice(0, 2)}</span><span>{mark.code.slice(2)}</span>
+                </div>
+                <div title={`Joint ${mark.joint}\nSettings and models ${studio.design!.settings}\nSource ${studio.design!.source}`}>
+                  <p class="font-semibold">Pairing code</p>
+                  <p class="text-muted">The first letter hints at size. Match all four and check depth.</p>
+                </div>
+              </div>
+              {#if mark.similar.length}
+                <details>
+                  <summary class={summary}>Compare joints ({mark.similar.length})</summary>
+                  <p class="text-muted">Largest difference sampled along the joint, up to 1 mm. A close match can still bind.</p>
+                  {#each mark.similar as { row, device, offset }}
+                    {@const other = studio.design!.rows[row].devices[device]!.mark!}
+                    {@const note = offset === null ? 'Same code, different joint' : other.joint === mark.joint ? 'Same joint'
+                      : `${offset < 0.01 ? '< 0.01' : +offset.toFixed(2)} mm difference`}
+                    {@render pairing(row, device, other, note)}
+                  {/each}
+                </details>
+              {/if}
+            {:else}
+              <p class="text-muted">No room for a code on both parts.</p>
+            {/if}
           {/if}
         {:else}
           <p class="text-muted">—</p>
@@ -628,6 +672,17 @@
         {@render fact('Parts', String(studio.design?.meshes.length ?? 0))}
         {@render fact('Filament', studio.grams.toFixed(0), 'g')}
       </section>
+      {#if codes.length}
+        <details class={section}>
+          <summary class={summary}>Find a pairing code</summary>
+          <input class="input w-full" type="search" aria-label="Pairing code" placeholder="Letters or full code" bind:value={query} />
+          {#each codes.filter(({ mark }) => mark.code.startsWith(prefix)) as { row, device, mark }}
+            {@render pairing(row, device, mark)}
+          {:else}
+            <p class="mt-2 text-muted" role="status">No matching code in this rack.</p>
+          {/each}
+        </details>
+      {/if}
       <section class={section}>
         {@render titled('Build', () => studio.reset('build'), studio.atDefaults('build'))}
         {@render num('Faceplate', project.build, 'plate', 0.2, { hint: 'Faceplate thickness' })}
