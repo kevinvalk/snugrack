@@ -201,7 +201,7 @@
   </div>
 {/snippet}
 
-<nav class="overflow-y-auto border-r border-line bg-surface p-3 max-xl:row-start-3 max-xl:border-t" aria-label="Rack layout">
+<nav class="overflow-y-auto border-r border-line bg-surface p-3 max-sm:col-span-full sm:max-xl:row-start-3 max-xl:border-t" aria-label="Rack layout">
   <h2 class="mb-2 px-2 font-semibold">Layout</h2>
   {#if studio.doc}
     {@const { project } = studio.doc}

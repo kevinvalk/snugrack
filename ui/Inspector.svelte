@@ -22,6 +22,19 @@
   const matches = $derived(codes.filter(({ mark: { code, panel } }) =>
     code.startsWith(prefix) || (panel && (panel.code + code).startsWith(prefix))));
 
+  function resize(id: string, value: number, axis?: number) {
+    if (!(value > 0) || !Number.isFinite(value)) return;
+    const model = studio.doc!.models[id];
+    if (axis === undefined) model.scale = value;
+    else model.box![axis] = value;
+    return studio.reshape(id);
+  }
+
+  function numberKey(e: KeyboardEvent & { currentTarget: HTMLInputElement }, original: unknown) {
+    if (e.key === 'Escape') e.currentTarget.value = String(original ?? '');
+    if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+  }
+
   function setRack(kind: RackWidth['kind']) {
     const { project } = studio.doc!;
     const { railOpening, overallWidth } = studio.design!.panel;
@@ -87,13 +100,13 @@
   </span>
 {/snippet}
 
-<!-- Not bound: an emptied field would hand the core a null, so it keeps its last number until it has a new one. -->
+<!-- Model dimensions commit together with rebuilding the model. Ordinary settings preview while typing. -->
 {#snippet num(
   label: string,
   obj: Record<string, any>,
   key: string,
   step: number,
-  { hint, suffix = 'mm', onchange, min = 0 }: { hint?: string; suffix?: string; onchange?: () => void; min?: number | null } = {},
+  { hint, suffix = 'mm', commit, min = 0 }: { hint?: string; suffix?: string; commit?: (v: number) => void | Promise<void>; min?: number | null } = {},
 )}
   <div class="relative">
     <label class={field} title={hint}>
@@ -105,8 +118,15 @@
           {step}
           {min}
           value={obj[key]}
-          oninput={(e) => e.currentTarget.valueAsNumber >= (min ?? -Infinity) && (obj[key] = e.currentTarget.valueAsNumber)}
-          {onchange}
+          onkeydown={(e) => numberKey(e, obj[key])}
+          oninput={({ currentTarget: input }) => {
+            if (!commit && input.valueAsNumber >= (min ?? -Infinity)) obj[key] = input.valueAsNumber;
+          }}
+          onblur={async ({ currentTarget: input }) => {
+            const { value, valueAsNumber: next } = input;
+            if (commit && Number.isFinite(next) && next !== obj[key]) await commit(next);
+            if (input.value === value) input.value = String(obj[key]);
+          }}
         />
         <span class={unit}>{suffix}</span>
       </span>
@@ -117,6 +137,7 @@
 
 <!-- A device's own number, or empty for the project's, which shows in its place. -->
 {#snippet mine(id: string, label: string, key: 'air' | 'wall' | 'cage', project: number, step: number)}
+  {@const value = studio.doc!.project.overrides.find((o) => o.model === id)?.[key]}
   <label class={field} title="Empty it to use the project’s again">
     {label}
     <span>
@@ -126,10 +147,12 @@
         {step}
         min="0"
         placeholder={String(project)}
-        value={studio.doc!.project.overrides.find((o) => o.model === id)?.[key] ?? ''}
-        oninput={(e) => {
-          const value = e.currentTarget.valueAsNumber;
-          if (Number.isNaN(value) || value >= 0) studio.setOwn(id, key, Number.isNaN(value) ? null : value);
+        value={value ?? ''}
+        onkeydown={(e) => numberKey(e, value)}
+        onblur={(e) => e.currentTarget.value = String(value ?? '')}
+        oninput={({ currentTarget: input }) => {
+          if (input.validity.badInput || input.validity.rangeUnderflow) return;
+          studio.setOwn(id, key, input.value === '' ? null : input.valueAsNumber);
         }}
       />
       <span class={unit}>mm</span>
@@ -179,14 +202,16 @@
     </span>
     <span class="min-w-0 break-words">
       {partName({ row, device, kind: 'cage' })}
-      {#if piece}<span class="block text-muted">{piece}</span>{/if}
+      <span class="block text-muted">
+        {#if piece}{piece} · {/if}{studio.design!.rows[row].devices[device]!.size[2].toFixed(1)} mm deep
+      </span>
       {#if note}<span class="block text-muted">{note}</span>{/if}
     </span>
   </button>
 {/snippet}
 
 <!-- Whatever is selected: a hole, a device, a panel, or the rack. -->
-<aside class="overflow-y-auto border-line bg-surface p-4 max-xl:row-start-3 max-xl:border-t xl:border-l" aria-label="Properties">
+<aside class="overflow-y-auto border-line bg-surface p-4 max-sm:col-span-full sm:max-xl:row-start-3 max-xl:border-t xl:border-l" aria-label="Properties">
   {#if studio.doc}
     {@const { project } = studio.doc}
     {@const s = studio.selection}
@@ -196,10 +221,19 @@
     {@const id = d == null ? undefined : row?.devices[d]}
     {@const model = id ? studio.doc.models[id] : undefined}
     {@const blank = id ? project.blanks.find((b) => b.model === id) : undefined}
+    {@const copies = id ? project.rows.flatMap((r) => r.devices).filter((other) => other === id).length : 0}
+    {#if copies > 1}
+      <p class="mb-2 text-muted">Model settings and cable holes apply to {copies === 2 ? 'both copies' : `all ${copies} copies`}.</p>
+    {/if}
     {#if s && d != null && hole}
+      {@const placed = studio.design?.rows[s.row]?.devices[d]}
+      {@const cut = placed?.holes[s.hole!]}
       <section class={section}>
         <h2 class={heading}>Hole {s.hole! + 1}</h2>
         <p class="mb-1 text-muted">For {model?.name ?? 'its device'}: it goes wherever the device does. Drag it in the view to move it.</p>
+        {#if studio.current && placed && cut && Math.abs(cut.x - placed.origin[0] - hole.x) > 0.001}
+          <p class="text-warn">Shifted to X {+(cut.x - placed.origin[0]).toFixed(2)} mm to stay between the rails.</p>
+        {/if}
         {@render num('X', hole, 'x', 0.5, { hint: 'From the device’s middle to the hole’s center, to the right; to the left is negative', min: null })}
         {@render num('Y', hole, 'y', 0.5, { hint: 'From the device’s bottom up to the hole’s center', min: null })}
         {@render num('Diameter', hole, 'diameter', 0.5, { hint: 'It cuts straight through the faceplate, whatever is there', min: 1 })}
@@ -217,7 +251,7 @@
           <p class="text-muted">Use <SquareMousePointer size={14} class="inline" /> Set front in the view to click the side of the device that goes against its faceplate{model.box ? ', which swaps its sizes to match' : ''}.</p>
           {#if model.box}
             {#each ['Width', 'Height', 'Depth'] as label, k (label)}
-              {@render num(label, model.box, String(k), 0.5, { onchange: () => studio.reshape(id) })}
+              {@render num(label, model.box, String(k), 0.5, { commit: (v) => resize(id, v, k) })}
             {/each}
           {:else}
             <div class={field}>
@@ -227,7 +261,9 @@
                 <button class="btn btn-quiet" aria-label="Flip upside down" title="Flip upside down" onclick={() => studio.roll(id, 2)}><FlipVertical2 size={16} /></button>
               </span>
             </div>
-            {@render num('Scale', model, 'scale', 0.001, { hint: 'For a model that comes in the wrong size', suffix: '×', onchange: () => studio.reshape(id) })}
+            {@render num('Scale', model, 'scale', 0.001, {
+              hint: 'For a model that comes in the wrong size', suffix: '×', commit: (v) => resize(id, v),
+            })}
             {@const measured = studio.measured?.row === s.row && studio.measured.device === d ? studio.measured.mm : null}
             {#if measured === null}
               <p class="text-muted">Or use <Ruler size={14} class="inline" /> Measure in the view on a feature of known length, like the width of a port, to set it.</p>
@@ -237,9 +273,8 @@
                 class={field}
                 onsubmit={(e) => {
                   e.preventDefault();
-                  model.scale *= trueLength / measured;
+                  resize(id, model.scale * trueLength / measured);
                   studio.measured = null;
-                  studio.reshape(id);
                 }}
               >
                 It is really
@@ -377,31 +412,47 @@
               {/if}
             {/snippet}
             {#snippet dimension(label: string, key: keyof RackEars, hint?: string)}
-              <label class={field} title={hint}>
-                {label}
-                <span>
-                  <input
-                    class={number}
-                    type="number"
-                    step="0.1"
-                    min={key === 'offset' ? undefined : 0}
-                    value={ears[key]}
-                    onchange={async (e) => {
-                      const input = e.currentTarget;
-                      const { value, valueAsNumber } = input;
-                      if (Number.isFinite(valueAsNumber)) await studio.editEar(ears, key, valueAsNumber);
-                      if (input.value === value) input.value = String(ears[key]);
-                    }}
-                  />
-                  <span class={unit}>mm</span>
-                </span>
-              </label>
+              {@render num(label, ears, key, 0.1, {
+                hint, min: key === 'offset' ? null : 0, commit: (v) => studio.editEar(ears, key, v),
+              })}
               {@render error(key)}
             {/snippet}
             {@render titled(proMax ? 'Pro Max 16' : defaults.rowSpacing ? 'UniFi flat sides' : 'Flat sides',
               () => {
                 if (confirm('Reset all rack ear dimensions for this model?')) project.ears[project.ears.indexOf(ears)] = { ...defaults };
               }, sameEars(ears, defaults))}
+            {#if bracket}
+              <p class="mt-2 font-semibold">Arm {bracket.depth} mm long · {+bracket.thickness.toFixed(3)} mm thick
+                {#if ears.fdm}
+                  {#if bracket.rib}· {+bracket.rib.toFixed(2)} mm ribs{:else}· No room for ribs{/if}
+                {:else}
+                  · R{+bracket.radius.toFixed(3)}
+                {/if}
+              </p>
+              {#if bracket.thickness !== ears.thickness || (!ears.fdm && bracket.radius !== ears.radius)}
+                <p class="my-1 rounded-lg bg-warn/10 p-2" role="status">
+                  {#if bracket.thickness < ears.thickness}
+                    Thinner than your preferred {ears.thickness} mm to clear the screws and rail. Check the strength before use.
+                  {:else if bracket.thickness > ears.thickness}
+                    Thicker to leave material under the countersink.
+                  {:else}
+                    Smaller inside radius to clear the first hole and rail.
+                  {/if}
+                </p>
+              {/if}
+              <p class="text-muted">
+                {#if ears.fdm}
+                  Print each STL on its L-shaped side as exported. The ZIP also includes STEP.
+                {:else}
+                  Export parts saves each ear as STEP. {ears.offset === 0 ? 'Machine two copies and flip one.' : 'Machine the left and right ears separately.'}
+                {/if}
+              </p>
+            {:else if studio.current}
+              {@const warning = studio.warnings.find((w) => w.row === s.row && w.device === d)}
+              {#if warning}
+                <p class="rounded-lg bg-warn/10 p-2" role="alert">No ears. {describe(warning.issue)}</p>
+              {/if}
+            {/if}
             <label class={field}>
               Optimize for FDM
               <input
@@ -502,38 +553,6 @@
                 {@render fact('Head room', ((panel.railOpening - report.size[0]) / 2 - bracket.thickness).toFixed(2), 'mm', 'From the arm to the rail, before allowances')}
               {/if}
             </details>
-            {#if bracket}
-              <p class="mt-2 font-semibold">Arm {bracket.depth} mm long · {+bracket.thickness.toFixed(3)} mm thick
-                {#if ears.fdm}
-                  {#if bracket.rib}· {+bracket.rib.toFixed(2)} mm ribs{:else}· No room for ribs{/if}
-                {:else}
-                  · R{+bracket.radius.toFixed(3)}
-                {/if}
-              </p>
-              {#if bracket.thickness !== ears.thickness || (!ears.fdm && bracket.radius !== ears.radius)}
-                <p class="my-1 rounded-lg bg-warn/10 p-2" role="status">
-                  {#if bracket.thickness < ears.thickness}
-                    Thinner than your preferred {ears.thickness} mm to clear the screws and rail. Check the strength before use.
-                  {:else if bracket.thickness > ears.thickness}
-                    Thicker to leave material under the countersink.
-                  {:else}
-                    Smaller inside radius to clear the first hole and rail.
-                  {/if}
-                </p>
-              {/if}
-              <p class="text-muted">
-                {#if ears.fdm}
-                  Print each STL on its L-shaped side as exported. The ZIP also includes STEP.
-                {:else}
-                  Export parts saves each ear as STEP. {ears.offset === 0 ? 'Machine two copies and flip one.' : 'Machine the left and right ears separately.'}
-                {/if}
-              </p>
-            {:else if studio.current}
-              {@const warning = studio.warnings.find((w) => w.row === s.row && w.device === d)}
-              {#if warning}
-                <p class="rounded-lg bg-warn/10 p-2" role="alert">No ears. {describe(warning.issue)}</p>
-              {/if}
-            {/if}
           {:else}
             <p class="text-muted">Use the device’s existing ears, or generate a pair to machine or print.</p>
           {/if}
@@ -542,7 +561,7 @@
         {@const own = project.overrides.find((o) => o.model === id)}
         <section class={section}>
           {@render titled('Its own settings', () => studio.dropOwn(id), !own, 'Use project’s')}
-          <p class="mb-1 text-muted">For this device only, instead of the project’s, which show faint while it has none.</p>
+          <p class="mb-1 text-muted">Blank fields use the rack settings shown in gray.</p>
           {@render mine(id, 'Air under device', 'air', project.build.air, 0.5)}
           {@render mine(id, 'Walls', 'wall', project.build.wall, 0.1)}
           {@render mine(id, 'Cage clearance', 'cage', project.fit.cage, 0.05)}
@@ -694,7 +713,9 @@
                   min="1"
                   aria-label="Bed {axis}"
                   value={project.build.bed[i]}
-                  oninput={(e) => e.currentTarget.valueAsNumber > 0 && (project.build.bed[i] = e.currentTarget.valueAsNumber)}
+                  onkeydown={(e) => numberKey(e, project.build.bed[i])}
+                  onblur={(e) => e.currentTarget.value = String(project.build.bed[i])}
+                  oninput={(e) => e.currentTarget.valueAsNumber >= 1 && (project.build.bed[i] = e.currentTarget.valueAsNumber)}
                 />
               {/each}
               <span class={unit}>mm</span>
@@ -703,7 +724,7 @@
           </div>
         </div>
         {@render fact('Parts', String(studio.design?.meshes.length ?? 0))}
-        {@render fact('Filament', studio.grams.toFixed(0), 'g')}
+        {@render fact('Solid mass', studio.grams.toFixed(0), 'g', 'Estimated with solid PLA or PETG. Use the slicer for filament with infill.')}
       </section>
       {#if codes.length}
         <details class={section}>

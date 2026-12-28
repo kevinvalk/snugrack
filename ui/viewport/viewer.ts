@@ -5,9 +5,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { isBracket, type PartMesh } from '../engine/engine.ts';
-import { clear, dot, featureAt, pixel, REACH, Ruler, SHARP, type Feature, type Measurement } from './measure.ts';
+import { clear, release, dot, featureAt, pixel, REACH, Ruler, SHARP, type Feature, type Measurement } from './measure.ts';
 import type { Place, Selection } from '../studio.svelte.ts';
-import type { Panel, PartKind, RowReport } from '../wasm/snugrack.js';
+import type { CableHole, Panel, PartKind, RowReport } from '../wasm/snugrack.js';
 
 export type Layer = 'device' | 'faceplate' | 'cage' | 'ears' | 'rails';
 export type ViewName = 'iso' | 'front' | 'top' | 'side' | 'back';
@@ -17,7 +17,7 @@ export type Tool = 'measure' | 'hole' | 'front' | null;
  * A device's hole through the faceplate, by its device's place and its own, and where it is in the rack frame; `origin`
  * is where its device's own frame is, to take a move back to, and `span` how far across it may go, between the rails.
  */
-type Hole = Place & { hole: number; x: number; y: number; diameter: number; origin: number[]; span: number[] };
+type Hole = Place & CableHole & { hole: number; origin: number[] };
 
 const LAYER: Record<PartKind, Layer> = { faceplate: 'faceplate', leftEar: 'faceplate', rightEar: 'faceplate', cage: 'cage', clip: 'faceplate' };
 /** Where each view looks from, towards the rack. */
@@ -89,8 +89,9 @@ export class Viewer {
   private accent = theme('--color-accent');
   private warn = theme('--color-warn');
   /** The devices shown, and where. */
-  private placed = '';
+  private placed = new Map<string, THREE.Object3D>();
   private travel = { forward: 0, back: 0 };
+  private drawings = new WeakMap<Float32Array, { shaded: THREE.BufferGeometry; lines: THREE.EdgesGeometry; local: THREE.Box3 }>();
   private modelBounds = new WeakMap<THREE.Object3D, THREE.Box3>();
   private ruler = new Ruler(this.clip, this.devices, this.accent, (m) => this.on.measure(m));
   /** Round the selected hole, on the front of the faceplate it goes through, wherever the explode has moved that. */
@@ -137,11 +138,17 @@ export class Viewer {
     this.controls.zoomToCursor = true;
     // The controls apply a wheel zoom inside their own handler, so the frame loop's update() sees
     // nothing left to do: their change event is what says to draw.
-    this.controls.addEventListener('change', () => (this.dirty = true));
+    let interacting = false;
+    this.controls.addEventListener('start', () => interacting = true);
+    this.controls.addEventListener('end', () => interacting = false);
+    this.controls.addEventListener('change', () => {
+      if (interacting) this.autoFrame = false;
+      this.dirty = true;
+    });
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(host);
     this.resize();
-    this.setView('iso');
+    this.setView('iso', true);
     this.renderer.setAnimationLoop(() => {
       if (this.controls.update() || this.dirty) {
         // Each zoom step shrinks the distance to the orbit point by a share, so right up to it
@@ -223,9 +230,8 @@ export class Viewer {
     this.renderer.setAnimationLoop(null);
     this.observer.disconnect();
     this.controls.dispose();
-    clear(this.parts);
-    clear(this.rails);
-    clear(this.sides);
+    release(this.scene.children);
+    this.scene.environment?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -275,7 +281,7 @@ export class Viewer {
   }
 
   setParts(meshes: PartMesh[], rows: RowReport[]) {
-    // Moved parts and sharp parts that just gained a STEP keep their geometry and measurements.
+    // A moved part keeps its geometry and measurements. Additional copies share its buffers.
     const old = Map.groupBy(this.parts.children, (part) => (part.userData.mesh as PartMesh).positions);
     this.parts.clear();
     for (const mesh of meshes) {
@@ -293,17 +299,22 @@ export class Viewer {
     }
     const gone = [...old.values()].flat();
     this.ruler.forget(gone);
-    for (const part of gone) clear(part as THREE.Group);
+    release(gone, this.parts.children);
     this.fitGrid();
   }
 
   /** What shows of a part. */
   private part(p: PartMesh): THREE.Group {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(p.positions, 3));
-    geometry.setIndex(new THREE.BufferAttribute(p.indices, 1));
-    geometry.computeBoundingBox();
-    const shaded = toCreasedNormals(geometry, CREASE);
+    let drawing = this.drawings.get(p.positions);
+    if (!drawing) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(p.positions, 3));
+      geometry.setIndex(new THREE.BufferAttribute(p.indices, 1));
+      geometry.computeBoundingBox();
+      drawing = { shaded: toCreasedNormals(geometry, CREASE), lines: new THREE.EdgesGeometry(geometry, SHARP), local: geometry.boundingBox! };
+      this.drawings.set(p.positions, drawing);
+    }
+    const { local, shaded, lines } = drawing;
     const surface = new THREE.Mesh(shaded, new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0, clippingPlanes: [this.clip] }));
     // Where a section cuts a part open, its back faces show: we color them as the cut face. Only
     // then, or they'd flicker through wherever two faces lie close.
@@ -311,11 +322,9 @@ export class Viewer {
     surface.name = 'surface';
     inside.name = 'inside';
     const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(geometry, SHARP),
+      lines,
       new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.25, clippingPlanes: [this.clip] }),
     );
-    const local = geometry.boundingBox!;
-    geometry.dispose();
     const part = new THREE.Group().add(surface, inside, edges);
     part.matrixAutoUpdate = false;
     part.userData = { local, offset: new THREE.Vector3() };
@@ -324,23 +333,26 @@ export class Viewer {
 
   /** Device models to show, each placed by its rack matrix. */
   setDevices(instances: { model: THREE.Object3D; matrix: number[]; place: Place }[]) {
-    // The same ones where they were, as when a finished part takes the place of another, stay, and what's measured
-    // on them.
-    const placed = JSON.stringify(instances.map(({ model, matrix, place }) => [model.uuid, matrix, place]));
-    if (placed === this.placed) return;
-    this.placed = placed;
-    // The copies share their geometry and materials with the loaded models, which a section cuts like the parts.
+    // A later arrival needn't invalidate a ruler on a device that's still in the same place.
+    const next = new Map(instances.map((d) => [JSON.stringify([d.model.uuid, d.matrix, d.place]), d]));
+    const old = this.placed;
+    if (next.size === old.size && [...next.keys()].every((key) => old.has(key))) return;
+    this.placed = new Map();
     this.devices.clear();
-    this.ruler.pick(null);
     clear(this.sides);
-    for (const { model, matrix, place } of instances) {
-      const copy = model.clone();
-      copy.matrixAutoUpdate = false;
-      copy.matrix.fromArray(matrix);
-      copy.userData = place;
-      copy.traverse((o) => {
-        for (const m of [(o as THREE.Mesh).material ?? []].flat()) m.clippingPlanes = [this.clip];
-      });
+    for (const [key, { model, matrix, place }] of next) {
+      let copy = old.get(key);
+      if (!copy) {
+        copy = model.clone();
+        copy.matrixAutoUpdate = false;
+        copy.matrix.fromArray(matrix);
+        copy.userData = place;
+        copy.traverse((o) => {
+          for (const m of [(o as THREE.Mesh).material ?? []].flat()) m.clippingPlanes = [this.clip];
+        });
+      }
+      old.delete(key);
+      this.placed.set(key, copy);
       this.devices.add(copy);
 
       // We turn models by quarter turns only, so their local bounds stay exact in the rack.
@@ -356,6 +368,9 @@ export class Viewer {
       sides.userData = place;
       this.sides.add(sides);
     }
+    const gone = [...old.values()];
+    this.ruler.forget(gone);
+    release(gone, this.devices.children);
     this.sides.updateMatrixWorld(true);
     this.light(null);
     this.fitGrid();
@@ -370,7 +385,10 @@ export class Viewer {
     this.apply();
   }
 
-  setView(view: ViewName) {
+  autoFrame = true;
+
+  setView(view?: ViewName, auto = false) {
+    this.autoFrame = auto;
     // With a device selected we frame it and its parts, otherwise the whole rack.
     const { selected } = this.state;
     const focus = new THREE.Box3();
@@ -385,7 +403,8 @@ export class Viewer {
     const half = THREE.MathUtils.degToRad(this.camera.fov / 2);
     const narrow = Math.min(half, Math.atan(Math.tan(half) * this.camera.aspect));
     const distance = (radius / Math.sin(narrow)) * 1.05;
-    this.camera.position.copy(center).addScaledVector(new THREE.Vector3(...VIEWS[view]).normalize(), distance);
+    const from = view ? new THREE.Vector3(...VIEWS[view]) : this.camera.position.clone().sub(this.controls.target);
+    this.camera.position.copy(center).addScaledVector(from.normalize(), distance);
     this.controls.target.copy(center);
     this.dirty = true;
   }
@@ -526,6 +545,7 @@ export class Viewer {
   }
 
   set pose({ position, target }: Camera) {
+    this.autoFrame = false;
     this.camera.position.fromArray(position);
     this.controls.target.fromArray(target);
     this.dirty = true;

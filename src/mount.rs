@@ -17,7 +17,7 @@ use crate::csg::Solid;
 use crate::mesh::{Tri, bounds};
 use crate::poly::{self, Contour, P2, Shapes};
 use crate::project::{Build, Fit, Settings};
-use crate::rack::{Front, Issue};
+use crate::rack::{CableConflict, Front, Issue};
 use crate::silhouette::Sweep;
 use crate::{Last, cached};
 
@@ -298,7 +298,7 @@ impl DeviceFit {
                 .labeled("back struts"),
         ];
         let mut joint = Joint::default();
-        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: collar, outline } = if latched {
+        let latch::Parts { shell: pads, cut: slits, mut tongues, nubs: collar, catches, outline } = if latched {
             self.latch(&ts, depth, shift, &mut joint)
         } else {
             latch::Parts { outline: self.outer.clone(), ..Default::default() }
@@ -327,10 +327,11 @@ impl DeviceFit {
         let mut hollow = vec![hollow];
         let tab = self.tab(ts.between(1, latched), shift, height, &outside, &vents, &mut joint);
         let has_tab = tab.is_some();
-        if let Some((slot, tab)) = tab {
-            hollow.push(slot);
+        let slot = tab.map(|(cut, tab, slot)| {
+            hollow.push(cut);
             shell.push(tab);
-        }
+            slot
+        });
         let hollow = Solid::union(hollow);
 
         // At the device's rear support the side stays solid, even with a cable opening behind it.
@@ -426,17 +427,21 @@ impl DeviceFit {
         let posts = self.posts(shift.y);
         let stand = if posts.is_empty() { 0.0 } else { self.recess - t };
         let holds = Solid::union([collar, posts].concat());
-        let nest = pocket(&nest, -t - 1.0).labeled("nest");
+        let pocket = pocket(&nest, -t - 1.0).labeled("nest");
+        let opening = nest.into_iter().next().map(|(_, contours)| contours).unwrap_or_default();
         let latch = latched.then_some(depth);
         let cage = Solid::union(cage);
         Module {
             lettering,
             holds,
+            catches,
+            slot,
+            opening,
             posts: stand,
             hollow,
             inside: inside_x,
             outside,
-            nest,
+            nest: pocket,
             cage,
             print,
             shift,
@@ -523,6 +528,10 @@ pub struct Module {
     /// those stand.
     pub holds: Solid,
     pub posts: f64,
+    /// A cable cut goes through the whole collar, even where we can only see the opening from the front.
+    catches: Vec<Contour>,
+    slot: Option<Contour>,
+    opening: Vec<Contour>,
     /// The collar's outside, which what stands next to it on the faceplate joins, and what's cut from it: its
     /// inside and the slot in its rim over the middle of the cage's top.
     pub outside: Shapes,
@@ -544,6 +553,21 @@ pub struct Module {
     pub latch: Option<f64>,
     /// What the cage's openings are cut from.
     pub vents: Vec<Vent>,
+}
+
+impl Module {
+    pub fn cable_conflict(&self, at: P2, radius: f64) -> Option<CableConflict> {
+        let touches = |c: &Contour| poly::distance(c, at) < radius || poly::inside(std::slice::from_ref(c), at);
+        if self.catches.iter().any(touches) {
+            Some(CableConflict::Catch)
+        } else if self.slot.as_ref().is_some_and(touches) {
+            Some(CableConflict::Slot)
+        } else if poly::inside(&self.opening, at) && poly::distance(&self.opening, at) >= radius {
+            Some(CableConflict::Miss)
+        } else {
+            None
+        }
+    }
 }
 
 /// How deep the device's face is behind the frontmost point a sweep starts from: where its silhouette first covers

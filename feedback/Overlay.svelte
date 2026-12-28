@@ -3,7 +3,6 @@
   // interface, or write a free one. Each goes to .feedback/ with what it points at, the code that
   // made it, the app as it was and a screenshot of each spot; the agent's answers come back here.
   import { MessageSquarePlus, Box, MousePointerClick, Plus, X } from '@lucide/svelte';
-  import { get } from 'idb-keyval';
   import { domToPng } from 'modern-screenshot';
   import { onMount, tick } from 'svelte';
   import { Matrix4, Vector3 } from 'three';
@@ -168,7 +167,7 @@
       sources: sources(engine.trees(mesh), isBracket(mesh)
         ? new Vector3().fromArray(on).applyMatrix4(new Matrix4().fromArray(mesh.placement).invert()).toArray()
         : [on[0] - mesh.origin[0], on[1] - mesh.origin[1], on[2]]),
-      finished: mesh.step !== undefined,
+      finished: mesh.rounded !== undefined,
     };
     const spot: Spot = { ...hit, part: { ...hit.part, name: partName(hit.part) }, ...made, view: seen() };
     const why = mesh && f.kind === 'edge' ? sharp(mesh, on) : undefined;
@@ -190,7 +189,7 @@
     if (!studio.made?.build.round) return 'Round edges is off';
     const at = new Vector3().fromArray(on).applyMatrix4(new Matrix4().fromArray(mesh.placement).invert());
     const why = await engine.why(mesh, { x: at.x, y: at.y, z: at.z });
-    return why ?? (mesh.step === undefined ? 'it’s a corner we round, on a part that wasn’t finished yet' : 'it’s a corner we round, which the kernel didn’t manage here');
+    return why ?? (mesh.rounded === undefined ? 'it’s a corner we round, on a part that wasn’t finished yet' : 'it’s a corner we round, which the kernel didn’t manage here');
   }
 
   async function pinUi(el: HTMLElement) {
@@ -251,8 +250,8 @@
     const { project, models } = draft.note.page.doc;
     const kept: string[] = await (await fetch('/__feedback/models')).json();
     for (const id of new Set(project.rows.flatMap((r) => r.devices))) {
-      const file = models[id]?.file && !kept.includes(id) ? await get<Uint8Array<ArrayBuffer>>(id) : undefined;
-      if (file) await fetch(`/__feedback/models/${id}`, { method: 'PUT', body: file });
+      const file = models[id]?.file && !kept.includes(id) ? await studio.modelFile(id) : undefined;
+      if (file) await fetch(`/__feedback/models/${id}`, { method: 'PUT', body: file.slice() });
     }
     const note = { ...draft.note, thread: [{ who: 'user', text: draft.text.trim(), at: new Date().toISOString() }] };
     const sent = await fetch('/__feedback/notes', { method: 'POST', body: JSON.stringify({ note, pngs: draft.pngs }) });
@@ -312,7 +311,7 @@
           status: studio.status,
           finishing: studio.finishing,
           warnings: studio.design?.warnings ?? [],
-          parts: (studio.design?.meshes ?? []).map((m) => ({ name: partName(m), size: m.size, grams: m.grams, finished: m.step !== undefined })),
+          parts: (studio.design?.meshes ?? []).map((m) => ({ name: partName(m), size: m.size, grams: m.grams, finished: m.rounded !== undefined })),
         };
       } else if (command === 'open' && args.note) {
         // Only in a browser the agent drives: in the user's, it would take the place of their work.

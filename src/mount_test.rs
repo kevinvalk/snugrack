@@ -100,13 +100,22 @@ fn the_alphabet_leaves_room_for_both_print_directions() {
             assert_eq!(strokes.len(), glyph.iter().map(Vec::len).sum::<usize>());
             for piece in strokes {
                 let Solid::Loft { rings } = piece else { panic!() };
-                let [root, face] = &rings[..] else { panic!() };
-                for (i, (&a, &b)) in root.iter().zip(face).enumerate() {
-                    let [x, y, z] = (DVec3::from(b) - DVec3::from(a)).to_array();
-                    assert!(a != root[(i + 1) % root.len()], "collapsed edge on {c}");
-                    // In print orientation every point advances outwards exactly as far as it rises.
-                    let (across, rise, out) = if side == 0.0 { (x, -z, -y) } else { (y, z, side * x) };
-                    assert!(across.abs() < 1e-6 && out > 0.0 && (rise - out).abs() < 1e-6, "ramp on {c} side {side}");
+                let print = |[x, y, z]: [f64; 3]| {
+                    if side == 0.0 { DVec3::new(-x, -z, -y) } else { DVec3::new(side * y, z, side * x) }
+                };
+                for pair in rings.windows(2) {
+                    let (root, face) = (&pair[0], &pair[1]);
+                    if print(face[0]).z <= 0.0 || print(root[0]).z >= RELIEF {
+                        continue;
+                    }
+                    for i in 0..root.len() {
+                        let j = (i + 1) % root.len();
+                        let [a, b, d, e] = [root[i], root[j], face[i], face[j]].map(print);
+                        // Faces looking up end square. Only those facing the bed need a 45° ramp.
+                        for normal in [(b - a).cross(e - a), (e - a).cross(d - a)] {
+                            assert!((normal.z - (-normal.y).max(0.0)).abs() < 1e-8, "{c} side {side}: {normal}");
+                        }
+                    }
                 }
             }
         }
@@ -144,16 +153,17 @@ fn the_cage_and_collar_carry_the_same_mark() {
                             if cage { [-side * z, y, side * (x - face)] } else { [x, z, face - y] }
                         };
                         let extra = if j == 0 { 0.0 } else { 0.1 };
-                        assert_eq!(rings[1].len(), path.len());
-                        for ((&tip, &base), &[u, v]) in rings[1].iter().zip(&rings[0]).zip(path) {
-                            let [a, b, d] = at(tip);
-                            let [r, s, t] = at(base);
-                            near(d, 0.4 + extra);
+                        for &base in &rings[0] {
+                            let t = at(base)[2];
                             assert!(t < -FAIR && t > -RELIEF);
-                            // Read cutters where they cross the raised face.
-                            let f = extra / (d - t);
-                            let dx = a + f * (r - a) - u - x;
-                            let dy = b + f * (s - b) - v - y;
+                        }
+                        let mut tips = rings.last().unwrap().clone();
+                        tips.dedup();
+                        assert_eq!(tips.len(), path.len());
+                        for (tip, &[u, v]) in tips.into_iter().zip(path) {
+                            let [a, b, d] = at(tip);
+                            near(d, 0.4 + extra);
+                            let (dx, dy) = (a - u - x, b - v - y);
                             let (ox, oy) = *origin.get_or_insert((dx, dy));
                             near(dx, ox);
                             near(dy, oy);

@@ -14,7 +14,8 @@ type Source = { shape: Uint8Array; transform: number[]; volume: number; size: Bu
 export type Job =
   | { bed: Part['bed']; tree: string }
   | { bed: Part['bed']; base: Uint8Array; holes: string }
-  | { source: Source; round: boolean; skip?: Skip }
+  | { source: Source; skip?: Skip }
+  | { step: Uint8Array; transform?: number[] }
   | { source: Source; at: Vec3 };
 
 /** A corner by where it runs: from, to, and how long. */
@@ -34,14 +35,14 @@ export type Built = {
   placement: number[];
   /** Extents along x, y, z. */
   size: [number, number, number];
-  /** Filament, for PLA or PETG. */
+  /** Solid mass, for PLA or PETG. */
   grams: number;
   /** How far apart, in mm, the kernel had to take points for one to close the part as built: 0 for a sound one. */
   stretched: number;
   source: Source;
 };
 
-export type Finished = { step: string } | ({ step: string } & Pick<Built, 'positions' | 'indices' | 'grams'>);
+export type Finished = { rounded: null } | ({ rounded: Uint8Array } & Pick<Built, 'positions' | 'indices' | 'grams'>);
 type P3 = [number, number, number];
 type Segment = { a: P2; b: P2; m?: P2 };
 
@@ -92,6 +93,7 @@ self.onmessage = async ({ data }: MessageEvent<(Job & { call: number }) | { modu
     const value = build(job);
     const transfer = 'positions' in value ? [value.positions.buffer, value.indices.buffer] : [];
     if ('source' in value) transfer.push(value.source.shape.buffer);
+    if ('rounded' in value && value.rounded) transfer.push(value.rounded.buffer);
     self.postMessage({ call, ok: true, value }, { transfer });
   } catch (err) {
     self.postMessage({ call, ok: false, error: message(err), dead: !k || trapped(err) });
@@ -106,9 +108,14 @@ const trapped = (e: unknown) => /unreachable|out of bounds|call stack|recursion|
 const placed = ({ shape, transform }: Source) => k.located(k.fromBREPBinary(shape), transform);
 const geometry = ({ positions, indices, volume }: Mesh) => ({ positions, indices, grams: (volume / 1000) * DENSITY });
 
-function build(job: Job): Built | Finished | Why {
+function build(job: Job): Built | Finished | Why | { step: string } {
   const start = k.checkpoint();
   try {
+    if ('step' in job) {
+      // Rounded solids are already in the print frame. Sharp ones still use the part's own frame.
+      const solid = k.fromBREPBinary(job.step);
+      return { step: quietly(() => k.exportStep(job.transform ? k.located(solid, job.transform) : solid)) };
+    }
     if ('source' in job) {
       const solid = placed(job.source);
       if ('at' in job) {
@@ -116,10 +123,8 @@ function build(job: Job): Built | Finished | Why {
         const [edge] = edges(solid, []).sort((p, q) => off(job.at, p) - off(job.at, q));
         return { why: edge && off(job.at, edge) < 0.05 ? (edge.why ?? null) : 'no straight edge of the part as built runs here' };
       }
-      // On the mill every radius belongs to the design, including the inside corner that clears the rail.
-      const done = job.round && job.source.bed !== 'mill' ? rounded(solid, job.source, job.skip) : { solid };
-      const step = quietly(() => k.exportStep(done.solid));
-      return done.mesh ? { ...geometry(done.mesh), step } : { step };
+      const done = rounded(solid, job.source, job.skip);
+      return done.mesh ? { ...geometry(done.mesh), rounded: k.toBREPBinary(done.solid) } : { rounded: null };
     }
 
     const mill = job.bed === 'mill';
@@ -373,6 +378,14 @@ function loft(all: P3[][]): ShapeHandle {
   for (let i = 1; i + 1 < rings.length; ) between(rings[i - 1], rings[i], rings[i + 1]) ? rings.splice(i, 1) : i++;
   const keep = rings[0].map((_, i) => rings.some((r) => dist(r[i], r[(i + 1) % n]) > 1e-6));
   rings = rings.map((r) => r.filter((_, i) => keep[i]));
+  // A translated outline is a prism. Extruding it once saves sewing a face per side.
+  if (rings.length === 2) {
+    const [a, b] = rings;
+    const d = b[0].map((x, i) => x - a[0][i]);
+    if (b.every((p, i) => p.every((x, j) => Math.abs(x - a[i][j] - d[j]) < 1e-10))) {
+      return k.extrude(k.makeFace(polyline(a)), d[0], d[1], d[2]);
+    }
+  }
   const outline = (r: P3[]) => r.filter((p, i) => dist(p, r[(i + 1) % r.length]) > 1e-6);
   const faces = [k.makeFace(polyline(outline(rings[0]))), k.makeFace(polyline(outline(rings[rings.length - 1])))];
   const count = rings[0].length;

@@ -8,7 +8,12 @@ import type { Built, Finished, Job, Skip, Span, Why } from './brep.ts';
 import type { Request } from './worker.ts';
 
 /** A part as built, placed in the rack, with where its own frame is there; and what it's built from, as text. */
-export type PartMesh = Pick<Part, 'row' | 'kind' | 'device' | 'bed' | 'origin'> & Omit<Built, 'source'> & { key: string; step?: string };
+export type PartMesh = Pick<Part, 'row' | 'kind' | 'device' | 'bed' | 'origin'> & Omit<Built, 'source'> & {
+  key: string;
+  /** Undefined while finishing, null when the sharp solid is final. */
+  rounded?: Uint8Array | null;
+};
+export type ExportPart = PartMesh & { step?: string };
 
 // Kernel issues include the measured gap in mm, or the cause of an unfinished part.
 export type Issue =
@@ -111,7 +116,7 @@ const wanted = (id: string) => design.has(id) || [...held].some((h) => h.has(id)
 // Start large jobs first within each priority. The tree or saved solid size estimates the cost.
 // Keep one builder free for the next design while finishing parts.
 function run<T = Built>(job: Job, id: string, slow = false): Promise<T> {
-  const cost = 'tree' in job ? job.tree.length : ('base' in job ? job.base : job.source.shape).length;
+  const cost = 'tree' in job ? job.tree.length : ('base' in job ? job.base : 'step' in job ? job.step : job.source.shape).length;
   return new Promise((resolve, reject) => {
     if (!wanted(id)) return reject(new Error('Stopped.'));
     queue.push({ job, id, slow, cost, resolve, reject });
@@ -139,7 +144,7 @@ function pump() {
   }
 }
 
-type Made = { trees: string[]; sharp: Promise<Built>; fine: Map<boolean, Finished | Promise<Finished>> };
+type Made = { trees: string[]; sharp: Promise<Built>; fine?: Finished | Promise<Finished> };
 
 /** The parts built lately, by what they're built from: most edits change few, and the rest we have. */
 const parts = new Map<string, Made>();
@@ -151,7 +156,7 @@ function part(key: string, bed: Part['bed'], tree: string, holes: string | null)
   if (!made) {
     // A piece with holes is cut from what it is without them, which is a part like any other, and likely built.
     const sharp = holes ? part(bed + tree, bed, tree, null).sharp.then(({ source }) => run({ bed, base: source.shape, holes }, key)) : run({ bed, tree }, key);
-    made = { trees: holes ? [tree, holes] : [tree], sharp, fine: new Map() };
+    made = { trees: holes ? [tree, holes] : [tree], sharp };
     sharp.catch(() => parts.get(key)?.sharp === sharp && parts.delete(key));
   }
   parts.set(key, made);
@@ -169,7 +174,7 @@ async function build(d: Part, round: boolean): Promise<PartMesh> {
   const made = part(id, isBracket(p) ? 'mill' : p.bed, solid, holes);
   const { source: _, placement, ...mesh } = await made.sharp;
   if (p.bed === 'side') mesh.size = [mesh.size[0], mesh.size[2], mesh.size[1]];
-  const fine = made.fine.get(round);
+  const fine = !round || isBracket(p) ? { rounded: null } : made.fine;
   // An ear's stock runs back, up and out from the case. Turn the left one over about the depth axis.
   const side = p.kind === 'leftEar' ? -1 : 1;
   const placed = isBracket(p)
@@ -177,6 +182,9 @@ async function build(d: Part, round: boolean): Promise<PartMesh> {
     : placement.with(12, placement[12] + p.origin[0]).with(13, placement[13] + p.origin[1]);
   return { ...p, ...mesh, ...(fine instanceof Promise ? undefined : fine), placement: placed, key: id };
 }
+
+// STEP carries a timestamp. Reuse it for as long as we have the exact solid, including duplicate placements.
+const steps = new WeakMap<Uint8Array, Promise<{ step: string }>>();
 
 export const engine = {
   read: (project?: Project) => core<Project>({ type: 'read', project }),
@@ -197,7 +205,7 @@ export const engine = {
     // Work for what neither this design nor an export wants ends here: still waiting, it's dropped; under way, its
     // builder starts afresh. So a design is never behind the ones typed on the way to it.
     const { round } = project.build;
-    design = new Set(designed.flatMap((p) => [p.bed + p.solid, key(p), `${round} ${key(p)}`]));
+    design = new Set(designed.flatMap((p) => round ? [p.bed + p.solid, key(p), 'round ' + key(p)] : [p.bed + p.solid, key(p)]));
     for (let i = queue.length; i--; ) if (!wanted(queue[i].id)) queue.splice(i, 1)[0].reject(new Error('Stopped.'));
     for (const builder of builders) if (builder.task && !wanted(builder.task.id)) builder.call.stop();
     const unwanted = [...parts.keys()].filter((id) => !wanted(id));
@@ -211,33 +219,50 @@ export const engine = {
     });
     return { ...rest, parts: requested };
   },
-  // Keep every requested part until export finishes. A failed finish still leaves the sharp mesh.
-  finished(meshes: PartMesh[], round: boolean): Promise<PartMesh[]> {
-    const finished = (m: PartMesh) => engine.finish(m, round).then((fine) => fine ?? m, () => m);
-    const hold = new Set(meshes.flatMap((m) => [m.key, `${round} ${m.key}`]));
+  // Hold a snapshot while edits continue. Only an archive or a machined part needs STEP, once per unique solid.
+  async finished(meshes: PartMesh[], zip = false): Promise<ExportPart[]> {
+    const hold = new Set(meshes.flatMap((m) => [m.key, 'round ' + m.key]));
     held.add(hold);
-    return Promise.all(meshes.map(finished)).finally(() => held.delete(hold));
+    try {
+      return await Promise.all(meshes.map(async (m) => {
+        const part = await engine.finish(m).catch(() => null) ?? m;
+        if (part.rounded === undefined || (!zip && m.bed !== 'mill')) return part;
+        const source = (await parts.get(m.key)?.sharp)?.source;
+        if (!source) return part;
+        const shape = part.rounded ?? source.shape;
+        let step = steps.get(shape);
+        if (!step) {
+          step = run<{ step: string }>({ step: shape, transform: part.rounded ? undefined : source.transform }, m.key);
+          steps.set(shape, step);
+          step.catch(() => steps.delete(shape));
+        }
+        return { ...part, ...await step.catch(() => undefined) };
+      }));
+    } finally {
+      held.delete(hold);
+    }
   },
   // A failed attempt can be retried. A part evicted from the cache returns null.
-  async finish(mesh: PartMesh, round: boolean): Promise<PartMesh | null> {
+  async finish(mesh: PartMesh): Promise<PartMesh | null> {
+    if (mesh.rounded !== undefined) return mesh;
     const made = parts.get(mesh.key);
     if (!made) return null;
-    if (!made.fine.has(round)) {
+    if (!made.fine) {
       // A trap needs a fresh worker. Give the upright corners their own try on it.
       const fine = made.sharp.then(({ source }) => {
         const finish = (skip?: Skip): Promise<Finished> =>
-          run<Finished>({ source, round, skip }, `${round} ${mesh.key}`, true)
+          run<Finished>({ source, skip }, 'round ' + mesh.key, true)
             .catch((e) => {
               if (e.stuck) return finish(Array.isArray(skip) ? [...skip, ...e.stuck] : e.stuck);
-              if (e.dead && round && !skip) return finish('chamfers');
+              if (e.dead && !skip) return finish('chamfers');
               throw e;
             });
         return finish();
       });
-      made.fine.set(round, fine);
-      fine.then((done) => made.fine.set(round, done), () => made.fine.delete(round));
+      made.fine = fine;
+      fine.then((done) => made.fine = done, () => made.fine = undefined);
     }
-    return { ...mesh, ...await made.fine.get(round)! };
+    return { ...mesh, ...await made.fine };
   },
   // Feedback traces a spot through the part and its cable holes.
   trees: (mesh: PartMesh): Solid[] => (parts.get(mesh.key)?.trees ?? []).map((text) => JSON.parse(text)),

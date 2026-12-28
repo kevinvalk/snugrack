@@ -174,7 +174,7 @@ fn the_openings_pass_beside_the_tongues() {
                 let xs = o.iter().filter(|q| (q[0] - top).abs() < 1e-9).map(|q| q[1]);
                 xs.clone().fold(f64::NEG_INFINITY, f64::max) - xs.fold(f64::INFINITY, f64::min)
             };
-            assert!(openings.iter().all(|o| bridge(o) <= BRIDGE + 1e-6), "{air} {name}: a longer bridge");
+            assert!(openings.iter().all(|o| bridge(o) <= 18.0 + 1e-6), "{air} {name}: a longer bridge");
             // Whatever slants leans `Build::overhang`, to the grid: their corners, and their steps out beside
             // the tongues.
             let edges = openings.iter().flat_map(|o| o.iter().zip(o.iter().cycle().skip(1)));

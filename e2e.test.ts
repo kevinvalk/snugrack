@@ -26,7 +26,7 @@ await rm('test-results', { recursive: true, force: true });
 await mkdir('test-results', { recursive: true });
 /** PrusaSlicer, if it's here: set PRUSASLICER to point at it elsewhere. */
 const SLICER = process.env.PRUSASLICER ?? '/Applications/PrusaSlicer.app/Contents/MacOS/PrusaSlicer';
-const slicerData = existsSync(SLICER) ? await mkdtemp(join(tmpdir(), 'snugrack-slicer-')) : null;
+const slicerData = process.env.PRUSASLICER || existsSync(SLICER) ? await mkdtemp(join(tmpdir(), 'snugrack-slicer-')) : null;
 after(async () => {
   await browser.close();
   await new Promise((done) => server.httpServer.close(done));
@@ -378,6 +378,14 @@ test('a rack keeps unreadable files even when an older model has the same id', {
   await designed(page);
   const { 'rack.json': _, ...saved } = unzipSync(await saveRack(page));
   assert.deepEqual(saved, files);
+
+  // The next archive names the same models but includes neither file. Even a reload must leave both missing.
+  const incomplete = Buffer.from(zipSync({ 'rack.json': Buffer.from(JSON.stringify(doc)) }));
+  await designed(page, () => page.getByLabel('Open rack…').setInputFiles({ name: 'missing.snugrack', mimeType: 'application/zip', buffer: incomplete }));
+  assert.deepEqual(Object.keys(unzipSync(await saveRack(page))), ['rack.json']);
+  await page.reload();
+  await designed(page);
+  assert.deepEqual(Object.keys(unzipSync(await saveRack(page))), ['rack.json']);
   await page.close();
 });
 
@@ -394,7 +402,7 @@ test('a first visit previews the bundled rack while its models download', { time
   assert.equal(await page.getByLabel('Rack name').inputValue(), JSON.parse(Buffer.from(files['rack.json']).toString()).name);
   assert.match(await status.innerText(), /Downloading/);
   assert.deepEqual(await problems(page), []);
-  assert.ok(await page.getByRole('button', { name: 'Export STLs' }).isDisabled());
+  assert.ok(await page.getByRole('button', { name: 'Export parts' }).isDisabled());
 
   held.resolve();
   await status.getByRole('button', { name: 'Try again' }).waitFor();
@@ -402,7 +410,7 @@ test('a first visit previews the bundled rack while its models download', { time
   assert.match((await problems(page)).join('\n'), /couldn’t download/i);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
-  await page.getByRole('button', { name: 'Export STLs' }).click();
+  await page.getByRole('button', { name: 'Export parts' }).click();
   await page.getByRole('button', { name: /^Available parts/ }).waitFor();
   await page.close();
 });
@@ -679,14 +687,124 @@ test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () =
   await page.close();
 });
 
-test('finished parts have their edges rounded, or sharp as built', { timeout: 120_000 }, async () => {
+test('adding a panel preserves a measurement on an unchanged device', { timeout: 120_000 }, async () => {
   const page = await open();
   await addBox(page, 0);
-  const cage = async () => inspect(await download(page, /· Cage/), 55);
-  const round = await cage();
+  for (const name of ['Front', 'Faceplates', 'Cages', 'Measure']) await page.getByRole('button', { name, exact: true }).click();
+  const view = page.getByRole('img', { name: '3D view of the rack' });
+  const { width, height } = (await view.boundingBox())!;
+  for (const x of [0.45, 0.55]) await view.click({ position: { x: width * x, y: height / 2 }, modifiers: ['Shift'] });
+  const ruler = page.getByRole('main').getByRole('status');
+  const reading = await ruler.innerText();
+  assert.match(reading, /\d mm/);
+  await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
+  await addBox(page, 1);
+  assert.equal(await ruler.innerText(), reading);
+  await page.close();
+});
+
+test('a cable hole warns at the owning device, including every copy and the exported cut', { timeout: 120_000 }, async () => {
+  const page = await open();
+  await addBox(page, 0);
+  await page.evaluate(() => {
+    const rack = JSON.parse(localStorage.getItem('snugrack.doc')!);
+    const row = rack.project.rows[0];
+    rack.project.rows.push(row);
+    rack.project.holes = [{ model: row.devices[0], x: 71, y: 36, diameter: 12 }];
+    localStorage.setItem('snugrack.doc', JSON.stringify(rack));
+  });
+  await page.reload();
+  await designed(page);
+  const warnings = page.getByRole('listitem').filter({ hasText: /cuts a latch catch/ });
+  assert.equal(await warnings.count(), 2);
+  await warnings.last().getByRole('button', { name: 'Select it' }).click();
+  const panel = page.getByRole('complementary');
+  assert.match(await panel.innerText(), /both copies/);
+  const files = unzipSync(await download(page, /^All parts/));
+  assert.match(Buffer.from(files['settings.txt']).toString(), /Panel 2, Box: Cable hole 1 cuts a latch catch/);
+  await designed(page, () => panel.getByLabel(/^Y/).fill('100'));
+  assert.equal((await problems(page)).filter((p) => p.includes('misses the faceplate')).length, 2);
+  await designed(page, () => panel.getByLabel(/^X/).fill('150'));
+  await designed(page, () => panel.getByLabel(/^Y/).fill('15'));
+  assert.deepEqual(await problems(page), []);
+  await page.close();
+});
+
+test('an unfinished dimension never changes the saved box and the ZIP names excluded devices', { timeout: 120_000 }, async () => {
+  const page = await open();
+  await addBox(page, 0);
+  await addBox(page, 0);
+  const panel = page.getByRole('complementary');
+  const height = panel.getByLabel(/^Height/).first();
+  const saved = () => page.evaluate(() => {
+    const rack = JSON.parse(localStorage.getItem('snugrack.doc')!);
+    return rack.models[rack.project.rows[0].devices[1]].box[1];
+  });
+  const original = await saved();
+  await height.fill('74');
+  assert.equal(await saved(), original);
+  await height.press('Escape');
+  assert.equal(await height.inputValue(), String(original));
+  await height.fill('-1');
+  await height.press('Tab');
+  assert.equal(await height.inputValue(), String(original));
+  await panel.getByLabel('Name', { exact: true }).fill('Tower');
+  await height.fill('74');
+  await designed(page, () => height.press('Enter'));
+  assert.equal(await saved(), 74);
+  const warning = page.getByRole('listitem').filter({ hasText: /Tower.*Left out/ });
+  await warning.getByRole('button', { name: 'Dismiss' }).click();
+  const files = unzipSync(await download(page, /^Available parts/));
+  assert.match(Buffer.from(files['settings.txt']).toString(), /Tower.*Left out:.*height/);
+  assert.ok(Object.keys(files).some((name) => name.endsWith('.stl')));
+  assert.ok(!Object.keys(files).some((name) => name.includes('tower')));
+  await page.close();
+});
+
+test('finished parts have their edges rounded, or sharp as built', { timeout: 120_000 }, async () => {
+  const page = await open((page) => page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener('message', ({ data }) => {
+          if (data.value?.step) document.body.dataset.step = 'written';
+        });
+      }
+    };
+  }));
+  await addBox(page, 0);
+  const bytes = await download(page, /· Cage/);
+  const round = inspect(bytes, 55);
+  if (slicerData) {
+    const file = join(slicerData, 'vent.stl');
+    await writeFile(file, bytes);
+    const { vent, latch } = spans(toolpaths(file), round.zmax);
+    // Toolpaths can run a fraction of a nozzle past the nominal roof on each side.
+    assert.ok(vent.mm > 16 && vent.mm <= 19 && vent.supported, JSON.stringify(vent));
+    assert.ok(latch.mm > 20 && latch.supported && latch.z > vent.z, JSON.stringify(latch));
+  }
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   await designed(page, () => page.getByLabel('Round edges').uncheck());
-  const sharp = await cage();
+  const sharp = inspect(await download(page, /· Cage/), 55);
+  assert.equal(await page.locator('body').getAttribute('data-step'), null);
+  // A STEP writer failure leaves the requested STLs intact and a retry can supply the missing files.
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, options?: Transferable[] | StructuredSerializeOptions) {
+      if (!message.step) return send.call(this, message, Array.isArray(options) ? { transfer: options } : options);
+      Worker.prototype.postMessage = send;
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: { call: message.call, ok: false, error: 'STEP failed' } })));
+    };
+  });
+  const partial = unzipSync(await download(page, /^All parts/));
+  assert.match(Buffer.from(partial['settings.txt']).toString(), /only an STL/);
+  const retry = unzipSync(await download(page, /^All parts/));
+  const names = Object.keys(partial).filter((name) => name.endsWith('.stl'));
+  assert.ok(names.some((name) => !partial[name.replace(/stl$/, 'step')]));
+  for (const name of names) {
+    assert.deepEqual(retry[name], partial[name]);
+    assert.ok(retry[name.replace(/stl$/, 'step')]);
+  }
   // Rounding takes material off the corners that stand out, and most of what's sharp.
   assert.ok(round.leaks === 0 && sharp.leaks === 0);
   assert.ok(round.grams < sharp.grams, `${round.grams} g rounded, ${sharp.grams} g sharp`);
@@ -705,7 +823,7 @@ test('an export is of the rack as it was, finished, whatever changes while it wa
     const held: (() => void)[] = [];
     Worker.prototype.postMessage = function (message, options?: Transferable[] | StructuredSerializeOptions) {
       const post = () => send.call(this, message, Array.isArray(options) ? { transfer: options } : options);
-      if (message.round === true) held.push(post);
+      if ('skip' in message) held.push(post);
       else post();
     };
     window.addEventListener('release', () => {
@@ -716,7 +834,7 @@ test('an export is of the rack as it was, finished, whatever changes while it wa
   await addBox(page, 0);
   await page.getByRole('navigation').getByRole('button', { name: /^Rack/ }).click();
   // Asked for while its parts are being rounded, then rounding off: the design that follows wants none of that work.
-  await page.getByRole('button', { name: 'Export STLs' }).click();
+  await page.getByRole('button', { name: 'Export parts' }).click();
   const file = page.waitForEvent('download');
   await page.getByRole('button', { name: /^All parts/ }).click();
   assert.ok(await page.getByText(/Finishing \d/).isVisible(), 'the parts were finished before the rack changed: nothing raced');
@@ -878,6 +996,11 @@ test('machined rack ears export as STEP with the case as datum', { timeout: 120_
   const printed = unzipSync(await download(page, /^All parts/));
   const stl = Buffer.from(printed[right.replace('.step', '.stl')]);
   assert.deepEqual(await download(page, /Right ear/), stl);
+  if (slicerData) {
+    const file = join(slicerData, 'fdm-ear.stl');
+    await writeFile(file, stl);
+    console.log(`Printed Pro Max ear${slice(file)}`);
+  }
   const { leaks, zmin, zmax } = inspect(stl);
   assert.equal(leaks, 0);
   assert.ok(zmin === 0 && Math.abs(zmax - 43.65) < 0.001);
@@ -977,6 +1100,10 @@ test('machined rack ears export as STEP with the case as datum', { timeout: 120_
   const flat = kernel.importStep((await download(page, /Right ear/)).toString());
   assert.ok(kernel.isValid(flat) && Math.abs(kernel.getBoundingBox(flat).zmin) < 0.001);
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Layout', exact: true }).click();
+  assert.ok(await panel.isHidden());
+  await page.getByRole('navigation').getByRole('button', { name: /USW-Pro/ }).click();
+  assert.ok(await page.getByRole('navigation').isHidden());
   await seat.scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'test-results/machined-ears-phone.png' });
   await page.getByRole('button', { name: /^Export / }).click();
@@ -1233,10 +1360,10 @@ async function exportParts(page: Page) {
     const header = stl.subarray(0, 80).toString();
     assert.match(header, /^SnugRack \d{4}\.\S+ S[0-9a-f]{16} C[0-9a-f]{16} [\d.]+(\/[\d.]+){4}\0*$/, name);
     assert.ok(header.includes(`S${ids[1]} C${ids[2]}`), name);
-    const { grams, overhang, leaks, sharp } = inspect(stl, most);
-    console.log(`${name}: ${grams.toFixed(1)} g, ${overhang.toFixed(0)} mm² overhang, ${sharp.toFixed(0)} mm sharp${slice(`test-results/parts/${name}`)}`);
+    const { grams, overhang, leaks, sharp, zmax } = inspect(stl, most);
+    console.log(`${name}: ${grams.toFixed(1)} g, ${overhang.toFixed(0)} mm² overhang, ${sharp.toFixed(0)} mm sharp${slice(`test-results/parts/${name}`, name.includes('-cage-') ? zmax : undefined)}`);
     assert.equal(leaks, 0, `${name} is not watertight`);
-    // What's left are bridges: the tops of the cage's openings (30 mm at most; at the open sides
+    // What's left are bridges: the tops of the cage's openings (18 mm at most; at the open sides
     // they span the ledges the device rests on too), and the latch holes.
     assert.ok(overhang < 1200, `${name} has ${overhang.toFixed(0)} mm² of overhang`);
   }
@@ -1318,52 +1445,113 @@ test('a split 2U faceplate closes its groove without bridging along the seam', {
 
   // The groove closes in the first 5 mm, along the left edge. PrusaSlicer also marks the long diagonal
   // infill across the plate as a bridge, so both ends of a move must lie in the first 3 mm of the piece.
-  let x = 0, y = 0, left = Infinity, longest = 0, type = '';
-  for (const line of toolpaths(stl).split('\n')) {
-    if (line.startsWith(';Z:') && Number(line.slice(3)) > 5) break;
-    if (line.startsWith(';TYPE:')) type = line.slice(6).trim();
-    if (!line.startsWith('G1 ')) continue;
-    const [fromX, fromY] = [x, y];
-    x = Number(/ X([\d.-]+)/.exec(line)?.[1] ?? x);
-    y = Number(/ Y([\d.-]+)/.exec(line)?.[1] ?? y);
-    if (Number(/ E([\d.-]+)/.exec(line)?.[1] ?? 0) <= 0) continue;
+  let left = Infinity, longest = 0;
+  for (const { type, x, fromX, y, fromY, z } of moves(toolpaths(stl))) {
+    if (z > 5) break;
     if (type === 'External perimeter') left = Math.min(left, x);
-    if ((type === 'Bridge infill' || type === 'Overhang perimeter') && Math.max(x, fromX) <= left + 3) {
-      longest = Math.max(longest, Math.abs(y - fromY));
-    }
+    if (unsupported(type) && Math.max(x, fromX) <= left + 3) longest = Math.max(longest, Math.abs(y - fromY));
   }
   assert.ok(Number.isFinite(left), 'No external perimeter in the G-code');
   console.log(`2U groove: longest unsupported move along the seam ${longest.toFixed(2)} mm`);
   assert.ok(longest < 10, `Longest unsupported move along the seam was ${longest.toFixed(2)} mm`);
 });
 
+// The configured bed is checked separately in the planner. Slice even the largest test part and never
+// mistake stale output for a successful slice. PrusaSlicer can exit zero without creating the file.
+let sliced = 0;
 function toolpaths(stl: string) {
-  const gcode = join(slicerData!, `${basename(stl)}.gcode`);
-  execFileSync(SLICER, ['--datadir', slicerData!, '--export-gcode', '--bed-shape', '0x0,250x0,250x210,0x210', '--center', '125,105',
-    '--layer-height', '0.2', '--no-support-material', '--use-relative-e-distances', '--output', gcode, stl], { timeout: 60_000, stdio: 'ignore' });
-  // Outside the build volume PrusaSlicer exits successfully without writing G-code.
-  return existsSync(gcode) ? readFileSync(gcode, 'utf8') : '';
+  const gcode = join(slicerData!, `${++sliced}-${basename(stl)}.gcode`);
+  execFileSync(SLICER, ['--datadir', slicerData!, '--export-gcode', '--bed-shape', '0x0,600x0,600x600,0x600',
+    '--max-print-height', '600', '--center', '300,300', '--nozzle-diameter', '0.4', '--first-layer-height', '0.2',
+    '--layer-height', '0.2', '--perimeters', '3', '--perimeter-generator', 'arachne', '--seam-position', 'aligned',
+    '--no-support-material', '--use-relative-e-distances', '--output', gcode, stl],
+    { timeout: 60_000, stdio: 'pipe' });
+  const text = readFileSync(gcode, 'utf8');
+  assert.match(text, /;TYPE:External perimeter/, `No external perimeter for ${stl}`);
+  return text;
 }
 
-/** Filament in mm by feature. Only the seam test requires a particular toolpath. */
-function slice(stl: string): string {
-  if (!slicerData) return '';
-  let text: string;
-  try {
-    text = toolpaths(stl);
-  } catch {
-    return ' | not sliced: PrusaSlicer failed or timed out';
-  }
-  if (!text) return ' | not sliced: bigger than a 250 x 210 x 200 mm printer';
-  const by: Record<string, number> = {};
-  let type = '';
+const unsupported = (type: string) => type === 'Bridge infill' || type === 'Overhang perimeter';
+
+function* moves(text: string) {
+  let x = 0, y = 0, z = 0, type = '';
   for (const line of text.split('\n')) {
-    if (line.startsWith(';TYPE:')) type = line.slice(6);
-    else if (line.startsWith('G1') && line.includes(' E')) by[type] = (by[type] ?? 0) + Math.max(0, Number(line.split(' E')[1].split(' ')[0]));
+    if (line.startsWith(';Z:')) z = Number(line.slice(3));
+    if (line.startsWith(';TYPE:')) type = line.slice(6).trim();
+    if (!line.startsWith('G1 ') && !line.startsWith('G0 ')) continue;
+    const [fromX, fromY] = [x, y];
+    x = Number(/ X([\d.-]+)/.exec(line)?.[1] ?? x);
+    y = Number(/ Y([\d.-]+)/.exec(line)?.[1] ?? y);
+    const e = Number(/ E([\d.-]+)/.exec(line)?.[1] ?? 0);
+    if (e > 0 && (x !== fromX || y !== fromY)) yield { x, y, z, fromX, fromY, type, e };
+  }
+}
+
+// The latch often slices as an ordinary perimeter. At the default collar depth the vent closes 26 mm
+// from the tip and the latch starts 1 mm later. Sample the actual extrusion every 0.1 mm, with one nozzle
+// width of overlap against the layer below. Follow consecutive moves until the bead lands or travels.
+function spans(text: string, top: number) {
+  const vent = { mm: 0, z: 0, supported: false }, latch = { ...vent };
+  let layer = 0, x = 0, y = 0, gap = 0, anchored = false;
+  type Line = { x: number; y: number; dx: number; dy: number; length: number };
+  let below: Line[] = [], here: Line[] = [];
+  function rests(x: number, y: number) {
+    return below.some((p) => {
+      const a = x - p.x, b = y - p.y;
+      const t = Math.max(0, Math.min(p.length, a * p.dx + b * p.dy));
+      return (a - t * p.dx) ** 2 + (b - t * p.dy) ** 2 <= 0.4 ** 2;
+    });
+  }
+  for (const m of moves(text)) {
+    const depth = top - m.z;
+    if (depth > 26.6) continue;
+    if (depth < 24.4) break;
+    if (layer !== m.z || x !== m.fromX || y !== m.fromY) {
+      gap = 0;
+      anchored = false;
+    }
+    if (layer !== m.z) {
+      layer = m.z;
+      below = here;
+      here = [];
+    }
+    x = m.x;
+    y = m.y;
+    const dx = x - m.fromX, dy = y - m.fromY;
+    const length = Math.hypot(dx, dy), n = Math.ceil(length * 10);
+    here.push({ x: m.fromX, y: m.fromY, dx: dx / length, dy: dy / length, length });
+    if (!below.length) continue;
+    const worst = depth > 25.4 ? vent : latch;
+    for (let i = 1; i <= n; i++) {
+      if (rests(m.fromX + dx * i / n, m.fromY + dy * i / n)) {
+        if (gap && gap >= worst.mm) worst.supported = anchored;
+        gap = 0;
+        anchored = true;
+      } else {
+        gap += length / n;
+        if (gap > worst.mm) Object.assign(worst, { mm: gap, z: layer, supported: false });
+      }
+    }
+  }
+  return { vent, latch };
+}
+
+function slice(stl: string, top?: number): string {
+  if (!slicerData) return '';
+  const text = toolpaths(stl);
+  const by: Record<string, number> = {};
+  for (const { type, e } of moves(text)) by[type] = (by[type] ?? 0) + e;
+  const span = (s: { mm: number; z: number; supported: boolean }) =>
+    `${s.mm.toFixed(2)} mm at Z${s.z}${s.supported ? ' anchored' : ' (check ends)'}`;
+  let runs = '';
+  if (top) {
+    const { vent, latch } = spans(text, top);
+    runs = `, vent ${span(vent)}, latch ${span(latch)}`;
   }
   const time = text.match(/estimated printing time \(normal mode\) = (.*)/)?.[1];
   const mm = (k: string) => (by[k] ?? 0).toFixed(0);
-  return ` | sliced: ${time}, bridges ${mm('Bridge infill')} mm, overhangs ${mm('Overhang perimeter')} mm, gap fill ${mm('Gap fill')} mm`;
+  return ` | sliced: ${time}, bridges ${mm('Bridge infill')} mm, overhangs ${mm('Overhang perimeter')} mm, gap fill ${mm('Gap fill')} mm`
+    + runs;
 }
 
 /**

@@ -19,7 +19,7 @@ const GROOVE: f64 = 0.5;
 /// Leave this much wall even at the bottom of the groove.
 const SKIN: f64 = 2.0;
 /// The longest an opening's top edge may bridge when the cage prints standing on its back.
-const BRIDGE: f64 = 30.0;
+const BRIDGE: f64 = 18.0;
 /// A wall turns at a corner, rather than running on, past this sine of its angle.
 const BEND: f64 = 0.1;
 /// Behind a blank faceplate, the widest cable a slot from a side opening on to the collar lets out.
@@ -466,7 +466,10 @@ fn openings(
         let [foot, head] = flare.map(|at_brace| if at_brace { wide } else { c });
         (n, w, [foot, head], n as f64 * (w * height - (foot * foot + head * head) * lean))
     };
+    // We size the columns for the roof first. Where a window opens, the wall recedes as it prints.
+    // We can give that air back without losing a column or narrowing the foot of a brace.
     let (n, w, [foot, head], _) = (fewest..=most.max(fewest)).map(shape).max_by(|a, b| a.3.total_cmp(&b.3)).unwrap();
+    let foot = if flare[0] { foot } else { foot.min(RAIL / 2.0) };
     let (rise, h) = (foot * lean, head * lean);
     let k = knee.clamp(v0 + rise, v1 - h);
     let all = (0..n).map(|i| {

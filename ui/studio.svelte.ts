@@ -109,7 +109,18 @@ class Studio {
   project = $derived($state.snapshot(this.doc?.project));
   // The preview can change width as models arrive. A spare off the rack doesn't hold up printing.
   waiting = $derived(this.project?.rows.some((row) => row.devices.some((id) => this.pending.has(id))));
-  warnings = $derived((this.design?.warnings ?? []).filter(({ issue }) => issue.kind !== 'missingModel' || !this.pending.has(issue.id)));
+  warnings = $derived((this.design?.warnings ?? [])
+    .filter(({ issue }) => issue.kind !== 'missingModel' || !this.pending.has(issue.id))
+    .map((w) => {
+      const { row, device, issue } = w;
+      const report = row === null ? null : this.design?.rows[row];
+      const racked = row !== null && this.made?.rows[row]?.racked;
+      const panel = row !== null && !racked && `Panel ${rowNumber(row)}`;
+      const name = row !== null && device !== null && (this.doc?.models[this.designed(row, device) ?? '']?.name ?? 'device');
+      const place = row === null ? 'Rack' : [panel, name].filter(Boolean).join(', ');
+      const omitted = device !== null && (!report?.devices[device] || (racked && !report.bracket));
+      return { ...w, omitted, text: `${place}: ${describe(issue)}` };
+    }));
 
   /** A first visit opens the example, if there is one. Later visits restore the browser’s saved rack. */
   async start() {
@@ -138,10 +149,12 @@ class Studio {
       const source = await (input instanceof File ? unpackRack(input) : input);
       if (token !== this.opening) return;
       const defaults = this.defaults ??= await engine.read();
-      const rack: Rack | null = typeof source === 'string' ? { doc: JSON.parse(source), files: {} } : source;
-      const doc = rack ? await this.read(rack.doc, defaults) : { name: 'My rack', project: structuredClone(defaults), models: {} };
+      const saved: (Doc & { imports?: string[] }) | null = typeof source === 'string' ? JSON.parse(source) : null;
+      const rack = typeof source === 'string' ? null : source;
+      const document = saved ?? rack?.doc;
+      const doc = document ? await this.read(document, defaults) : { name: 'My rack', project: structuredClone(defaults), models: {} };
       if (token !== this.opening) return;
-      if (ask && !confirm(`Throw away this rack and ${rack ? `open “${doc.name}”` : 'start an empty one'}? This can’t be undone.`)) return;
+      if (ask && !confirm(`Throw away this rack and ${document ? `open “${doc.name}”` : 'start an empty one'}? This can’t be undone.`)) return;
 
       // Decode before publishing. A lost or unreadable model leaves a warning without losing the rest of the rack.
       const files = new Map<string, Uint8Array>();
@@ -150,14 +163,18 @@ class Studio {
         if (model.box) return;
         const incoming = rack?.files[id];
         const known = this.loaded.get(id);
-        if (!incoming && model.link && known?.positions) return loaded.set(id, known);
-        const bytes = incoming ?? await get<Uint8Array>(id);
+        if (!incoming && model.link && this.doc?.models[id]?.link === model.link && known?.positions) return loaded.set(id, known);
+
+        // Only a browser restore can look up an import by id. Older saves had no list of present imports.
+        const recover = saved && (saved.imports === undefined || saved.imports.includes(id));
+        const key = model.link ? ['library', model.link] : recover ? id : undefined;
+        const bytes = incoming ?? (key && await get<Uint8Array>(key));
         if (!bytes) return;
         if (!model.link) files.set(id, bytes);
         loaded.set(id, await loadModel(model.file ?? 'model.glb', bytes.slice().buffer));
       }));
       if (token !== this.opening) return;
-      const error = await this.store(Object.entries(rack?.files ?? {}));
+      const error = rack ? await this.store([...files]) : undefined;
       if (token !== this.opening) return;
       if (error) this.temporary = error;
       this.files = files;
@@ -167,6 +184,10 @@ class Studio {
       for (const id of this.loaded.keys()) if (!loaded.has(id)) this.release(id);
       for (const [id, model] of Object.entries(doc.models)) void this.register(id, model, loaded.get(id)).catch(() => {});
       this.status = { busy: true };
+      this.shown = ++this.latest;
+      this.design = null;
+      this.made = null;
+      this.finishing = 0;
       this.doc = doc;
       this.selection = selection;
       this.measured = null;
@@ -193,7 +214,8 @@ class Studio {
     const project = await engine.read({
       ...fill(defaults, p),
       rows: p.rows.map((row) => ({ ...fill(defaults.rows[0], row), devices: row.devices })),
-      fit: fill(defaults.fit, p.fit),
+      // Racks saved before the rail gap was configurable always used 2 mm.
+      fit: fill({ ...defaults.fit, rail: 2 }, p.fit),
       build: fill(defaults.build, p.build),
       // A blank faceplate's room was in front only, as `room`.
       blanks: (p.blanks ?? []).map(({ room = 0, ...b }: Partial<Blank> & { model: string; room?: number }) => ({ front: room, back: 0, left: 0, right: 0, ...b })),
@@ -212,6 +234,12 @@ class Studio {
       if (sameEars(ear, shallow) || sameEars(ear, split)) Object.assign(ear, PRO_MAX_16_PAD);
     }
     return { name, models, project, railHoles };
+  }
+
+  // Feedback carries the model the rack actually used, including library downloads.
+  async modelFile(id: string) {
+    const link = this.doc?.models[id]?.link;
+    return link ? get<Uint8Array>(['library', link]) : this.files.get(id);
   }
 
   /** Removing the last copy leaves a model available to add again, with all its settings, until forgotten. */
@@ -235,7 +263,7 @@ class Studio {
   }
 
   // An imported file must be stored before its document. A library download is only a cache for the link.
-  private async store(files: [string, Uint8Array][]) {
+  private async store(files: [IDBValidKey, Uint8Array][]) {
     if (this.temporary || !files.length) return;
     try {
       await setMany(files);
@@ -313,7 +341,7 @@ class Studio {
       return;
     }
     try {
-      localStorage.setItem(KEY, JSON.stringify(this.doc));
+      localStorage.setItem(KEY, JSON.stringify({ ...this.doc, imports: [...this.files.keys()] }));
       this.saveError = undefined;
       untrack(() => this.saves++);
     } catch (e) {
@@ -332,7 +360,9 @@ class Studio {
       if (token !== this.latest) return;
       // The same part in the same place stays as it shows, finished maybe, unless its edges are to be otherwise.
       const [was, round] = [this.design?.meshes ?? [], this.made?.build.round === project.build.round];
-      const shown = parts.map((p) => was.find((m) => m.row === p.row && m.device === p.device && m.kind === p.kind));
+      const slot = ({ row, device, kind }: Pick<PartMesh, 'row' | 'device' | 'kind'>) => `${row} ${device} ${kind}`;
+      const previous = new Map(was.map((m) => [slot(m), m]));
+      const shown = parts.map((p) => previous.get(slot(p)));
       const same = (m: PartMesh, built: PartMesh) => round && m.key === built.key && m.origin.every((x, i) => x === built.origin[i]);
       const show = () => (this.design = { ...design, meshes: shown.filter((m) => m !== undefined) });
       [this.shown, this.made] = [token, project];
@@ -354,7 +384,7 @@ class Studio {
       if (token !== this.latest) return;
       this.status = { busy: false, ms: performance.now() - started };
       this.designs++;
-      this.finish(token, project.build.round, started);
+      this.finish(token, started);
     } catch (e) {
       if (token === this.latest) this.status = { busy: false, error: message(e) };
     }
@@ -372,7 +402,7 @@ class Studio {
       if (doc !== this.doc) return;
       const loaded = await loadModel(file.name, bytes.slice().buffer);
       if (doc !== this.doc) return;
-      const error = await this.store([[id, bytes]]);
+      const error = await this.store([[model.link ? ['library', model.link] : id, bytes]]);
       if (doc !== this.doc) return;
       await this.register(id, model, loaded);
       if (doc !== this.doc) return this.release(id);
@@ -559,16 +589,16 @@ class Studio {
   }
 
   // An edit during the pause cancels finishing. Once started, only a design still on screen can receive parts.
-  private finish(token: number, round: boolean, started: number) {
+  private finish(token: number, started: number) {
     const { meshes } = this.design!;
-    this.finishing = meshes.filter((m) => !m.step).length;
+    this.finishing = meshes.filter((m) => m.rounded === undefined).length;
     if (!this.finishing) return;
     setTimeout(() => token === this.latest && meshes.forEach(async (mesh, part) => {
-      if (mesh.step) return;
+      if (mesh.rounded !== undefined) return;
       let fine: PartMesh | null = null;
       let why: string | undefined;
       try {
-        fine = await engine.finish(mesh, round);
+        fine = await engine.finish(mesh);
       } catch (e) {
         why = message(e);
       }
@@ -585,12 +615,42 @@ class Studio {
     }), Math.max(0, PAUSE - (performance.now() - started)));
   }
 
-  async exportAll() {
-    // The design as it is now: one that replaces it while we wait isn't what was asked for.
+  /** Capture all names and settings before we wait. The user can keep editing during export. */
+  async export(part?: PartMesh) {
+    const [made, design, doc] = [this.made!, this.design!, this.doc!];
+    const meshes = part ? [part] : design.meshes;
+    const names = meshes.map(partName);
+    const name = part ? names[0] : doc.name;
+    this.exporting = true;
+    try {
+      const record = part ? '' : this.record();
+      const fine = await engine.finished(meshes, !part);
+      if (fine.some((m) => m.bed === 'mill' && !m.step)) throw new Error('Couldn’t write a rack ear as STEP. Try again.');
+      const issues = fine.flatMap((m, i) => {
+        if (m.rounded === undefined) return [`${names[i]} couldn’t be finished. Exported sharp as STL.`];
+        if (!part && !m.step) return [`${names[i]} has only an STL. Try again for STEP.`];
+        return [];
+      });
+      if (issues.length && doc === this.doc) this.notice = { text: issues.join(' ') };
+      if (part) {
+        const [m] = fine;
+        if (m.step) download(`${slug(name)}.step`, new TextEncoder().encode(m.step));
+        else download(`${slug(name)}.stl`, stl(m, madeWith(design, made, m)));
+      } else {
+        const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(design, made, mesh) }));
+        download(`${slug(name)}.zip`, await packParts(parts, record + issues.join('\n')));
+      }
+    } catch (e) {
+      if (doc === this.doc) this.notice = { text: `Couldn’t export ${name}: ${message(e)}` };
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  private record() {
     const [made, design] = [this.made!, this.design!];
     const { meshes, panel, rows } = design;
     const { name, models } = this.doc!;
-    const names = meshes.map(partName);
     const marks = rows.flatMap(({ devices }, row) => devices.flatMap((d, device) => {
       if (!d?.mark) return [];
       const { code, joint, panel } = d.mark;
@@ -603,51 +663,24 @@ class Studio {
       const index = made.rows.findIndex((r) => r.racked && r.devices[0] === ear.model);
       return { ...ear, ...rows[index]?.bracket };
     });
-    const settings = JSON.stringify({ ...made, ears }, (_, v) => typeof v === 'string' ? models[v]?.name ?? v : v, 2);
-    this.exporting = true;
-    try {
-      const fine = await engine.finished(meshes, made.build.round);
-      if (!this.ready(fine)) return;
-      const readme = `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n`
-        + `Settings and models (S) ${design.settings} · Source (C) ${design.source}\n\n`
-        + `Rails span ${mm(panel.overallWidth, 2)} outside to outside. Panels with ears span ${mm(panel.width, 2)}.\n\n`
-        + (fine.some((m) => m.bed !== 'mill') ? 'Print each STL as it lies in its file, without supports.\n\n' : '')
-        + (fine.some((m) => m.bed === 'side')
+    const namesById = Object.fromEntries(Object.entries(models).map(([id, model]) => [id, model.name]));
+    const settings = JSON.stringify({ ...made, ears, models: namesById }, null, 2);
+    const warnings = this.warnings.map((w) => w.text);
+    return `${name}, made with SnugRack ${import.meta.env.VERSION} on ${new Date().toISOString().slice(0, 10)}.\n`
+      + `Settings and models (S) ${design.settings} · Source (C) ${design.source}\n\n`
+      + (warnings.length ? `Check before making these parts\n${warnings.join('\n')}\n\n` : '')
+      + `Rails span ${mm(panel.overallWidth, 2)} outside to outside. Panels with ears span ${mm(panel.width, 2)}.\n\n`
+      + (meshes.some((m) => m.bed !== 'mill') ? 'Print each STL as it lies in its file, without supports.\n\n' : '')
+      + (meshes.some((m) => m.bed === 'side')
           ? `Printed rack ears fit a ${mm(panel.railOpening, 2)} opening. Verify screw clearance and strength before use.\n\n` : '')
-        + (fine.some((m) => m.bed === 'mill')
+      + (meshes.some((m) => m.bed === 'mill')
           ? `Machine the STEP-only ears for a ${mm(panel.railOpening, 2)} opening with ${mm(panel.holeSpacing, 2)} between rail holes.\n`
-            + 'Verify both sides, hole spacing, pads, screw seats, thread depth and rails before cutting.\n\n'
+          + 'Verify both sides, hole spacing, pads, screw seats, thread depth and rails before cutting.\n\n'
           : '')
-        + (marks.length ? 'Match the four characters on each cage and collar. Check the device and depth.\n'
-          + 'The left column groups faceplates. Count pieces from the left as seen from the front.\n'
-          + `For repeated codes compare the full IDs.\n${marks.join('\n')}\n\n` : '')
-        + `Its settings, in millimeters and degrees:\n${settings}\n`;
-      const parts = fine.map((mesh, i) => ({ mesh, name: names[i], header: madeWith(design, made, mesh) }));
-      download(`${slug(name)}.zip`, await packParts(parts, readme));
-    } catch (e) {
-      this.notice = { text: `Couldn’t export ${name}: ${message(e)}` };
-    } finally {
-      this.exporting = false;
-    }
-  }
-
-  /** The part as requested, even if its model changes before the file is ready. */
-  async exportPart(part: PartMesh) {
-    const [made, design, name] = [this.made!, this.design!, slug(partName(part))];
-    const [m] = await engine.finished([part], made.build.round);
-    if (!this.ready([m])) return;
-    if (m.bed === 'mill') download(`${name}.step`, new TextEncoder().encode(m.step!));
-    else download(`${name}.stl`, stl(m, madeWith(design, made, m)));
-  }
-
-  private ready(meshes: PartMesh[]): boolean {
-    if (meshes.some((m) => m.bed === 'mill' && !m.step)) {
-      this.notice = { text: 'Couldn’t write a rack ear as STEP. Try exporting again.' };
-      return false;
-    }
-    const sharp = meshes.filter((m) => !m.step).length;
-    if (sharp) this.notice = { text: `Couldn’t finish ${sharp} of ${meshes.length} parts: they’re exported as built, sharp, with no STEP file.` };
-    return true;
+      + (marks.length ? 'Match the four characters on each cage and collar. Check the device and depth.\n'
+        + 'The left column groups faceplates. Count pieces from the left as seen from the front.\n'
+        + `For repeated codes compare the full IDs.\n${marks.join('\n')}\n\n` : '')
+      + `Its settings, in millimeters and degrees:\n${settings}\n`;
   }
 
   /** The id of the model at a place in the design, which can lag the project as it is. */
@@ -685,7 +718,7 @@ class Studio {
         if (!current()) return;
         const loaded = await loadModel(model.file ?? 'model.glb', bytes.slice().buffer);
         if (!current()) return;
-        await this.store([[id, bytes]]);
+        await this.store([[['library', model.link], bytes]]);
         if (current()) await this.register(id, model, loaded);
         if (current()) await this.generate();
       } catch (e) {
@@ -758,6 +791,16 @@ export function describe(issue: Issue): string {
       if (studio.files.has(issue.id)) return 'This device’s model is unreadable. Save rack keeps the original file.';
       if (studio.doc?.models[issue.id]?.link?.startsWith('https://')) return 'Couldn’t download the model. Try again or reopen the rack.';
       return 'This device’s model is gone. Remove it and import the model again.';
+    case 'cableHole': {
+      const problem = {
+        miss: 'misses the faceplate',
+        catch: 'cuts a latch catch',
+        slot: 'cuts the locating slot',
+        joint: 'enters the clearance for a faceplate joint',
+        rails: 'is wider than the rail opening',
+      };
+      return `Cable hole ${issue.hole + 1} ${problem[issue.conflict]}. Move or resize it.`;
+    }
     case 'noOutline':
       return 'Left out: seen from the front it’s too small to fit. Check its scale or size.';
     case 'tooTall':

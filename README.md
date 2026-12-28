@@ -23,10 +23,12 @@ just its size, and lays out a whole rack of them at once.
 2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why. Set
    your **Printer bed** under Rack: a part too big for it, even turned or across it, says so too. **Faceplate pieces**
    cuts each panel's faceplate into one piece per device, or as few as fit the bed, neighbors sharing a piece where
-   they fit on it together.
-3. **Export STLs** and print them without supports: faceplates front down, cages back down. Tune the clearances under
-   Fit after a test print. The zip of all parts lists every setting in `settings.txt` and includes STEP files
-   for CAD. If the cage seats but won't click, increase **Latch play** under **Fit**. It leaves 0.2 mm in front
+   they fit on it together. A cable hole can open onto an edge. Check any warning about a catch, locating slot
+   or joint before printing. Holes and device dimensions apply to every copy of that model.
+3. **Export parts** downloads printable parts as STLs. Print faceplates front down and cages back down, without
+   supports. Tune the clearances under Fit after a test print. If a device is left out, **Available parts**
+   still downloads what fits. The ZIP includes STEP files for CAD and lists settings and warnings in `settings.txt`.
+   If the cage seats but won't click, increase **Latch play** under **Fit**. It leaves 0.2 mm in front
    of and behind each catch by default. It changes only the holes in the tongues, so the cage stays the same height.
    Tune tongue bend and preload under **Fit**. Each catch widens from 5 to 7 mm where the tongue has room.
    Its center slopes up from the collar wall at **Max overhang** or 50° from vertical, whichever is lower.
@@ -40,16 +42,22 @@ just its size, and lays out a whole rack of them at once.
    rim of the faceplate's collar. To take it out again, squeeze the cage's top and bottom just behind the faceplate
    and pull.
 
-With **Open cage walls** on, long side openings get flared braces to steady the corners during printing. Where the
+With **Open cage walls** on, the top edges of vent openings bridge up to 18 mm in the design. The latch spans
+a separate, longer gap. Flared braces steady long side openings during printing. Where the
 wall can spare 0.5 mm and still leave 2 mm, small grooves inside the cage give the slicer a place to hide the seam.
 The slicer's seam setting still decides where each perimeter starts.
+
+**Fit** frames the selected device or the rack without changing the viewing angle. On a phone, use **Layout**
+to select a device and **Properties** to edit it. Press Enter or leave a box dimension or scale field to apply it.
+Escape cancels the draft.
 
 Replacing an older faceplate with a flat-backed tongue? The tapered tongue needs a different groove. Reprint both
 sides of each affected seam together. **Max overhang** limits both slopes to your setting or 55°, whichever is lower.
 
 Your rack saves in this browser as you go. **Save rack**, beside its name, keeps it as a file with the models you
-imported; those from the library go as links, and download again from their makers when it opens. **Open rack** opens
-such a file in place of this rack, and **New rack**, on the Rack row of the layout, starts an empty one; both ask first.
+imported. Library models travel as links to their makers. Missing imports stay missing even if another rack used
+the same ID. **Open rack** replaces this rack. **New rack**, on the Rack row of the layout, starts an empty one.
+Both ask first.
 If browser storage is blocked, use **Save rack** before leaving. It keeps imported files even if a model cannot be shown.
 
 ### Grouping faceplates and matching cages
@@ -150,11 +158,11 @@ npm run dev        # http://localhost:5173
 npm run build      # a static site in dist/
 ```
 
-The geometry lives in a Rust core (`src/`), built to WebAssembly into `ui/wasm` by every npm script; the app is Svelte
-(`ui/`). The core designs each part as a sketch would: outlines to extrude, turn, loft and cut. Web workers build the
-parts from that with [OpenCascade](https://dev.opencascade.org) (occt-wasm), a CAD kernel, a part each: first as
-designed, which shows at once, then with their edges rounded and as STEP. OpenCascade is LGPL-2.1 with an exception, and
-ships as a file of its own, which you can replace.
+The Rust core (`src/`) designs each part from outlines, extrusions, lofts and cuts. The npm scripts compile it to
+WebAssembly in `ui/wasm` for the Svelte app (`ui/`). Workers use [OpenCascade](https://dev.opencascade.org)
+(occt-wasm) to build the parts, show them immediately and round their edges. Only ZIP and machining exports need
+STEP. Repeated copies share the same finished solid. OpenCascade ships as a replaceable file under LGPL-2.1
+with an exception.
 
 ```sh
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
@@ -166,8 +174,9 @@ npm run e2e                                    # the app in a browser, down to e
 CI runs these on every push, and publishes `main` to GitHub Pages: every commit there is a release, versioned by when it
 was made (`YYYY.MM.DD.HHmm`, Amsterdam time), which shows next to the logo. The e2e builds its own copy of the app in
 `target/e2e`, so it runs beside `npm run dev`, and leaves screenshots and STLs in `test-results/`; with PrusaSlicer
-installed (or `PRUSASLICER` pointing at it) it also slices every part, and `SNUGRACK_MODELS=fixtures/a.glb,...` adds
-your own models, kept in `fixtures/`, which is never committed.
+installed (or `PRUSASLICER` pointing at it) it slices the test parts on a large virtual bed. The tests sample
+extrusions against the previous layer at the vent and latch and check the groove on a split 2U faceplate.
+`SNUGRACK_MODELS=fixtures/a.glb,...` adds your own models, kept in `fixtures/`, which is never committed.
 
 **Feedback notes.** `npm run dev` adds a Feedback button for developing with an agent: pin a note to spots on parts
 (the corner, edge or face under the pointer lights up, and an edge says why it's sharp), to an element of the

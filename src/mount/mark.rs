@@ -6,6 +6,7 @@ use std::hash::{DefaultHasher, Hasher};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use glam::DVec2;
 use serde::Serialize;
 use tsify::Tsify;
 
@@ -204,31 +205,102 @@ impl Mark {
         let indexed = matches!(surface, Face::IndexedCollar);
         let columns = if code.len() == 2 { [0.0; 2] } else { [-2.75, 2.75] };
         let (upper, lower) = if indexed { (3.8, -2.0) } else { (3.35, -3.35) };
+        let down = match surface {
+            Face::Right => DVec2::X,
+            Face::Left => DVec2::NEG_X,
+            Face::Collar | Face::IndexedCollar => DVec2::Y,
+        };
         let mut letters = Vec::new();
         for (i, c) in code.chars().enumerate() {
             let x = columns[i % 2];
             let y = if c.is_ascii_uppercase() { upper } else { lower };
-            // Lean the whole outline at 45° away from the bed. The curves and holes stay parallel
-            // all the way to the wall, even where individual edge chamfers would cross each other.
-            let point = |[u, v]: P2, d: f64| {
-                let (u, v, rise) = (x + u, y + v, d - RELIEF);
+            let point = |p: DVec2, d: f64| {
+                let (u, v) = (x + p.x, y + p.y);
                 match surface {
-                    Face::Right => [face + d, center + v, z - u + rise],
-                    Face::Left => [face - d, center + v, z + u + rise],
-                    Face::Collar | Face::IndexedCollar => [center + u, face - d, z + v - rise],
+                    Face::Right => [face + d, center + v, z - u],
+                    Face::Left => [face - d, center + v, z + u],
+                    Face::Collar | Face::IndexedCollar => [center + u, face - d, z + v],
                 }
-            };
-            let stroke = |path: &Contour, past: f64| {
-                let ring = |d| path.iter().map(|&p| point(p, d)).collect();
-                Solid::loft(vec![ring(-RELIEF / 2.0 - past), ring(RELIEF + past)])
             };
             for shape in glyph(c, indexed) {
                 let (outer, holes) = shape.split_first().unwrap();
-                letters.push(Solid::difference(stroke(outer, 0.0), holes.iter().map(|h| stroke(h, 0.1)).collect()));
+                let cuts = holes.iter().map(|h| stroke(h, down, 0.1, point)).collect();
+                letters.push(Solid::difference(stroke(outer, down, 0.0, point), cuts));
             }
         }
         Solid::union(letters)
     }
+}
+
+// Work from the raised face back to the wall. Only edges facing the bed move, one mm down per mm in.
+// Sliding the whole letter would leave a knife edge on top. Holes wind the other way, so the same rule
+// supports the ceiling of a hole.
+fn stroke(path: &Contour, down: DVec2, past: f64, point: impl Fn(DVec2, f64) -> [f64; 3]) -> Solid {
+    let faces_bed = |edge| down.perp_dot(edge) > 0.0;
+    let mut outline = Vec::new();
+    let mut edges = Vec::new();
+    for i in 0..path.len() {
+        let p = DVec2::from(path[i]);
+        let a = p - DVec2::from(path[(i + path.len() - 1) % path.len()]);
+        let b = DVec2::from(path[(i + 1) % path.len()]) - p;
+        // A rounded end opens into a flat side between the ramp and the square top.
+        if a.perp_dot(b) > 0.0 && down.perp_dot(a) * down.perp_dot(b) < 0.0 {
+            outline.push(p);
+            edges.push(if faces_bed(a) { -down } else { down });
+        }
+        outline.push(p);
+        edges.push(b);
+    }
+
+    let ring = |outline: &[DVec2], d| outline.iter().map(|&p| point(p, d)).collect();
+    let mut rings = Vec::new();
+    if past > 0.0 {
+        rings.push(ring(&outline, RELIEF + past));
+    }
+    let n = edges.len();
+    let mut depth = RELIEF;
+    loop {
+        rings.push(ring(&outline, depth));
+        if depth <= 0.0 {
+            break;
+        }
+        // An inside corner slides along the stationary edge. When a short edge runs out, its two
+        // corners travel together from there on. Otherwise the outline would fold back.
+        let mut motion = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut live = edges[i..].iter().chain(&edges[..i]).copied().filter(|e| *e != DVec2::ZERO);
+            let (a, b) = (live.next().unwrap(), live.next_back().unwrap());
+            let (a, b) = if faces_bed(a) { (a, b) } else { (b, a) };
+            motion.push(if !faces_bed(a) {
+                DVec2::ZERO
+            } else if faces_bed(b) {
+                down
+            } else {
+                b * (a.perp_dot(down) / a.perp_dot(b))
+            });
+        }
+        let mut step = depth;
+        let mut closed = None;
+        for (i, &edge) in edges.iter().enumerate() {
+            let j = (i + 1) % n;
+            let speed = edge.dot(motion[i] - motion[j]);
+            if speed > 0.0 && edge.dot(outline[j] - outline[i]) < speed * step {
+                step = edge.dot(outline[j] - outline[i]) / speed;
+                closed = Some(i);
+            }
+        }
+        for (p, v) in outline.iter_mut().zip(motion) {
+            *p += v * step;
+        }
+        if let Some(i) = closed {
+            edges[i] = DVec2::ZERO;
+        }
+        depth -= step;
+    }
+    // A scanned wall can recede slightly. Sink the root straight in so the gap in the 4 stays open.
+    rings.push(ring(&outline, -RELIEF / 2.0 - past));
+    rings.reverse();
+    Solid::loft(rings)
 }
 
 // Keep the side bearings. Shorter capitals leave room for the position dashes on a split panel.

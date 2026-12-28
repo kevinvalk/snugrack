@@ -17,8 +17,10 @@
     return () => clearTimeout(t);
   });
 
+  let properties = $derived(!!studio.selection);
   const meshes = $derived(studio.design?.meshes ?? []);
-  const missing = $derived(studio.warnings.some(({ row, issue }) => row === null || issue.kind === 'missingModel' || studio.made?.rows[row]?.racked));
+  const risks = $derived(studio.warnings.filter((w) => w.omitted || w.issue.kind === 'cableHole'));
+  const missing = $derived(risks.some((w) => w.omitted));
   const machined = $derived(meshes.filter((m) => m.bed === 'mill').length);
   const error = $derived(studio.saveError || studio.notice || (!studio.status.busy && studio.status.error));
 </script>
@@ -27,8 +29,8 @@
 
 <svelte:head><title>{studio.doc ? `${studio.doc.name} · SnugRack` : 'SnugRack'}</title></svelte:head>
 
-<!-- Narrow, the view takes the full width, with the layout and the properties side by side below it. -->
-<div class="grid h-screen grid-cols-2 grid-rows-[auto_minmax(0,1fr)_minmax(0,40%)] xl:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-rows-[auto_minmax(0,1fr)]">
+<!-- Tablets share the lower row. A phone gives it all to the active pane. -->
+<div class="grid h-dvh grid-cols-2 grid-rows-[auto_minmax(0,1fr)_minmax(0,40%)] max-sm:grid-rows-[auto_minmax(0,1fr)_auto_minmax(0,40%)] xl:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-rows-[auto_minmax(0,1fr)]">
   <header class={['col-span-full grid min-h-13 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line bg-surface px-3 py-2',
     !error && 'xl:grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)]']}>
     <!-- Where there's no room for the name, the mark alone. -->
@@ -99,8 +101,8 @@
           <button class="btn btn-quiet" onclick={() => studio.doc ? studio.generate() : studio.start()}>Try again</button>
           {#if !studio.doc && studio.defaults}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
         {:else if studio.status.ms !== undefined}
-          {#key studio.designs}<span class="animate-settle max-sm:hidden">Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
-          {#if studio.finishing}<span class="flex items-center gap-1.5 max-sm:hidden" title="The parts show as built, and are finished one by one: edges rounded, ready for STEP"><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}
+          {#key studio.designs}<span class="animate-settle">Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
+          {#if studio.finishing}<span class="flex items-center gap-1.5" title="Parts appear as soon as they’re built. Corners are rounded in the background."><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}
           <button class="btn btn-quiet" aria-label="Design again" title="Design again" onclick={() => studio.generate()}><RefreshCw size={16} /></button>
         {/if}
       </span>
@@ -121,10 +123,14 @@
         disabled={!meshes.length || studio.waiting || studio.status.busy || !!studio.status.error || !studio.current || studio.exporting}
         title="Download printable parts as STL, machined ears as STEP, or all parts together with their STEP files."
       >
-        <Download size={16} /> <span class="max-sm:sr-only">{machined ? 'Export parts' : 'Export STLs'}</span>
+        <Download size={16} /> <span class="max-sm:sr-only">Export parts</span>
       </button>
       <div id="export" popover class="mt-1 min-w-56 open:grid [position-area:bottom_span-left]">
-        <button class="btn btn-quiet justify-between" popovertarget="export" popovertargetaction="hide" onclick={() => studio.exportAll()}>
+        {#if missing}<p class="px-2 py-1 font-semibold">{meshes.length} {meshes.length === 1 ? 'part' : 'parts'} available</p>{/if}
+        {#each risks as problem}
+          <p class="max-w-sm px-2 py-1 text-warn">{problem.text}</p>
+        {/each}
+        <button class="btn btn-quiet justify-between" popovertarget="export" popovertargetaction="hide" onclick={() => studio.export()}>
           <span class="inline-flex items-center gap-1.5"><Download size={16} /> {missing ? 'Available' : 'All'} parts (.zip)</span>
           <span class="text-muted">{machined === meshes.length ? 'STEP' : `${studio.grams.toFixed(0)} g${machined ? ' + STEP' : ''}`}</span>
         </button>
@@ -134,7 +140,7 @@
             class="btn btn-quiet justify-between gap-6 max-sm:h-auto max-sm:flex-wrap max-sm:gap-y-0 max-sm:py-1 max-sm:text-left max-sm:whitespace-normal"
             popovertarget="export"
             popovertargetaction="hide"
-            onclick={() => studio.exportPart(m)}
+            onclick={() => studio.export(m)}
             title={m.bed === 'mill' ? 'STEP for machining. Verify the mounting dimensions first.' : 'STL, oriented as it prints'}
           >
             {partName(m)}
@@ -145,7 +151,11 @@
     </div>
   </header>
 
-  <RackPanel />
+  <div class="col-span-full row-start-3 flex border-t border-line bg-surface p-1 sm:hidden">
+    <button class="btn btn-quiet flex-1" aria-pressed={!properties} onclick={() => properties = false}>Layout</button>
+    <button class="btn btn-quiet flex-1" aria-pressed={properties} onclick={() => properties = true}>Properties</button>
+  </div>
+  <div class={['contents', properties && 'max-sm:hidden']}><RackPanel /></div>
   <Viewport />
-  <Inspector />
+  <div class={['contents', !properties && 'max-sm:hidden']}><Inspector /></div>
 </div>

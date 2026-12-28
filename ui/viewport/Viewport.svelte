@@ -9,7 +9,7 @@
   import { Circle, LoaderCircle, LocateFixed, Ruler, SquareMousePointer, TriangleAlert, X } from '@lucide/svelte';
   import type { Measurement } from './measure.ts';
   import { isBracket } from '../engine/engine.ts';
-  import { describe, rowNumber, studio } from '../studio.svelte.ts';
+  import { studio } from '../studio.svelte.ts';
 
   const VIEWS: Record<ViewName, string> = { iso: 'Iso', front: 'Front', top: 'Top', side: 'Side', back: 'Back' };
   const LAYERS: Record<Layer, string> = { device: 'Devices', faceplate: 'Faceplates', cage: 'Cages', ears: 'Rack ears', rails: 'Rails' };
@@ -26,9 +26,11 @@
   let measured = $state.raw<Measurement>({ picked: 0, mm: null, degrees: null, device: null });
   // Warnings the user has put away, by what they say; one that comes back changed shows again.
   let dismissed = $state.raw<string[]>([]);
+  $effect(() => {
+    studio.doc;
+    dismissed = [];
+  });
   const warnings = $derived(studio.warnings.map((w) => ({ ...w, key: JSON.stringify(w) })).filter((w) => !dismissed.includes(w.key)));
-  // We frame the rack when its parts and devices change in number, not when a setting reshapes them.
-  let framed = 0;
 
   const rows = $derived(studio.design?.rows ?? []);
   const instances = $derived.by(() => {
@@ -42,25 +44,11 @@
     );
   });
 
-  // In the rack frame, from where each device's own frame is. Where they are is the project's as it is, so a hole
-  // moved stays put while the next design runs. Across, the core keeps all of one between the rails, so we show it
-  // where it's cut, and a drag stops there.
-  const rails = $derived((studio.design?.panel.railOpening ?? Infinity) / 2);
-  const holes = $derived.by(() => {
-    return rows.flatMap((report, row) =>
-      report.devices.flatMap((placed, device) =>
-        placed && !studio.made?.rows[row]?.racked
-          ? (studio.doc?.project.holes ?? [])
-              .filter((h) => h.model === studio.designed(row, device))
-              .map((h, hole) => {
-                const span = [h.diameter / 2 - rails, rails - h.diameter / 2];
-                const x = Math.min(Math.max(placed.origin[0] + h.x, span[0]), span[1]);
-                return { ...h, row, device, hole, origin: placed.origin, x, y: placed.origin[1] + h.y, span };
-              })
-          : [],
-      ),
-    );
-  });
+  const holes = $derived(rows.flatMap((report, row) =>
+    report.devices.flatMap((placed, device) =>
+      placed?.holes.map((h, hole) => ({ ...h, row, device, hole, origin: placed.origin })) ?? [],
+    ),
+  ));
 
   /**
    * A hole at a spot in the rack, for the device at `at`, or with none given, the nearest one in its row; none for a
@@ -101,13 +89,17 @@
     $effect(() => v.setRails(studio.design?.panel, studio.units, studio.made?.build.plate ?? 0, studio.doc?.railHoles === 'round'));
     const meshes = $derived(studio.design?.meshes ?? []);
     $effect(() => v.setParts(meshes, rows));
-    // Last, so the view takes in both the devices and their parts.
+    let framed = 0;
     $effect(() => {
-      const count = (studio.design?.meshes.length ?? 0) + instances.length;
-      if (count !== framed) {
-        v.setView('iso');
-        framed = count;
-      }
+      studio.doc;
+      v.autoFrame = true;
+      framed = 0;
+    });
+    // Take in late arrivals until the user positions the camera.
+    $effect(() => {
+      const count = meshes.length + instances.length;
+      if (count && count !== framed && v.autoFrame) v.setView('iso', true);
+      framed = count;
     });
     $effect(() => v.set({ hidden: new Set(view.hidden), explode: view.explode, tool, holes, section: view.cut ? { axis: view.cut, at: view.at } : null, selected: studio.selection, warned: studio.warnings }));
     return () => v.dispose();
@@ -142,17 +134,23 @@
   <!-- The bars wrap, rather than overlap, when the view gets narrow. -->
   <div class="pointer-events-none absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2 *:pointer-events-auto">
     <div class={overlay}>
+      <button class="btn btn-quiet" onclick={() => viewer?.setView()} title="Fit the selection or rack, keeping this angle">Fit</button>
       {#each Object.entries(VIEWS) as [view, label] (view)}
         <button class="btn btn-quiet" onclick={() => viewer?.setView(view as ViewName)}>{label}</button>
       {/each}
     </div>
     <div class="flex flex-col items-end gap-2">
       <div class={overlay}>
-        {#each Object.entries(LAYERS) as [layer, label] (layer)}
-          {#if layer !== 'ears' || studio.design?.meshes.some(isBracket)}
-            <button class="btn btn-quiet" aria-pressed={!view.hidden.includes(layer as Layer)} onclick={() => toggle(layer as Layer)}>{label}</button>
-          {/if}
-        {/each}
+        {#snippet layers()}
+          {#each Object.entries(LAYERS) as [layer, label] (layer)}
+            {#if layer !== 'ears' || studio.design?.meshes.some(isBracket)}
+              <button class="btn btn-quiet" aria-pressed={!view.hidden.includes(layer as Layer)} onclick={() => toggle(layer as Layer)}>{label}</button>
+            {/if}
+          {/each}
+        {/snippet}
+        <div class="hidden sm:contents">{@render layers()}</div>
+        <button class="btn btn-quiet sm:hidden" popovertarget="layers">Show</button>
+        <div id="layers" popover class="open:grid [position-area:bottom_span-right]">{@render layers()}</div>
         <span class="mx-1 h-5 w-px bg-line"></span>
         {#each TOOLS as { tool: t, Icon, label, hint } (t)}
           <button class="btn btn-quiet" aria-pressed={tool === t} onclick={() => (tool = tool === t ? null : t)} title={hint}><Icon size={16} /> {label}</button>
@@ -184,16 +182,14 @@
 
   <div class="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col gap-2 *:pointer-events-auto">
     {#if warnings.length}
-      <ul class={[overlay, 'max-w-2xl flex-col items-stretch self-start']} aria-label="Problems">
+      <ul class={[overlay, 'max-h-40 max-w-2xl flex-col flex-nowrap items-stretch self-start overflow-y-auto']} aria-label="Problems">
         {#each warnings as w (w.key)}
-          {@const at = w.row === null ? null : { row: w.row, device: w.device }}
-          {@const panel = at && !studio.doc?.project.rows[at.row]?.racked && `Panel ${rowNumber(at.row)}`}
-          {@const name = at && at.device !== null && (studio.doc?.models[studio.designed(at.row, at.device) ?? '']?.name ?? 'device')}
+          {@const at = w.row === null ? null : { row: w.row, device: w.device, hole: w.issue.kind === 'cableHole' ? w.issue.hole : undefined }}
           <!-- Text to read and copy; selecting what it's about is a button of its own. -->
           <li class="flex items-start">
             <p class="flex grow gap-1.5 px-2 py-1.5">
               <TriangleAlert size={16} class="mt-0.5 shrink-0 text-warn" />
-              <span>{at ? [panel, name].filter(Boolean).join(', ') : 'Rack'}: {describe(w.issue)}</span>
+              <span>{w.text}</span>
             </p>
             {#if w.issue.kind === 'unfinished'}<button class="btn btn-quiet shrink-0" onclick={() => studio.generate()}>Try again</button>{/if}
             <button class="btn btn-quiet shrink-0" aria-label="Select it" title="Select it" onclick={() => (studio.selection = at)}><LocateFixed size={16} /></button>
@@ -207,8 +203,8 @@
         <option value="">No section</option>
         {#each Object.entries(CUTS) as [axis, label] (axis)}<option value={axis}>{label}</option>{/each}
       </select>
-      <input class="accent-accent" type="range" min="0" max="1" step="0.001" bind:value={view.at} disabled={!view.cut} aria-label="Section position" />
-      <label class="flex items-center gap-2 text-muted" title="Pull rack ears sideways, faceplates forward and cages back, then open each panel’s joints">Explode <input class="accent-accent" type="range" min="0" max="1" step="0.01" bind:value={view.explode} /></label>
+      <input class={['accent-accent max-sm:w-20', !view.cut && 'max-sm:hidden']} type="range" min="0" max="1" step="0.001" bind:value={view.at} disabled={!view.cut} aria-label="Section position" />
+      <label class="flex items-center gap-2 text-muted" title="Pull rack ears sideways, faceplates forward and cages back, then open each panel’s joints">Explode <input class="accent-accent max-sm:w-20" type="range" min="0" max="1" step="0.01" bind:value={view.explode} /></label>
     </div>
   </div>
 </main>

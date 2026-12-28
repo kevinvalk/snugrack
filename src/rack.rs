@@ -178,6 +178,10 @@ pub enum Issue {
     },
     /// The device has no outline to fit, as a model scaled to nothing hasn't, so it's left out.
     NoOutline,
+    CableHole {
+        hole: usize,
+        conflict: CableConflict,
+    },
     /// Without a latch the cage only slides into its collar. Even the shallowest working nubs need flat runs
     /// for two tongues each on the top and bottom and a tab on top, height for the pads and collar, and
     /// depth for the tongues to end before the cage's back.
@@ -194,6 +198,25 @@ pub enum Issue {
         ears: [bool; 2],
         room: f64,
     },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub enum CableConflict {
+    Miss,
+    Catch,
+    Slot,
+    Joint,
+    Rails,
+}
+
+#[derive(Clone, Debug, Serialize, Tsify)]
+pub struct CableHole {
+    pub x: f64,
+    pub y: f64,
+    pub diameter: f64,
+    /// Where we can drag its center without opening onto a rail.
+    pub span: [f64; 2],
 }
 
 #[derive(Debug, Serialize, Tsify)]
@@ -218,6 +241,7 @@ pub struct RowReport {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceReport {
     pub mark: Option<Mark>,
+    pub holes: Vec<CableHole>,
     /// Source model to rack frame, column-major 4x4.
     pub matrix: [f64; 16],
     /// Where in the rack the device's own frame starts, which its holes are in: the middle of its bottom front edge.
@@ -435,6 +459,7 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
         let report =
             |device: &Device, size: DVec3, retention, front, mount: Option<&Module>, shift: DVec3| DeviceReport {
                 mark: mount.and_then(|m| m.lettering.as_ref()).map(|l| l.mark.clone()),
+                holes: Vec::new(),
                 matrix: (DMat4::from_translation(shift) * DMat4::from(device.to_device)).to_cols_array(),
                 origin: shift.to_array(),
                 size: size.to_array(),
@@ -606,19 +631,43 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             x += size.x + ASIDE;
         }
 
-        // Each device's cable holes, where it sits: across in the rack, up in the row, and how big round. All of one
-        // stays between the rails: past them it opens onto a rail, where no cable passes. Not `clamp`, which panics
-        // on a hole wider than the rails.
-        let cables: Vec<(f64, f64, f64)> = modules
-            .iter()
-            .flat_map(|(i, x, m)| {
-                let its = p.holes.iter().filter(|h| h.model == row.devices[*i] && h.diameter > 0.0);
-                its.map(move |h| {
-                    let r = h.diameter / 2.0;
-                    ((x + h.x).max(r - rails / 2.0).min(rails / 2.0 - r), m.shift.y + h.y, r)
-                })
-            })
-            .collect();
+        // A hole belongs to one device but can cut several pieces, including another device's catch.
+        let mut cables = Vec::new();
+        for (i, x, m) in &modules {
+            let placed = devices[*i].as_mut().unwrap();
+            let holes = p.holes.iter().filter(|h| h.model == row.devices[*i]);
+            for (hole, h) in holes.enumerate() {
+                let r = h.diameter / 2.0;
+                let limit = ((rails - h.diameter) / 2.0).max(0.0);
+                let x = (x + h.x).clamp(-limit, limit);
+                let y = m.shift.y + h.y;
+                placed.holes.push(CableHole { x, y: middle + y, diameter: h.diameter, span: [-limit, limit] });
+                if r <= 0.0 {
+                    continue;
+                }
+                cables.push((x, y, r));
+                let cut = |lo: f64, hi: f64| (x - x.clamp(lo, hi)).hypot(y - y.clamp(y0, y1)) < r;
+                // The keeper extends half a wall past the room reserved for the clip.
+                let keeper = joint + p.build.wall / 2.0;
+                let near_joint = |p: &Piece| {
+                    let (lo, hi) = p.extent;
+                    (p.ribs.0 && cut(lo, lo + keeper)) || (p.ribs.1 && cut(hi - keeper, hi))
+                };
+                let conflict = if h.diameter > rails {
+                    Some(CableConflict::Rails)
+                } else if !pieces.iter().any(|p| cut(p.extent.0, p.extent.1)) {
+                    Some(CableConflict::Miss)
+                } else {
+                    modules
+                        .iter()
+                        .find_map(|(_, center, m)| m.cable_conflict([x - center, y], r))
+                        .or_else(|| pieces.iter().any(near_joint).then_some(CableConflict::Joint))
+                };
+                if let Some(conflict) = conflict {
+                    warn(Some(*i), Issue::CableHole { hole, conflict });
+                }
+            }
+        }
         // An empty row stays one plate. Without devices we couldn't tell its pieces apart.
         let empty = modules.is_empty();
         let mut check = |part: PartKind, device: Option<usize>, size: [f64; 3], ears: [bool; 2], room: f64| {

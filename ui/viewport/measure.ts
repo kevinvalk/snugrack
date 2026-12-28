@@ -225,7 +225,9 @@ export class Ruler {
 
   /** Let go of what's picked if any of it is on what's `gone` from the scene. */
   forget(gone: THREE.Object3D[]) {
-    if ([...this.picked, this.hovered].some((f) => f && gone.includes(f.mesh.parent!))) this.pick(null);
+    const lost = (f: Feature) => gone.some((o) => o.getObjectById(f.mesh.id));
+    if (this.picked.some(lost)) this.pick(null);
+    else if (this.hovered && lost(this.hovered)) this.hover(null);
   }
 
   /** Draw again where the features are now, and say what that measures if it changed. */
@@ -290,13 +292,28 @@ function line(points: THREE.Vector3[], color: THREE.Color, opacity: number): Lin
   return mesh;
 }
 
-/** Empty a group, freeing what it drew with. */
+/** Copies share geometry and sometimes materials and textures. Release each only after the last copy goes. */
+export function release(gone: THREE.Object3D[], kept: THREE.Object3D[] = []) {
+  if (!gone.length) return;
+  type Resource = THREE.BufferGeometry | THREE.Material | THREE.Texture;
+  const unused = new Set<Resource>();
+  function visit(objects: THREE.Object3D[], use: (item: Resource) => void) {
+    for (const object of objects) object.traverse((o) => {
+      const { geometry, material } = o as THREE.Mesh;
+      if (!geometry) return;
+      use(geometry);
+      for (const m of [material].flat()) {
+        use(m);
+        for (const value of Object.values(m)) if (value instanceof THREE.Texture) use(value);
+      }
+    });
+  }
+  visit(gone, (r) => unused.add(r));
+  visit(kept, (r) => unused.delete(r));
+  for (const resource of unused) resource.dispose();
+}
+
 export function clear(group: THREE.Group) {
-  group.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (!mesh.geometry) return;
-    mesh.geometry.dispose();
-    [mesh.material].flat().forEach((m) => m.dispose());
-  });
+  release(group.children);
   group.clear();
 }

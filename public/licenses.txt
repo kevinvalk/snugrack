@@ -6,7 +6,7 @@ OpenCascade Technology (OCCT) V8.0.1
   Exception: https://dev.opencascade.org/resources/licensing
   Source: https://github.com/Open-Cascade-SAS/OCCT
 
-occt-wasm 5.17.1, which compiles OCCT to WebAssembly and wraps it
+occt-wasm, which compiles OCCT to WebAssembly and wraps it
   License: MIT or Apache-2.0 for its own code; its compiled .wasm file is LGPL-2.1, as OCCT is
   Source: https://github.com/andymai/occt-wasm
 

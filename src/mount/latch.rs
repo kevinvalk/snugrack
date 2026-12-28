@@ -89,6 +89,7 @@ pub(super) struct Parts {
     pub cut: Vec<Solid>,
     pub tongues: Vec<Solid>,
     pub nubs: Vec<Solid>,
+    pub catches: Vec<poly::Contour>,
     pub outline: Shapes,
 }
 
@@ -150,6 +151,7 @@ impl DeviceFit {
         let tips = [(z_point, 0.0), (z_point - run, proud), (z_top, proud), (z_top - RAMP * proud, 0.0)];
         let (mut shell, mut cut, mut tongues, mut nubs, mut outline) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), self.outer.clone());
+        let mut catches = Vec::new();
         for (w, (s, inside, pad)) in [(-1.0, clo[1], ts.pads[0]), (1.0, chi[1], ts.pads[1])].into_iter().enumerate() {
             let (inside, level) = (inside + shift.y, self.latch.levels[w] + shift.y);
             let out = inside + s * (wall + pad);
@@ -253,6 +255,7 @@ impl DeviceFit {
                     rise(&nub, foot, -s, &tips).labeled("latch nub"),
                     vec![Solid::through(ahead, over).labeled("latch catch")],
                 ));
+                catches.push(nub);
                 // Its hole clears it by `play` back and front where the tongue's outer face meets it, and by
                 // the collar's gap either side.
                 let zb = z_top - RAMP * depth - fit.play;
@@ -287,7 +290,7 @@ impl DeviceFit {
             let top = chi[1] + wall + ts.pads[1];
             outline = poly::union(&outline, &poly::rect(left - EPS, chi[1], right + EPS, top));
         }
-        Parts { shell, cut, tongues, nubs, outline }
+        Parts { shell, cut, tongues, nubs, catches, outline }
     }
 
     /// Between the top tongues, a tab slides halfway into the collar. Upside down, it stops on the rim.
@@ -300,7 +303,7 @@ impl DeviceFit {
         collar: &Shapes,
         vents: &[Vent],
         joint: &mut Joint,
-    ) -> Option<(Solid, Solid)> {
+    ) -> Option<(Solid, Solid, poly::Contour)> {
         let (b, g, wall) = (&self.build, self.fit.collar, self.build.wall);
         let (_, chi) = self.bounds();
         let ihi = chi[1] + shift.y;
@@ -333,7 +336,7 @@ impl DeviceFit {
             })
         });
         let slot = poly::rounded_rect(mid - TAB, low + g - 1.0, mid + TAB, height / 2.0 + 1.0, 0.0);
-        let slot = Solid::prism_z(vec![slot], z_collar - 1.0, reach).labeled("slot");
+        let cut = Solid::prism_z(vec![slot.clone()], z_collar - 1.0, reach).labeled("slot");
         let start = if column { self.z_back } else { foot - lean };
         let lead = TAB_LEAD.min((front - start).min(TAB - g) / 2.0);
         // Only the nose enters the slot. The back may extend along a vent column.
@@ -348,12 +351,12 @@ impl DeviceFit {
         ];
         let tab = Solid::prism_y(vec![plan], low - EPS, tip).labeled("tab");
         if column {
-            return Some((slot, tab));
+            return Some((cut, tab, slot));
         }
         let (y0, y1) = (low - EPS - 1.0, tip + 1.0);
         let behind = vec![[y0, start - 1.0], [y1, start - 1.0], [y1, z_collar - 1.0 + lean], [y0, start]];
         let back = Solid::prism_x(vec![behind], x0 - 1.0, x1 + 1.0).labeled("tab back");
-        Some((slot, Solid::difference(tab, vec![back])))
+        Some((cut, Solid::difference(tab, vec![back]), slot))
     }
 }
 

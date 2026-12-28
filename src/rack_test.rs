@@ -96,7 +96,7 @@ fn each_faceplate_piece_carries_the_panel_code_beside_its_pairing_codes() {
         let (mut lo, mut hi) = (f64::MAX, f64::MIN);
         for stroke in solid.find(name) {
             let Solid::Loft { rings } = stroke else { panic!() };
-            for &[x, ..] in &rings[1] {
+            for &[x, ..] in rings.last().unwrap() {
                 lo = lo.min(x);
                 hi = hi.max(x);
             }
@@ -1401,7 +1401,7 @@ fn a_part_bigger_than_the_bed_says_so() {
     // The collar's raised letters count against the bed and must leave room for the next row.
     let plate = a.parts.iter().find(|p| p.kind == PartKind::Faceplate).unwrap();
     let Solid::Loft { rings } = plate.solid.find("match mark")[0] else { panic!() };
-    let bottom = rings[1][0][1];
+    let bottom = rings.last().unwrap()[0][1];
     let rim = plate.solid.profiles("collar");
     let top = poly::bounds(&rim).unwrap().1[1].max((U - PANEL_GAP) / 2.0);
     let height = top - bottom;
@@ -1427,6 +1427,26 @@ fn lettering_keeps_the_panel_identity_and_rack_fit() {
     let plate = a.parts.iter().find(|p| p.kind == PartKind::Faceplate).unwrap();
     let (_, top) = poly::bounds(&plate.solid.profiles("panel")).unwrap();
     assert_eq!(top[1], (U - PANEL_GAP) / 2.0);
+}
+
+/// Full IDs from existing parts. A different toolchain must still recognize the joint on a printed cage.
+#[test]
+fn printed_codes_survive_rebuilding_a_split_panel_and_a_blank() {
+    let split = rack(&[&["box", "chamfered"]], true);
+    let mut p = Project::default();
+    p.rows[0].devices.push("box".into());
+    p.blanks.push(Blank { model: "box".into(), front: 10.0, back: 0.0, left: 0.0, right: 0.0 });
+    let blank = generate(&p, &models());
+    for (a, i, joint, panel) in [
+        (&split, 0, "e147447d22f57d5c", "c40345d93a757114"),
+        (&split, 1, "96df5a1b6f13d7be", "c40345d93a757114"),
+        (&blank, 0, "e147447d22f57d5c", "10745efacaf2ee8e"),
+    ] {
+        let mark = a.rows[0].devices[i].as_ref().unwrap().mark.as_ref().unwrap();
+        assert_eq!(mark.joint, joint);
+        let id = mark.panel.as_ref().unwrap();
+        assert_eq!((id.id.as_str(), id.piece), (panel, i + 1));
+    }
 }
 
 /// A piece too big for the bed says what of it could go: the ends that run on to the panel's edge as rack ears, and
@@ -1462,6 +1482,34 @@ fn a_part_too_big_says_what_could_go() {
     let (issues, gaps) = too_big(Side::BoltedEar, Side::BoltedEar, blanks, [195.0, 50.0, 256.0]);
     let [(PartKind::Faceplate, Some(1), [false, false], room)] = issues[..] else { panic!("{issues:?}") };
     assert!(near(room, gaps[1] + 15.0), "{issues:?} {gaps:?}");
+}
+
+#[test]
+fn cable_holes_warn_before_cutting_a_catch_or_missing_the_plate() {
+    let models = HashMap::from([("box".into(), Device::boxed([200.0, 30.0, 120.0]))]);
+    let mut p = Project::default();
+    p.rows[0].devices.push("box".into());
+    let hole = |x, y| Hole { model: "box".into(), x, y, diameter: 12.0 };
+    let base = generate(&p, &models);
+    let seam = base.rows[0].seams[0];
+    // The last two are intentional, one inside the plate and one open at the top edge.
+    p.holes = vec![
+        hole(71.0, 36.0),
+        hole(0.0, 100.0),
+        hole(0.0, 15.0),
+        hole(0.0, 36.0),
+        hole(seam, 15.0),
+        hole(150.0, 15.0),
+        hole(150.0, 36.0),
+    ];
+    let a = generate(&p, &models);
+    let expected =
+        [CableConflict::Catch, CableConflict::Miss, CableConflict::Miss, CableConflict::Slot, CableConflict::Joint];
+    let actual = a.warnings.iter().map(|w| &w.issue).collect::<Vec<_>>();
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for (hole, conflict) in expected.into_iter().enumerate() {
+        assert_eq!(actual[hole], &Issue::CableHole { hole, conflict });
+    }
 }
 
 /// A hole stays between the rails, whatever the rack: put past one, all of it moves in to meet it, and no further.

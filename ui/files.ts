@@ -8,7 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACO_GLTF_CONFIG, DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
-import type { PartMesh } from './engine/engine.ts';
+import type { ExportPart, PartMesh } from './engine/engine.ts';
 import type { Doc, Size } from './studio.svelte.ts';
 
 export const MODEL_FILES = '.glb,.stl';
@@ -75,7 +75,7 @@ export function stl({ positions, indices, bed, size }: PartMesh, said: string): 
 }
 
 /** A part keeps its basename in both formats, even where different names make the same slug. */
-export function packParts(parts: { mesh: PartMesh; name: string; header: string }[], settings: string) {
+export function packParts(parts: { mesh: ExportPart; name: string; header: string }[], settings: string) {
   const files: Record<string, Uint8Array> = { 'settings.txt': strToU8(settings) };
   for (const { mesh, name: title, header } of parts) {
     const base = slug(title);

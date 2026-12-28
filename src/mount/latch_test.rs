@@ -366,7 +366,7 @@ fn a_tight_panel_thins_the_collar() {
     for letter in letters {
         let Solid::Loft { rings } = letter else { panic!() };
         assert!(rings[0].iter().all(|p| p[1] < rim), "a mark through {thick} mm of collar");
-        assert!(rings[1].iter().all(|p| p[1] < bottom));
+        assert!(rings.last().unwrap().iter().all(|p| p[1] < bottom));
     }
 }
 
