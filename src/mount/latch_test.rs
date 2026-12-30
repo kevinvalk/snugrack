@@ -523,15 +523,10 @@ fn a_tongue_leads_in_at_its_front() {
         assert_eq!((leads.len(), tongues.len()), (4, 4));
         for (lead, tongue) in leads.into_iter().zip(tongues) {
             let Solid::Extrude { axis: Axis::X, contours, .. } = lead else { panic!("a lead-in along x") };
-            // In (y, z): where its slope crosses the front, and that it leans at 45 degrees.
-            let slope = &contours[0];
-            let front = -p.build.plate;
-            let crossing = slope.windows(2).find_map(|w| {
-                let ([y0, z0], [y1, z1]) = (w[0], w[1]);
-                let lean = ((y1 - y0).abs() - (z1 - z0).abs()).abs() < 1e-9 && y0 != y1;
-                (lean && (z0 - front) * (z1 - front) <= 0.0).then(|| y0 + (y1 - y0) * (front - z0) / (z1 - z0))
-            });
-            let y = crossing.expect("a 45-degree slope across the front");
+            let (y, _) = poly::crossings(contours, 0, -p.build.plate)
+                .into_iter()
+                .find(|(_, slope)| (slope.abs() - 1.0).abs() < 1e-9)
+                .expect("a 45-degree slope across the front");
             // The tongue's free end: its inner face there is the one nearest the device.
             let s = if tongue[0][1] > m.shift.y + 15.0 { 1.0 } else { -1.0 };
             let at = full(&fit).at.concat();
