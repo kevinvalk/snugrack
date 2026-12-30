@@ -3,35 +3,58 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          # The library job pushes a new commit after its workflow starts.
+          ref: ${{ inputs.revision || github.sha }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
       - run: npm ci
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run check
       # Without PrusaSlicer on the runner, the e2e checks every part but doesn't slice it.
       - run: npm run e2e
       # The e2e built the site it checked: from main, that's what goes live.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           path: target/e2e/dist
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: check
+    if: github.ref == 'refs/heads/main'
+    needs: [rust, check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -40,7 +63,6 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
-    concurrency: pages
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
