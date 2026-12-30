@@ -120,31 +120,51 @@ def products():
 def main():
     started = time.monotonic()
     existing = json.loads(LIBRARY.read_text()) if LIBRARY.exists() else []
-    # Keep a front set by hand for an unnamed mesh only as long as the model itself is unchanged.
-    fronts = {e["glb"]: e["front"] for e in existing if "front" in e}
-    entries = []
+    # A missing store page need not mean the model is gone. We only add or update devices.
+    devices, others = {}, []
+    for entry in existing:
+        if entry["manufacturer"] == "Ubiquiti" and "model" in entry:
+            devices[entry["model"]] = entry
+        else:
+            others.append(entry)
+
+    found = set()
     for category, specs in products():
         try:
             p = json.loads(get(specs))["pageProps"]["product"]
             page = get(f"https://store.ui.com/{p['storeId']}/en/products/{p['slug']}")
-        except urllib.error.HTTPError as e:  # not in the store (any more)
+        except urllib.error.HTTPError as e:
+            if e.code not in (404, 410):
+                raise
+            e.close()
             print(f"{specs}: {e}")
             continue
         # The page links other products' models too: only this one's id will do.
-        glb = re.search(rf"https://cdn\.ecomm\.ui\.com/products/{p['id']}/[\w-]+\.glb", page)
+        glb = re.search(rf"https://cdn\.ecomm\.ui\.com/products/{re.escape(p['id'])}/[\w-]+\.glb", page)
         if not glb:
             continue
-        entry = {"name": p["title"], "manufacturer": "Ubiquiti", "model": p["name"], "category": category,
-                 "glb": glb[0]}
-        if side := front(get(glb[0], glb=True)) or fronts.get(glb[0]):
+        model = p["name"]
+        if not model or not p["title"] or model in found:
+            raise ValueError(f"Missing name or duplicate model at {specs}")
+        found.add(model)
+        previous = devices.get(model)
+        if previous is not None and previous["glb"] == glb[0]:
+            previous.update(name=p["title"], category=category)
+            continue
+        entry = {"name": p["title"], "manufacturer": "Ubiquiti", "model": model, "category": category, "glb": glb[0]}
+        if side := front(get(glb[0], glb=True)):
             entry["front"] = side
-        entries.append(entry)
-        print(f"{p['name']}: {glb[0]} {side or ''}")
-    others = [e for e in existing if e["manufacturer"] != "Ubiquiti"]
-    entries = others + sorted(entries, key=lambda e: (e["category"], e["name"]))
+        devices[model] = entry
+        print(f"{model}: {glb[0]}")
+
+    if not found:
+        raise ValueError("No Ubiquiti model links found")
+    entries = others + sorted(devices.values(), key=lambda e: (e["category"], e["name"]))
+    if len({e["glb"] for e in entries}) != len(entries):
+        raise ValueError("Two devices link to the same model")
     # A line each, so a refresh's diff shows what changed.
     LIBRARY.write_text("[\n" + ",\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n]\n")
-    print(dict(Counter(e["category"] for e in entries[len(others):])), f"in {time.monotonic() - started:.0f} s")
+    print(dict(Counter(e["category"] for e in devices.values())), f"in {time.monotonic() - started:.0f} s")
 
 
 if __name__ == "__main__":

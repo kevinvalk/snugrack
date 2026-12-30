@@ -8,15 +8,13 @@ imports it as if dropped in, facing that way, or else the way a GLB does by defa
 
 ## Refresh
 
-```sh
-python3 library/unifi.py
-```
+Every Monday at 04:17 UTC, **Update the device library** runs `python3 library/unifi.py`. You can also run it from
+Actions on `main`. If `public/library.json` changes, the job pushes just that file to `main` and calls CI on the new
+commit. If the checks pass, CI deploys the build it tested.
 
-It takes about 11 minutes, a second between requests, and rewrites the Ubiquiti entries; others stay as they are. It
-walks the categories in `CATEGORIES` on techspecs.ui.com, reads each product's store page for its model's link, and
-keeps those that have one: in November 2026, 14 cloud gateways, 58 switches, 6 storage and 7 internet products, 13
-NVRs and Cloud Keys, 6 door access hubs, and 9 UPSes, power distribution and surge protection units. Ubiquiti's power
-supplies and PoE injectors have no models.
+The script walks `CATEGORIES` on techspecs.ui.com and looks for each product's model on its store page, a second
+between requests. We keep devices that disappear from the store and any corrections to how a model faces while its
+link stays the same.
 
 To find a model's front, it reads only the start of its GLB, the JSON that names its parts, and lets each part vote
 for the side it's on: drive bays and screens for the front, fans and power sockets against, ports and lights a little
@@ -31,6 +29,6 @@ theirs is in this repository or served by the app.
 
 ## Remove
 
-Delete `library/`, `public/library.json` and `ui/Library.svelte`; the `Library` and `LibraryBig` imports, `<Library />`
-and From library… lines in `ui/RackPanel.svelte`; the library test in `e2e.test.ts`; and the Device library paragraph
-of the README.
+Delete `library/`, `public/library.json`, `.github/workflows/library.yml` and `ui/Library.svelte`. Remove `workflow_call`
+and the checkout `ref` from `ci.yml`, the library from `ui/RackPanel.svelte`, its test from `e2e.test.ts` and the
+Device library paragraph from the README.

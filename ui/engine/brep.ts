@@ -129,7 +129,7 @@ function build(job: Job): Built | Finished | Why | { step: string } {
 
     const mill = job.bed === 'mill';
     const whole = 'base' in job
-      ? k.cutAll(k.fromBREPBinary(job.base), evaluate(JSON.parse(job.holes)))
+      ? k.cutAll(k.fromBREPBinary(job.base), evaluate(JSON.parse(job.holes), true))
       : one(evaluate(JSON.parse(job.tree), mill));
     const solids = k.getSubShapes(k.unifySameDomain(whole), 'solid');
     if (solids.length !== 1) throw new Error(`The CAD kernel built ${solids.length} pieces of this part, not one.`);
@@ -241,16 +241,16 @@ function welded({ positions, indices }: { positions: Float32Array; indices: Uint
 const one = (shapes: ShapeHandle[]) => (shapes.length === 1 ? shapes[0] : k.fuseAll(shapes));
 
 /** The shapes whose union `s` is: they stay apart until something needs them as one, and cut all at once. */
-function evaluate(s: Solid, mill = false): ShapeHandle[] {
-  const shapes = (child: Solid) => evaluate(child, mill);
+function evaluate(s: Solid, exact: boolean): ShapeHandle[] {
+  const shapes = (child: Solid) => evaluate(child, exact);
   switch (s.op) {
     case 'extrude':
-      return prism(s, mill);
+      return prism(s, exact);
     case 'loft':
       return [loft(s.rings)];
     case 'revolve': {
       // Turned round y, which then becomes z.
-      const turned = sketched((wire) => k.revolve(k.makeFace(wire(s.contour)), { point: v([0, 0]), direction: v([0, 1]) }, 2 * Math.PI), mill);
+      const turned = sketched((wire) => k.revolve(k.makeFace(wire(s.contour)), { point: v([0, 0]), direction: v([0, 1]) }, 2 * Math.PI), exact);
       return [k.translate(k.transform(turned, AXIS.x), s.at[0], s.at[1], 0)];
     }
     case 'union':
@@ -267,7 +267,7 @@ function evaluate(s: Solid, mill = false): ShapeHandle[] {
 // Prism profiles use cyclic axes: X -> (y, z), Y -> (z, x). Row-major, three by four.
 const AXIS = { x: [0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0], y: [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0] };
 
-function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>, mill: boolean): ShapeHandle[] {
+function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>, exact: boolean): ShapeHandle[] {
   // An outline that runs out to a point and back the same way encloses nothing there.
   const spikeless = (c: P2[]) => {
     c = [...c];
@@ -288,16 +288,16 @@ function prism({ axis, contours, lo, hi }: Extract<Solid, { op: 'extrude' }>, mi
     const solid = sketched((wire) => {
       const face = mine.length ? k.addHolesInFace(k.makeFace(wire(o)), mine.map(wire)) : k.makeFace(wire(o));
       return k.extrude(face, 0, 0, hi - lo);
-    }, mill);
+    }, exact);
     const moved = k.translate(solid, 0, 0, lo);
     return axis === 'z' ? moved : k.transform(moved, AXIS[axis]);
   });
 }
 
 // If a sketch fails at a cusp, the original chords still describe the outline.
-function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle, mill = false): ShapeHandle {
-  const sketch = (c: P2[]) => k.makeWire(fit(c, mill).map((s) => (s.m ? k.makeArcEdge(v(s.a), v(s.m), v(s.b)) : k.makeLineEdge(v(s.a), v(s.b)))));
-  if (mill) return build(sketch);
+function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle, exact: boolean): ShapeHandle {
+  const sketch = (c: P2[]) => k.makeWire(fit(c, exact).map((s) => (s.m ? k.makeArcEdge(v(s.a), v(s.m), v(s.b)) : k.makeLineEdge(v(s.a), v(s.b)))));
+  if (exact) return build(sketch);
   try {
     const solid = build(sketch);
     if (k.isValid(solid)) return solid;
@@ -310,7 +310,7 @@ function sketched(build: (wire: (c: P2[]) => ShapeHandle) => ShapeHandle, mill =
 const polyline = (c: number[][]) => k.makeWire(c.map((p, i) => k.makeLineEdge(v(p), v(c[(i + 1) % c.length]))));
 
 /** A sketch back from an outline: its points, chords of what it stands for, as lines and arcs, each as long as fits. */
-function fit(points: P2[], mill: boolean): Segment[] {
+function fit(points: P2[], exact: boolean): Segment[] {
   const c = points.filter((p, i) => dist(p, points[(i + 1) % points.length]) > 1e-6);
   const n = c.length;
   const at = (i: number) => c[((i % n) + n) % n];
@@ -335,7 +335,7 @@ function fit(points: P2[], mill: boolean): Segment[] {
     let sign = 0;
     for (let q = i; q <= j; q++) {
       const mid = [(at(q)[0] + at(q + 1)[0]) / 2, (at(q)[1] + at(q + 1)[1]) / 2];
-      if (Math.abs(dist(at(q), o) - r) > (mill ? 1e-6 : ARC) || (q < j && Math.abs(dist(mid, o) - r) > ARC)) return null;
+      if (Math.abs(dist(at(q), o) - r) > (exact ? 1e-6 : ARC) || (q < j && Math.abs(dist(mid, o) - r) > ARC)) return null;
       const t = q > i && q < j ? Math.sign(turn(q)) : 0;
       if (sign && t && t !== sign) return null;
       sign ||= t;
@@ -347,9 +347,9 @@ function fit(points: P2[], mill: boolean): Segment[] {
     return [o[0] + r * Math.cos((from + to) / 2), o[1] + r * Math.sin((from + to) / 2)];
   };
   // The sharpest turn of a slot can be halfway through an arc, leaving one or two chords at the seam.
-  // Machined outlines already start on a segment boundary. On scanned outlines find the sharpest corner.
+  // Cable holes and machined outlines already start on a segment boundary.
   let start = 0;
-  if (!mill) {
+  if (!exact) {
     for (let i = 1; i < n; i++) if (Math.abs(turn(i)) > Math.abs(turn(start))) start = i;
   }
   const out: Segment[] = [];
@@ -357,7 +357,8 @@ function fit(points: P2[], mill: boolean): Segment[] {
     let j = i + 1;
     while (j < start + n && line(i, j + 1)) j++;
     let m: P2 | null = null;
-    let end = Math.min(start + n, i + n - 1);
+    // On a circle we need at least three chords left to fit the closing arc.
+    let end = Math.min(start + n, i + n - (exact ? 3 : 1));
     for (; end > Math.max(j, i + 2) && !(m = arc(i, end)); end--);
     if (m) out.push({ a: at(i), m, b: at(end) }), (i = end);
     else out.push({ a: at(i), b: at(j) }), (i = j);

@@ -23,7 +23,9 @@ just its size, and lays out a whole rack of them at once.
 2. **Check the warnings.** A device that doesn't fit its panel, or has no room for the latch, says so and why. Set
    your **Printer bed** under Rack: a part too big for it, even turned or across it, says so too. **Faceplate pieces**
    cuts each panel's faceplate into one piece per device, or as few as fit the bed, neighbors sharing a piece where
-   they fit on it together. A cable hole can open onto an edge. Check any warning about a catch, locating slot
+   they fit on it together. Use **Hole** to cut through the faceplate. Unlink **Width** and **Height** with the
+   chain button to make a horizontal or vertical slot. Both sizes include the round ends. Equal sizes link again.
+   A cable hole can open onto an edge. Check any warning about a catch, locating slot
    or joint before printing. Holes and device dimensions apply to every copy of that model.
 3. **Export parts** downloads printable parts as STLs. Print faceplates front down and cages back down, without
    supports. Tune the clearances under Fit after a test print. If a device is left out, **Available parts**
@@ -171,8 +173,8 @@ npx playwright install --only-shell chromium   # once, and after each Playwright
 npm run e2e                                    # the app in a browser, down to exported parts
 ```
 
-CI runs these on every push, and publishes `main` to GitHub Pages: every commit there is a release, versioned by when it
-was made (`YYYY.MM.DD.HHmm`, Amsterdam time), which shows next to the logo. The e2e builds its own copy of the app in
+CI runs on every push, canceling an earlier run on the same branch. It publishes passing builds of `main` to GitHub
+Pages. The commit time (`YYYY.MM.DD.HHmm`, Amsterdam time) shows next to the logo. The e2e builds its own copy in
 `target/e2e`, so it runs beside `npm run dev`, and leaves screenshots and STLs in `test-results/`; with PrusaSlicer
 installed (or `PRUSASLICER` pointing at it) it slices the test parts on a large virtual bed. The tests sample
 extrusions against the previous layer at the vent and latch and check the groove on a split 2U faceplate.

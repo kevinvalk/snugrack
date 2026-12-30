@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { BookOpen, Box, Circle, FilePlus, HardDrive, LibraryBig, Plug, Plus, Rows3, Server, Trash2, TriangleAlert, Upload } from '@lucide/svelte';
+  import { BookOpen, Box, FilePlus, HardDrive, LibraryBig, Plug, Plus, Rows3, Server, Trash2, TriangleAlert, Upload } from '@lucide/svelte';
   import Library from './Library.svelte';
   import { MODEL_FILES } from './files.ts';
   import { describe, rowNumber, studio, type Place, type Selection } from './studio.svelte.ts';
@@ -155,7 +155,16 @@
   {#if holes.length}
     <ul class="pl-4">
       {#each holes as hole, h}
-        {#snippet holeName()}<Circle size={16} /> Hole {h + 1} <span class="text-muted">⌀ {hole.diameter} mm</span>{/snippet}
+        {#snippet holeName()}
+          {@const size = hole.width === hole.height ? `⌀ ${hole.width}` : `${hole.width} × ${hole.height}`}
+          <span class="grid size-4 shrink-0 place-items-center" aria-hidden="true">
+            <span class={['rounded-full border-2', hole.width === hole.height ? 'size-3.5' : hole.width > hole.height ? 'h-2 w-4' : 'h-4 w-2']}></span>
+          </span>
+          Hole {h + 1}
+          <span class="ml-auto truncate text-xs font-normal text-muted" title="{size} mm">
+            {size} <span class="group-hover:sr-only group-focus-within:sr-only">mm</span>
+          </span>
+        {/snippet}
         <li>{@render node({ row: r, device: d, hole: h }, holeName)}</li>
       {/each}
     </ul>

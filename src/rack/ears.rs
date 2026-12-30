@@ -14,7 +14,7 @@ pub(super) fn slots(x: f64, units: u32) -> Vec<poly::Contour> {
     let [first, _, last] = RAIL_HOLES;
     let bottom = -(units as f64) * U / 2.0;
     let ys = (0..units).flat_map(|u| [first, last].map(|h| bottom + u as f64 * U + h));
-    ys.map(|y| poly::stadium(x - EAR_SLOT / 2.0, x + EAR_SLOT / 2.0, y, EAR_HOLE / 2.0)).collect()
+    ys.map(|y| poly::stadium([x, y], EAR_HOLE + EAR_SLOT, EAR_HOLE)).collect()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Tsify)]
@@ -216,7 +216,7 @@ impl RackEars {
                     let outlines = if self.pad_length > 0.0 {
                         vec![poly::rounded_rect(x0, y - h, x1, y + h, self.pad_radius)]
                     } else {
-                        centers.map(|x| poly::stadium(x - 1.0, x + 1.0, y, h)).into()
+                        centers.map(|x| poly::stadium([x, y], self.pad_width + 2.0, self.pad_width)).into()
                     };
                     let island = Solid::prism_z(outlines, -pad, 0.0).labeled("recess pad");
                     if !self.fdm {

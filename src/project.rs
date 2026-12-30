@@ -18,7 +18,7 @@ pub struct Project {
     pub rows: Vec<Row>,
     pub fit: Fit,
     pub build: Build,
-    /// Round holes for cables, straight through the faceplate, each with the device it's for.
+    /// Cable holes through the faceplate, each with the device it's for.
     pub holes: Vec<Hole>,
     /// Devices behind a blank faceplate, such as power supplies, with room in their cages for their cables.
     pub blanks: Vec<Blank>,
@@ -137,7 +137,9 @@ pub struct Hole {
     /// Its center in the device's frame: across from the device's middle, to the right, and up from its bottom.
     pub x: f64,
     pub y: f64,
-    pub diameter: f64,
+    /// Overall dimensions. Equal sides give a circle, unequal sides a slot with round ends.
+    pub width: f64,
+    pub height: f64,
 }
 
 /// A device behind a blank faceplate, such as a power supply, with room in its cage for its cables: their plugs,

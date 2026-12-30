@@ -214,7 +214,8 @@ pub enum CableConflict {
 pub struct CableHole {
     pub x: f64,
     pub y: f64,
-    pub diameter: f64,
+    /// The cut about its center, for picking and dragging.
+    pub outline: poly::Contour,
     /// Where we can drag its center without opening onto a rail.
     pub span: [f64; 2],
 }
@@ -637,35 +638,37 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
             let placed = devices[*i].as_mut().unwrap();
             let holes = p.holes.iter().filter(|h| h.model == row.devices[*i]);
             for (hole, h) in holes.enumerate() {
-                let r = h.diameter / 2.0;
-                let limit = ((rails - h.diameter) / 2.0).max(0.0);
+                let limit = ((rails - h.width) / 2.0).max(0.0);
                 let x = (x + h.x).clamp(-limit, limit);
                 let y = m.shift.y + h.y;
-                placed.holes.push(CableHole { x, y: middle + y, diameter: h.diameter, span: [-limit, limit] });
-                if r <= 0.0 {
+                let outline = poly::stadium([0.0, 0.0], h.width, h.height);
+                placed.holes.push(CableHole { x, y: middle + y, outline: outline.clone(), span: [-limit, limit] });
+                if outline.is_empty() {
                     continue;
                 }
-                cables.push((x, y, r));
-                let cut = |lo: f64, hi: f64| (x - x.clamp(lo, hi)).hypot(y - y.clamp(y0, y1)) < r;
+                let cut = |lo: f64, hi: f64| {
+                    !poly::intersection(&outline, &poly::rect(lo - x, y0 - y, hi - x, y1 - y)).is_empty()
+                };
                 // The keeper extends half a wall past the room reserved for the clip.
                 let keeper = joint + p.build.wall / 2.0;
                 let near_joint = |p: &Piece| {
                     let (lo, hi) = p.extent;
                     (p.ribs.0 && cut(lo, lo + keeper)) || (p.ribs.1 && cut(hi - keeper, hi))
                 };
-                let conflict = if h.diameter > rails {
+                let conflict = if h.width > rails {
                     Some(CableConflict::Rails)
                 } else if !pieces.iter().any(|p| cut(p.extent.0, p.extent.1)) {
                     Some(CableConflict::Miss)
                 } else {
                     modules
                         .iter()
-                        .find_map(|(_, center, m)| m.cable_conflict([x - center, y], r))
+                        .find_map(|(_, center, m)| m.cable_conflict(&outline, [x - center, y]))
                         .or_else(|| pieces.iter().any(near_joint).then_some(CableConflict::Joint))
                 };
                 if let Some(conflict) = conflict {
                     warn(Some(*i), Issue::CableHole { hole, conflict });
                 }
+                cables.push((x, y, h.width / 2.0, outline));
             }
         }
         // An empty row stays one plate. Without devices we couldn't tell its pieces apart.
@@ -768,9 +771,8 @@ pub fn generate(p: &Project, models: &HashMap<String, Device>) -> Assembly {
                 add.extend(webs([left, End::Bare(bare.1)], (y0, y1), &p.build));
             }
             // Holes go straight through all of the piece, collar, ribs, posts and a tongue reaching past its edge too.
-            let reached = cables.iter().filter(|(x, _, r)| x + r > reach0 && x - r < reach1);
-            let holes: Vec<_> =
-                reached.map(|&(x, y, r)| poly::arc([local(x), y], r, 0.0, 360.0)[1..].to_vec()).collect();
+            let reached = cables.iter().filter(|(x, _, w, _)| x + w > reach0 && x - w < reach1);
+            let holes: Vec<_> = reached.flat_map(|(x, y, _, c)| poly::translate(c, local(*x), *y)).collect();
             let through = z_collar.min(-size[2]) - 1.0;
             let holes = (!holes.is_empty()).then(|| Solid::prism_z(holes, through, 1.0).labeled("cable holes"));
             let solid = Solid::difference(Solid::union(add), cut);

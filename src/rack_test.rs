@@ -1030,8 +1030,9 @@ fn holes_cut_straight_through() {
     let ear = bare.parts.iter().find(|p| p.kind == PartKind::LeftEar).unwrap();
     let seam = ear.origin[0] + prisms(&ear.solid, "panel")[0].3.1[0];
     let o = bare.rows[0].devices[0].as_ref().unwrap().origin;
-    let hole = |x: f64, y: f64, diameter| Hole { model: "box".into(), x: x - o[0], y: y - U - o[1], diameter };
-    p.holes = vec![hole(0.0, 20.0, 10.0), hole(seam, 10.0, 6.0), hole(seam + 5.5, 25.0, 10.0)];
+    let hole =
+        |x: f64, y: f64, width, height| Hole { model: "box".into(), x: x - o[0], y: y - U - o[1], width, height };
+    p.holes = vec![hole(0.0, 20.0, 10.0, 10.0), hole(seam, 10.0, 6.0, 12.0), hole(seam + 5.5, 25.0, 10.0, 4.0)];
     let a = generate(&p, &models());
     let holes = |part: &Part| part.holes.as_ref().map_or(Vec::new(), |holes| prisms(holes, "cable holes"));
     let cut: Vec<_> = a.parts.iter().map(|part| (part.kind, holes(part))).collect();
@@ -1042,6 +1043,15 @@ fn holes_cut_straight_through() {
     };
     assert_eq!((mine.len(), ear.len(), none.len()), (3, 2, 0));
     let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    for (hole, (.., outline, (lo, hi))) in p.holes.iter().zip(mine) {
+        assert!(near((hi[0] - lo[0]) / 2.0, hole.width / 2.0) && near((hi[1] - lo[1]) / 2.0, hole.height / 2.0));
+        let r = hole.width.min(hole.height) / 2.0;
+        for &[x, y] in outline {
+            let dx = (x - (lo[0] + hi[0]) / 2.0).abs() - (hole.width / 2.0 - r);
+            let dy = (y - (lo[1] + hi[1]) / 2.0).abs() - (hole.height / 2.0 - r);
+            assert!(near(dx.max(0.0).hypot(dy.max(0.0)), r));
+        }
+    }
     let (z0, z1, _, (lo, hi)) = &mine[0];
     let [x, y, _] = a.parts[0].origin;
     assert!(
@@ -1208,7 +1218,8 @@ fn random_racks_always_design() {
                     model: format!("m{}", rand(0.0, 3.0) as usize),
                     x: rand(-300.0, 300.0),
                     y: rand(-10.0, 100.0),
-                    diameter: rand(0.0, 40.0),
+                    width: rand(0.0, 40.0),
+                    height: rand(0.0, 40.0),
                 })
                 .collect(),
             blanks: (0..3)
@@ -1489,9 +1500,10 @@ fn cable_holes_warn_before_cutting_a_catch_or_missing_the_plate() {
     let models = HashMap::from([("box".into(), Device::boxed([200.0, 30.0, 120.0]))]);
     let mut p = Project::default();
     p.rows[0].devices.push("box".into());
-    let hole = |x, y| Hole { model: "box".into(), x, y, diameter: 12.0 };
+    let hole = |x, y| Hole { model: "box".into(), x, y, width: 12.0, height: 12.0 };
     let base = generate(&p, &models);
     let seam = base.rows[0].seams[0];
+    // Both slots start in the opening. Only the longer one reaches a catch.
     // The last two are intentional, one inside the plate and one open at the top edge.
     p.holes = vec![
         hole(71.0, 36.0),
@@ -1499,12 +1511,14 @@ fn cable_holes_warn_before_cutting_a_catch_or_missing_the_plate() {
         hole(0.0, 15.0),
         hole(0.0, 36.0),
         hole(seam, 15.0),
+        Hole { width: 4.0, height: 26.0, ..hole(-71.0, 24.0) },
+        Hole { width: 4.0, height: 8.0, ..hole(71.0, 24.0) },
         hole(150.0, 15.0),
         hole(150.0, 36.0),
     ];
     let a = generate(&p, &models);
-    let expected =
-        [CableConflict::Catch, CableConflict::Miss, CableConflict::Miss, CableConflict::Slot, CableConflict::Joint];
+    use CableConflict::*;
+    let expected = [Catch, Miss, Miss, Slot, Joint, Catch, Miss];
     let actual = a.warnings.iter().map(|w| &w.issue).collect::<Vec<_>>();
     assert_eq!(actual.len(), expected.len(), "{actual:?}");
     for (hole, conflict) in expected.into_iter().enumerate() {
@@ -1520,7 +1534,7 @@ fn holes_stay_between_the_rails() {
         let mut p = Project { rack, rows, ..Project::default() };
         let rails = rack.dimensions(Project::default().rails).rail_opening / 2.0;
         let o = generate(&p, &models()).rows[0].devices[0].as_ref().unwrap().origin;
-        let hole = |x: f64| Hole { model: "box".into(), x: x - o[0], y: 15.0, diameter: 10.0 };
+        let hole = |x: f64| Hole { model: "box".into(), x: x - o[0], y: 15.0, width: 10.0, height: 4.0 };
         p.holes = vec![hole(rails), hole(-rails - 20.0), hole(0.0)];
         let a = generate(&p, &models());
         let cut =

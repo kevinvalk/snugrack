@@ -217,6 +217,8 @@ class Studio {
       // Racks saved before the rail gap was configurable always used 2 mm.
       fit: fill({ ...defaults.fit, rail: 2 }, p.fit),
       build: fill(defaults.build, p.build),
+      holes: (p.holes ?? []).map(({ diameter, ...hole }: Hole & { diameter?: number }) =>
+        diameter === undefined ? hole : { ...hole, width: diameter, height: diameter }),
       // A blank faceplate's room was in front only, as `room`.
       blanks: (p.blanks ?? []).map(({ room = 0, ...b }: Partial<Blank> & { model: string; room?: number }) => ({ front: room, back: 0, left: 0, right: 0, ...b })),
     });
@@ -473,7 +475,7 @@ class Studio {
   /** A hole for a cable through the faceplate, in the device's frame: `x` from its middle, `y` up from its bottom. */
   addHole(at: Place, x: number, y: number) {
     const model = this.doc!.project.rows[at.row].devices[at.device];
-    this.doc!.project.holes.push({ model, x: round(x), y: round(y), diameter: 10 });
+    this.doc!.project.holes.push({ model, x: round(x), y: round(y), width: 10, height: 10 });
     this.selection = { ...at, hole: this.holes(at).length - 1 };
   }
 

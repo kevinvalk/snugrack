@@ -249,10 +249,19 @@ pub fn sided_rect(x0: f64, y0: f64, x1: f64, y1: f64, left: f64, right: f64) -> 
         .collect()
 }
 
-/// Slot with round ends between two centers on a horizontal line.
-pub fn stadium(x0: f64, x1: f64, y: f64, r: f64) -> Contour {
-    let mut c = arc([x1, y], r, -90.0, 180.0);
-    c.extend(arc([x0, y], r, 90.0, 180.0));
+/// A circle or a slot with semicircular ends, measured tip to tip.
+pub fn stadium([x, y]: P2, width: f64, height: f64) -> Contour {
+    let r = width.min(height) / 2.0;
+    if r <= 0.0 {
+        return Vec::new();
+    }
+    if width == height {
+        return arc([x, y], r, 0.0, 360.0)[1..].to_vec();
+    }
+    let (dx, dy) = (width / 2.0 - r, height / 2.0 - r);
+    let start = if width > height { -90.0 } else { 0.0 };
+    let mut c = arc([x + dx, y + dy], r, start, 180.0);
+    c.extend(arc([x - dx, y - dy], r, start + 180.0, 180.0));
     c
 }
 

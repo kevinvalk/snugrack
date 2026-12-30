@@ -556,13 +556,14 @@ pub struct Module {
 }
 
 impl Module {
-    pub fn cable_conflict(&self, at: P2, radius: f64) -> Option<CableConflict> {
-        let touches = |c: &Contour| poly::distance(c, at) < radius || poly::inside(std::slice::from_ref(c), at);
+    pub fn cable_conflict(&self, outline: &Contour, [x, y]: P2) -> Option<CableConflict> {
+        let hole = poly::translate(outline, x, y);
+        let touches = |c: &Contour| !poly::intersection(c, &hole).is_empty();
         if self.catches.iter().any(touches) {
             Some(CableConflict::Catch)
         } else if self.slot.as_ref().is_some_and(touches) {
             Some(CableConflict::Slot)
-        } else if poly::inside(&self.opening, at) && poly::distance(&self.opening, at) >= radius {
+        } else if poly::difference(&hole, &self.opening).is_empty() {
             Some(CableConflict::Miss)
         } else {
             None

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, FlipVertical2, RotateCcw, RotateCw, Ruler, SquareMousePointer, Trash2 } from '@lucide/svelte';
+  import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, FlipVertical2, Link, RotateCcw, RotateCw, Ruler, SquareMousePointer, Trash2, Unlink } from '@lucide/svelte';
   import { describe, partName, pieceName, rackEars, rowNumber, sameEars, studio } from './studio.svelte.ts';
-  import type { Align, Front, Mark, RackEars, RackWidth, Side } from './wasm/snugrack.js';
+  import type { Align, Front, Hole, Mark, RackEars, RackWidth, Side } from './wasm/snugrack.js';
 
   const FRONTS: Record<Front, string> = { flush: 'Flush', lip: 'Behind a lip', blank: 'Behind a blank faceplate' };
   const SIDES: Record<Side, string> = { ear: 'Rack ear', boltedEar: 'Rack ear, clipped on', joiner: 'Joiner', plain: 'Plain' };
@@ -15,6 +15,8 @@
   const RACKS = { inch19: '19″ (EIA-310)', inch10: '10″', fit: 'Fit the devices', custom: 'Custom' };
 
   let trueLength = $state(0);
+  let unlinked = $state.raw<Hole | null>(null);
+  let editingX = $state.raw<{ hole: Hole; x: number } | null>(null);
   let query = $state('');
   const prefix = $derived(query.toUpperCase().replace(/\s/g, ''));
   const codes = $derived(studio.design?.rows.flatMap(({ devices }, row) =>
@@ -106,14 +108,16 @@
   obj: Record<string, any>,
   key: string,
   step: number,
-  { hint, suffix = 'mm', commit, min = 0 }: { hint?: string; suffix?: string; commit?: (v: number) => void | Promise<void>; min?: number | null } = {},
+  { hint, suffix = 'mm', commit, min = 0, paired }: {
+    hint?: string; suffix?: string; commit?: (v: number) => void | Promise<void>; min?: number | null; paired?: boolean;
+  } = {},
 )}
   <div class="relative">
-    <label class={field} title={hint}>
+    <label class={paired ? 'grid grid-cols-1 gap-1' : field} title={hint}>
       {label}
-      <span>
+      <span class:relative={paired}>
         <input
-          class={number}
+          class={paired ? 'input w-full pr-9 tabular-nums' : number}
           type="number"
           {step}
           {min}
@@ -128,7 +132,7 @@
             if (input.value === value) input.value = String(obj[key]);
           }}
         />
-        <span class={unit}>{suffix}</span>
+        <span class={paired ? 'pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs text-muted' : unit}>{suffix}</span>
       </span>
     </label>
     {@render back(label, obj, key, (v) => `${v} ${suffix}`)}
@@ -222,21 +226,60 @@
     {@const model = id ? studio.doc.models[id] : undefined}
     {@const blank = id ? project.blanks.find((b) => b.model === id) : undefined}
     {@const copies = id ? project.rows.flatMap((r) => r.devices).filter((other) => other === id).length : 0}
-    {#if copies > 1}
-      <p class="mb-2 text-muted">Model settings and cable holes apply to {copies === 2 ? 'both copies' : `all ${copies} copies`}.</p>
+    {@const shared = copies > 1 ? (copies === 2 ? 'both copies' : `all ${copies} copies`) : ''}
+    {#if shared && !hole}
+      <p class="mb-2 text-muted">Model settings and cable holes apply to {shared}.</p>
     {/if}
     {#if s && d != null && hole}
       {@const placed = studio.design?.rows[s.row]?.devices[d]}
       {@const cut = placed?.holes[s.hole!]}
-      <section class={section}>
-        <h2 class={heading}>Hole {s.hole! + 1}</h2>
-        <p class="mb-1 text-muted">For {model?.name ?? 'its device'}: it goes wherever the device does. Drag it in the view to move it.</p>
-        {#if studio.current && placed && cut && Math.abs(cut.x - placed.origin[0] - hole.x) > 0.001}
-          <p class="text-warn">Shifted to X {+(cut.x - placed.origin[0]).toFixed(2)} mm to stay between the rails.</p>
-        {/if}
-        {@render num('X', hole, 'x', 0.5, { hint: 'From the device’s middle to the hole’s center, to the right; to the left is negative', min: null })}
-        {@render num('Y', hole, 'y', 0.5, { hint: 'From the device’s bottom up to the hole’s center', min: null })}
-        {@render num('Diameter', hole, 'diameter', 0.5, { hint: 'It cuts straight through the faceplate, whatever is there', min: 1 })}
+      {@const x = placed && cut && cut.span.includes(cut.x) ? +(cut.x - placed.origin[0]).toFixed(3) : hole.x}
+      {@const linked = hole.width === hole.height && unlinked !== hole}
+      <section class="grid grid-cols-1 gap-3 border-b border-line pb-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="font-semibold">Hole {s.hole! + 1}</h2>
+          <span class="text-muted">{hole.width === hole.height ? 'Round' : hole.width > hole.height ? 'Horizontal slot' : 'Vertical slot'}</span>
+        </div>
+        <div class="relative grid grid-cols-2 gap-12">
+          {#each (['width', 'height'] as const) as key}
+            {@render num(key === 'width' ? 'Width' : 'Height', hole, key, 0.5, {
+              paired: true, min: 1, hint: 'Overall size including the round ends',
+              commit: (value) => {
+                if (value < 1) return;
+                if (linked) hole.width = hole.height = value;
+                else hole[key] = value;
+                unlinked = null;
+              },
+            })}
+          {/each}
+          <button
+            class="btn absolute bottom-0 left-1/2 w-8 -translate-x-1/2 justify-center px-0 text-muted aria-pressed:border-accent/30 aria-pressed:bg-accent/10 aria-pressed:text-accent"
+            aria-label="Keep hole round"
+            aria-pressed={linked}
+            title={linked ? 'Unlink width and height to make a slot' : `Make a round hole using the width (${hole.width} mm)`}
+            onclick={() => {
+              unlinked = linked ? hole : null;
+              if (!unlinked) hole.height = hole.width;
+            }}
+          >
+            {#if linked}<Link size={16} />{:else}<Unlink size={16} />{/if}
+          </button>
+        </div>
+        <details>
+          <summary class={summary}>Position</summary>
+          <div class="grid grid-cols-2 gap-3">
+            <!-- A pending resize can move the cut while we type. Compare X with where we started. -->
+            <div onfocusin={() => editingX = { hole, x }} onfocusout={() => editingX = null}>
+              {@render num('X position', editingX?.hole === hole ? editingX : { x }, 'x', 0.5, {
+                paired: true, min: null, hint: 'Right from the device center. Negative moves left.', commit: (v) => { hole.x = v; },
+              })}
+            </div>
+            {@render num('Y position', hole, 'y', 0.5, {
+              paired: true, min: null, hint: 'Up from the bottom of the device.', commit: (v) => { hole.y = v; },
+            })}
+          </div>
+        </details>
+        <p class="wrap-anywhere text-muted">Moves with {shared ? `${shared} of ` : ''}{model?.name ?? 'the device'}. Drag to reposition.</p>
       </section>
       {@render actions('Remove hole')}
     {:else if s && row && d != null && id}
@@ -582,7 +625,7 @@
       {#if !row.racked}
         <section class={section}>
           <h2 class={heading}>Cable holes</h2>
-          <p class="text-muted">Round holes for its cables, straight through the faceplate. Use <Circle size={14} class="inline" /> Hole in the view to put one where you click, and drag it to move it.</p>
+          <p class="text-muted">Use <Circle size={14} class="inline" /> Hole in the view to cut through the faceplate. Drag to move it. Unlink width and height to make a slot.</p>
           <button
             class="btn mt-2"
             title="Just right of the device, halfway up, to move from there"

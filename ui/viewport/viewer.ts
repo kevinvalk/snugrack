@@ -94,8 +94,8 @@ export class Viewer {
   private drawings = new WeakMap<Float32Array, { shaded: THREE.BufferGeometry; lines: THREE.EdgesGeometry; local: THREE.Box3 }>();
   private modelBounds = new WeakMap<THREE.Object3D, THREE.Box3>();
   private ruler = new Ruler(this.clip, this.devices, this.accent, (m) => this.on.measure(m));
-  /** Round the selected hole, on the front of the faceplate it goes through, wherever the explode has moved that. */
-  private ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(new THREE.EllipseCurve(0, 0, 1, 1).getPoints(64)), new THREE.LineBasicMaterial({ color: this.accent, depthTest: false }));
+  /** The selected cut on the front of its faceplate, wherever the exploded view has moved it. */
+  private ring = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: this.accent, depthTest: false }));
   /** A hole being dragged, and where to, in the rack frame as assembled. */
   private moving: { hole: Hole; grab: THREE.Vector3; x: number; y: number } | null = null;
   /**
@@ -443,8 +443,14 @@ export class Viewer {
     const found = this.state.holes.find((h) => h.row === selected?.row && h.device === selected.device && h.hole === selected.hole);
     const hole = this.moving ? { ...this.moving.hole, x: this.moving.x, y: this.moving.y } : found;
     this.ring.visible = !!hole && !hidden.has('faceplate');
-    if (hole) this.ring.position.set(hole.x, hole.y, 0).add(this.plate(hole));
-    this.ring.scale.setScalar(hole ? hole.diameter / 2 : 1);
+    if (hole) {
+      if (this.ring.userData.outline !== hole.outline) {
+        this.ring.geometry.dispose();
+        this.ring.geometry = new THREE.BufferGeometry().setFromPoints(hole.outline.map(([x, y]) => new THREE.Vector2(x, y)));
+        this.ring.userData.outline = hole.outline;
+      }
+      this.ring.position.set(hole.x, hole.y, 0).add(this.plate(hole));
+    }
     this.parts.updateMatrixWorld(true);
     this.devices.updateMatrixWorld(true);
     const device = this.devices.children.find((o) => o.userData.row === selected?.row && o.userData.device === selected?.device);
@@ -485,7 +491,11 @@ export class Viewer {
     return this.state.holes.find((h) => {
       const at = this.onFace(ray, h);
       const nearer = at && (!hit || hit.distance > at.clone().add(this.plate(h)).distanceTo(ray.ray.origin) - 0.01);
-      return nearer && Math.hypot(at.x - h.x, at.y - h.y) <= h.diameter / 2;
+      // The cut is convex and runs counterclockwise. Inside is to the left of every edge.
+      return nearer && h.outline.length > 0 && h.outline.every(([x, y], i) => {
+        const [u, v] = h.outline[(i + 1) % h.outline.length];
+        return (u - x) * (at.y - h.y - y) >= (v - y) * (at.x - h.x - x);
+      });
     });
   }
 
