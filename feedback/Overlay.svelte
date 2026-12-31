@@ -416,7 +416,7 @@
           </button>
         {/each}
         {#if work.editing[n.id] !== undefined}
-          {@const edited = work.editing[n.id]}
+          {const edited = $derived(work.editing[n.id])}
           <form class="flex flex-col gap-2" onsubmit={(e) => (e.preventDefault(), amend(n))}>
             {#each edited.spots as spot, i}
               <p class="flex items-start gap-1 text-muted">

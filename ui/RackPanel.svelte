@@ -138,25 +138,25 @@
 <!-- A device by its place, with its problems, and its holes under it. One on its own rack ears says how many units it
      takes. -->
 {#snippet device(r: number, d: number)}
-  {@const { project, models } = studio.doc!}
-  {@const { racked, devices } = project.rows[r]}
-  {@const id = devices[d]}
+  {const { project, models } = $derived(studio.doc!)}
+  {const { racked, devices } = $derived(project.rows[r])}
+  {const id = $derived(devices[d])}
   {#snippet label()}
     {#if models[id]?.box}<Box size={16} class="shrink-0" />{:else}<HardDrive size={16} class="shrink-0" />{/if}
     <span class="truncate">{models[id]?.name ?? 'Missing model'}</span>
     {#if racked}<span class="text-muted">{studio.design?.rows[r]?.units ?? '—'}U</span>{/if}
     {@render alert(issues(r, d))}
   {/snippet}
-  {@const me = { device: { row: r, device: d } }}
+  {const me = $derived({ device: { row: r, device: d } })}
   <div class={['cursor-grab', dragged(me) && 'opacity-40']}>
     {@render node({ row: r, device: d }, label, handle(me))}
   </div>
-  {@const holes = studio.holes({ row: r, device: d })}
+  {const holes = $derived(studio.holes({ row: r, device: d }))}
   {#if holes.length}
     <ul class="pl-4">
       {#each holes as hole, h}
         {#snippet holeName()}
-          {@const size = hole.width === hole.height ? `⌀ ${hole.width}` : `${hole.width} × ${hole.height}`}
+          {const size = $derived(hole.width === hole.height ? `⌀ ${hole.width}` : `${hole.width} × ${hole.height}`)}
           <span class="grid size-4 shrink-0 place-items-center" aria-hidden="true">
             <span class={['rounded-full border-2', hole.width === hole.height ? 'size-3.5' : hole.width > hole.height ? 'h-2 w-4' : 'h-4 w-2']}></span>
           </span>
@@ -172,8 +172,8 @@
 {/snippet}
 <!-- Add a device to a panel, or with `r` null, one on its own rack ears to the rack. -->
 {#snippet add(r: number | null, label: string)}
-  {@const { models } = studio.doc!}
-  {@const menu = `add-${r ?? 'rack'}`}
+  {const { models } = $derived(studio.doc!)}
+  {const menu = $derived(`add-${r ?? 'rack'}`)}
   <button class={item} popovertarget={menu}><Plus size={16} /> {label}</button>
   <div id={menu} popover class="mt-1 min-w-56 open:grid [position-area:bottom_span-right]">
     {#each Object.entries(models) as [id, m] (id)}
@@ -213,7 +213,7 @@
 <nav class="overflow-y-auto border-r border-line bg-surface p-3 max-sm:col-span-full sm:max-xl:row-start-3 max-xl:border-t" aria-label="Rack layout">
   <h2 class="mb-2 px-2 font-semibold">Layout</h2>
   {#if studio.doc}
-    {@const { project } = studio.doc}
+    {const { project } = $derived(studio.doc)}
     {#snippet rack()}<Server size={16} /> Rack <span class="text-muted">{RACKS[project.rack.kind]}</span> {@render alert(issues(null, null))}{/snippet}
     <ul>
       <li>

@@ -83,7 +83,7 @@
 <!-- Where a setting differs from its default, a button beside its field that puts it back, which says what that is.
      Outside the field's label, which is for its input only; and it hands focus back to that, as it goes. -->
 {#snippet back(label: string, obj: Record<string, any>, key: string, said: (value: any) => string)}
-  {@const value = changed(obj, key)}
+  {const value = $derived(changed(obj, key))}
   <span class="absolute top-1/2 right-0 inline-flex -translate-y-1/2">
     {#if value !== undefined}
       <button
@@ -115,7 +115,7 @@
   <div class="relative">
     <label class={paired ? 'grid grid-cols-1 gap-1' : field} title={hint}>
       {label}
-      <span class:relative={paired}>
+      <span class={{ relative: paired }}>
         <input
           class={paired ? 'input w-full pr-9 tabular-nums' : number}
           type="number"
@@ -141,7 +141,7 @@
 
 <!-- A device's own number, or empty for the project's, which shows in its place. -->
 {#snippet mine(id: string, label: string, key: 'air' | 'wall' | 'cage', project: number, step: number)}
-  {@const value = studio.doc!.project.overrides.find((o) => o.model === id)?.[key]}
+  {const value = $derived(studio.doc!.project.overrides.find((o) => o.model === id)?.[key])}
   <label class={field} title="Empty it to use the project’s again">
     {label}
     <span>
@@ -195,7 +195,7 @@
 {/snippet}
 
 {#snippet pairing(row: number, device: number, mark: Mark, note = '')}
-  {@const piece = pieceName(mark.panel)}
+  {const piece = $derived(pieceName(mark.panel))}
   <button
     class="flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-raised"
     disabled={!studio.current}
@@ -217,24 +217,26 @@
 <!-- Whatever is selected: a hole, a device, a panel, or the rack. -->
 <aside class="overflow-y-auto border-line bg-surface p-4 max-sm:col-span-full sm:max-xl:row-start-3 max-xl:border-t xl:border-l" aria-label="Properties">
   {#if studio.doc}
-    {@const { project } = studio.doc}
-    {@const s = studio.selection}
-    {@const row = s && project.rows[s.row]}
-    {@const d = s?.device}
-    {@const hole = s?.hole === undefined || d == null ? undefined : studio.holes({ row: s.row, device: d })[s.hole]}
-    {@const id = d == null ? undefined : row?.devices[d]}
-    {@const model = id ? studio.doc.models[id] : undefined}
-    {@const blank = id ? project.blanks.find((b) => b.model === id) : undefined}
-    {@const copies = id ? project.rows.flatMap((r) => r.devices).filter((other) => other === id).length : 0}
-    {@const shared = copies > 1 ? (copies === 2 ? 'both copies' : `all ${copies} copies`) : ''}
+    {const { project } = $derived(studio.doc)}
+    {const s = $derived(studio.selection)}
+    {const row = $derived(s && project.rows[s.row])}
+    {const used = $derived(s && studio.design?.rows[s.row])}
+    {const d = $derived(s?.device)}
+    {const report = $derived(d == null ? undefined : used?.devices[d])}
+    {const hole = $derived(s?.hole === undefined || d == null ? undefined
+      : studio.holes({ row: s.row, device: d })[s.hole])}
+    {const id = $derived(d == null ? undefined : row?.devices[d])}
+    {const model = $derived(id ? studio.doc.models[id] : undefined)}
+    {const blank = $derived(id ? project.blanks.find((b) => b.model === id) : undefined)}
+    {const copies = $derived(id ? project.rows.flatMap((r) => r.devices).filter((other) => other === id).length : 0)}
+    {const shared = $derived(copies > 1 ? (copies === 2 ? 'both copies' : `all ${copies} copies`) : '')}
     {#if shared && !hole}
       <p class="mb-2 text-muted">Model settings and cable holes apply to {shared}.</p>
     {/if}
     {#if s && d != null && hole}
-      {@const placed = studio.design?.rows[s.row]?.devices[d]}
-      {@const cut = placed?.holes[s.hole!]}
-      {@const x = placed && cut && cut.span.includes(cut.x) ? +(cut.x - placed.origin[0]).toFixed(3) : hole.x}
-      {@const linked = hole.width === hole.height && unlinked !== hole}
+      {const cut = $derived(report?.holes[s.hole!])}
+      {const x = $derived(report && cut && cut.span.includes(cut.x) ? +(cut.x - report.origin[0]).toFixed(3) : hole.x)}
+      {const linked = $derived(hole.width === hole.height && unlinked !== hole)}
       <section class="grid grid-cols-1 gap-3 border-b border-line pb-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="font-semibold">Hole {s.hole! + 1}</h2>
@@ -283,8 +285,6 @@
       </section>
       {@render actions('Remove hole')}
     {:else if s && row && d != null && id}
-      {@const report = studio.design?.rows[s.row]?.devices[d]}
-      {@const units = studio.design?.rows[s.row]?.units}
       <section class={section}>
         <h2 class={heading}>{row.racked ? 'Rack device' : `Device in panel ${rowNumber(s.row)}`}</h2>
         {#if !model}
@@ -307,7 +307,8 @@
             {@render num('Scale', model, 'scale', 0.001, {
               hint: 'For a model that comes in the wrong size', suffix: '×', commit: (v) => resize(id, v),
             })}
-            {@const measured = studio.measured?.row === s.row && studio.measured.device === d ? studio.measured.mm : null}
+            {const measured = $derived(studio.measured?.row === s.row && studio.measured.device === d
+              ? studio.measured.mm : null)}
             {#if measured === null}
               <p class="text-muted">Or use <Ruler size={14} class="inline" /> Measure in the view on a feature of known length, like the width of a port, to set it.</p>
             {:else}
@@ -351,7 +352,7 @@
           </select>
         </label>
         {#if row.racked}
-          {@render fact('Height', String(units ?? '—'), units ? 'U' : '')}
+          {@render fact('Height', String(used?.units ?? '—'), used?.units ? 'U' : '')}
         {/if}
         {#if report}
           {@render fact('Size', report.size.map((v) => v.toFixed(1)).join(' × '), 'mm')}
@@ -361,10 +362,10 @@
           {#if !row.racked}
             {@render fact('Latch', report.latch == null ? '—' : report.latch.toFixed(2), report.latch == null ? '' : 'mm', 'How far the latch’s nubs reach into the cage’s tongues: right through them, the walls’ thickness, where the panel leaves room, and less where it doesn’t')}
             {@render fact('Front', FRONTS[report.front])}
-            {@const mark = report.mark}
+            {const mark = $derived(report.mark)}
             {#if mark}
-              {@const panel = mark.panel}
-              {@const piece = pieceName(panel)}
+              {const panel = $derived(mark.panel)}
+              {const piece = $derived(pieceName(panel))}
               <div class="my-2 flex items-center gap-3" title="Look near the back on either side of the cage and under the collar. Check the device and depth even when the codes match.">
                 <div class="flex h-14 shrink-0 items-center gap-3 rounded-lg bg-raised px-3 font-mono text-xl leading-none font-bold tracking-widest">
                   {#if panel}
@@ -400,9 +401,10 @@
                   <summary class={summary}>Compare joints ({mark.similar.length})</summary>
                   <p class="text-muted">Largest difference sampled along the joint, up to 1 mm. A close match can still bind.</p>
                   {#each mark.similar as { row, device, offset }}
-                    {@const other = studio.design!.rows[row].devices[device]!.mark!}
-                    {@const note = offset === null ? 'Same code, different joint' : other.joint === mark.joint ? 'Same joint'
-                      : `${offset < 0.01 ? '< 0.01' : +offset.toFixed(2)} mm difference`}
+                    {const other = $derived(studio.design!.rows[row].devices[device]!.mark!)}
+                    {const note = $derived(offset === null ? 'Same code, different joint'
+                      : other.joint === mark.joint ? 'Same joint'
+                      : `${offset < 0.01 ? '< 0.01' : +offset.toFixed(2)} mm difference`)}
                     {@render pairing(row, device, other, note)}
                   {/each}
                 </details>
@@ -430,9 +432,9 @@
         {/if}
       </section>
       {#if row.racked && model}
-        {@const ears = project.ears.find((e) => e.model === id)}
-        {@const defaults = { ...rackEars(id, model, report?.size), fdm: ears?.fdm ?? false }}
-        {@const proMax = defaults.padDepth > 0}
+        {const ears = $derived(project.ears.find((e) => e.model === id))}
+        {const defaults = $derived({ ...rackEars(id, model, report?.size), fdm: ears?.fdm ?? false })}
+        {const proMax = $derived(defaults.padDepth > 0)}
         <section class={section}>
           <label class={field}>
             <span class="font-semibold">Generate rack ears</span>
@@ -447,8 +449,9 @@
             />
           </label>
           {#if ears?.enabled}
-            {@const bracket = studio.design?.rows[s.row]?.bracket}
-            {@const rejected = studio.earError?.ear === ears && studio.earError.project === studio.project ? studio.earError : null}
+            {const bracket = $derived(used?.bracket)}
+            {const rejected = $derived(studio.earError?.ear === ears && studio.earError.project === studio.project
+              ? studio.earError : null)}
             {#snippet error(key: keyof RackEars)}
               {#if rejected?.key === key}
                 <p class="rounded-lg bg-warn/10 p-2" role="alert">Kept the previous value. {rejected.text}</p>
@@ -491,7 +494,7 @@
                 {/if}
               </p>
             {:else if studio.current}
-              {@const warning = studio.warnings.find((w) => w.row === s.row && w.device === d)}
+              {const warning = $derived(studio.warnings.find((w) => w.row === s.row && w.device === d))}
               {#if warning}
                 <p class="rounded-lg bg-warn/10 p-2" role="alert">No ears. {describe(warning.issue)}</p>
               {/if}
@@ -591,7 +594,7 @@
                 {@render dimension('Inside radius', 'radius')}
               {/if}
               {#if report && bracket && studio.design}
-                {@const panel = studio.design.panel}
+                {const panel = $derived(studio.design.panel)}
                 {@render fact('Rail spacing', panel.holeSpacing.toFixed(2), 'mm', 'Between bolt centers, left to right')}
                 {@render fact('Head room', ((panel.railOpening - report.size[0]) / 2 - bracket.thickness).toFixed(2), 'mm', 'From the arm to the rail, before allowances')}
               {/if}
@@ -601,7 +604,7 @@
           {/if}
         </section>
       {:else if !row.racked && id}
-        {@const own = project.overrides.find((o) => o.model === id)}
+        {const own = $derived(project.overrides.find((o) => o.model === id))}
         <section class={section}>
           {@render titled('Its own settings', () => studio.dropOwn(id), !own, 'Use project’s')}
           <p class="mb-1 text-muted">Blank fields use the rack settings shown in gray.</p>
@@ -640,7 +643,6 @@
         {@render actions('Remove from panel', s.row, d)}
       {/if}
     {:else if s && row}
-      {@const used = studio.design?.rows[s.row]}
       <section class={section}>
         <h2 class={heading}>Panel {rowNumber(s.row)}</h2>
         {@render num('Height', row, 'units', 1, { hint: 'Rack units this panel takes', suffix: 'U' })}
@@ -670,7 +672,7 @@
           </div>
         </fieldset>
         {#if used}
-          {@const panel = codes.find((c) => c.row === s.row && c.mark.panel)?.mark.panel}
+          {const panel = $derived(codes.find((c) => c.row === s.row && c.mark.panel)?.mark.panel)}
           {#if panel}
             {@render fact('Panel code', panel.code, '', 'Shared by the faceplate pieces in this design')}
           {/if}
@@ -682,8 +684,8 @@
       </section>
       {@render actions('Remove panel', s.row)}
     {:else}
-      {@const outside = project.rack.kind === 'outside'}
-      {@const sizing = !studio.design || (!studio.current && studio.status.busy)}
+      {const outside = $derived(project.rack.kind === 'outside')}
+      {const sizing = $derived(!studio.design || (!studio.current && studio.status.busy))}
       <section class={section}>
         <h2 class={heading}>Rack</h2>
         <label class={field}>
@@ -723,7 +725,7 @@
           </select>
         </label>
         {#if studio.design && studio.units}
-          {@const panel = studio.design.panel}
+          {const panel = $derived(studio.design.panel)}
           {#if project.rack.kind !== 'custom'}
             {@render fact('Rail opening', panel.railOpening.toFixed(2), 'mm', 'Clear width between the rails')}
           {/if}

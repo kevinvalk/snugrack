@@ -224,7 +224,9 @@
     {#if warnings.length}
       <ul class={[overlay, 'pointer-events-auto max-h-40 max-w-2xl flex-col flex-nowrap items-stretch self-start overflow-y-auto']} aria-label="Problems">
         {#each warnings as w (w.key)}
-          {@const at = w.row === null ? null : { row: w.row, device: w.device, hole: w.issue.kind === 'cableHole' ? w.issue.hole : undefined }}
+          {const at = $derived(w.row === null ? null : {
+            row: w.row, device: w.device, hole: w.issue.kind === 'cableHole' ? w.issue.hole : undefined,
+          })}
           <!-- Text to read and copy; selecting what it's about is a button of its own. -->
           <li class="flex items-start">
             <p class="flex grow gap-1.5 px-2 py-1.5">

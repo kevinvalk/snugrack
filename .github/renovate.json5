@@ -2,25 +2,21 @@
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
     "config:recommended",
-    ":automergeAll", // Majors too: CI, the whole proof, decides
-    ":automergeBranch", // As commits on main, without a pull request
+    ":automergeAll", // We test major updates the same way.
+    ":automergeBranch", // We only need a PR when an update needs attention.
   ],
-  // IMPORTANT: This needs to match GitHub Actions schedule which run in UTC (renovate without timezone also runs UTC)
-  automergeSchedule: ["* 0-6 * * *"],
-  // A week before a release is proposed, so a compromised one can be caught and yanked first.
+  // Give a compromised release a week to be found and withdrawn.
   minimumReleaseAge: "7 days",
-  // Every update waits for CI on its branch (ci.yml runs on every push): a new CAD kernel, Svelte or Rust crate can
-  // change the parts we build, which the e2e checks one by one. One that fails becomes a pull request, to finish by
-  // hand.
+  // Otherwise Cargo can lock a newer release than the one Renovate checked.
+  minimumReleaseAgePackageManagerSync: true,
   enabledManagers: ["cargo", "npm", "nvm", "github-actions"],
-  // Cargo.toml and package.json name the release each dependency was last proven at, a range every later one is
-  // inside: bumped, or the lock files would never move.
+  // Keep the minimum versions in the manifests in step with what we tested.
   rangeStrategy: "bump",
-  // Its groups of packages released together would each be a branch of their own, outside ours.
+  // Otherwise the preset splits our groups into a branch per monorepo.
   ignorePresets: ["group:monorepos"],
   packageRules: [
     {
-      // .nvmrc and package.json's engines name a major: bumped, they'd pin a release.
+      // We want to keep Node at a major version in .nvmrc and package.json.
       matchPackageNames: ["node"],
       rangeStrategy: "replace",
     },

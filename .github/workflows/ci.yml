@@ -18,6 +18,10 @@ permissions:
 
 jobs:
   rust:
+    # Renovate rebases before merging, so we already test its changes on push. Forks still need PR checks.
+    if: &test >-
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      !startsWith(github.head_ref, 'renovate/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -25,18 +29,21 @@ jobs:
         with:
           # The library job pushes a new commit after its workflow starts.
           ref: &revision ${{ inputs.revision || github.sha }}
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
   check:
+    if: *test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           ref: *revision
+          persist-credentials: false
           fetch-depth: 0 # The site includes the commit subjects for What's new.
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v7

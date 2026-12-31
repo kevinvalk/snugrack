@@ -161,14 +161,14 @@
   </div>
   <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-line [scrollbar-gutter:stable]">
     {#each months as [month, changes], i}
-      {@const count = changes.filter((change) => unread.has(change)).length}
+      {const count = $derived(changes.filter((change) => unread.has(change)).length)}
       <details open={i < 2}>
         <summary class="sticky top-0 cursor-pointer bg-surface py-2 font-semibold">
           {month} {#if count}<span class="ml-1 text-xs font-medium text-accent">{count} new</span>{/if}
         </summary>
         <ul class="mb-2 list-disc space-y-2 pl-5 pr-2">
           {#each changes as change}
-            {@const isNew = unread.has(change)}
+            {const isNew = $derived(unread.has(change))}
             <li class={['wrap-anywhere first-letter:uppercase', isNew ? 'font-medium text-accent' : 'marker:text-muted']}>
               {#if source}
                 <a class="hover:text-accent hover:underline" href="{source}/commit/{change.id}" target="_blank">{change.subject}</a>

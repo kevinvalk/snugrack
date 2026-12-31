@@ -1,6 +1,6 @@
 name: Renovate
+
 on:
-  # Allows manual/automated ad-hoc trigger
   workflow_dispatch:
     inputs:
       logLevel:
@@ -8,36 +8,37 @@ on:
         required: true
         default: "debug"
         type: choice
-        options:
-          - debug
-          - info
-          - warn
-          - error
-          - fatal
-      overrideSchedule:
-        description: Ignores schedules and merge/commit everything now
-        default: false
-        type: boolean
+        options: [debug, info, warn, error, fatal]
 
-  # Whenever we change this file in our main branch
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - .github/renovate.json5
       - .github/workflows/renovate.yaml
 
-  # Run twice in the early morning for initial and follow up steps (create pull request and merge)
   schedule:
-    # NOTE: We run this "second" in the grand scheme of images, web and infrastructure
-    - cron: 15,45 2 * * * # IMPORTANT: Any renovate auto scheduling periods should be within this time!!!!
+    - cron: '15,45 2 * * *'
+
+  # Let Renovate check for a merge as soon as CI finishes. Scheduled runs can be hours late.
+  workflow_run:
+    workflows: [CI]
+    branches: ['renovate/**']
+    types: [completed]
+
+permissions:
+  contents: read
 
 jobs:
   renovate:
+    # We only trust push checks from this repository. Leave the merge decision to Renovate on main.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success')
     uses: omniasoft/images/.github/workflows/renovate.yaml@main
     secrets:
       OMNIASOFT_RENOVATE_GITHUB_PAT: ${{ secrets.OMNIASOFT_RENOVATE_GITHUB_PAT }}
       OMNIASOFT_RENOVATE_DOCKER_TOKEN: ${{ secrets.OMNIASOFT_RENOVATE_DOCKER_TOKEN }}
     with:
       logLevel: ${{ inputs.logLevel || 'warn' }}
-      overrideSchedule: ${{ inputs.overrideSchedule || false }}
