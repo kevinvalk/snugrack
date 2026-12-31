@@ -53,6 +53,11 @@ The slicer's seam setting still decides where each perimeter starts.
 to select a device and **Properties** to edit it. Press Enter or leave a box dimension or scale field to apply it.
 Escape cancels the draft.
 
+Click the logo or version for **What’s new**. A blue dot marks changes since your first visit or the last time
+you closed the list. The latest two months open first. Each month shows how many changes are new, even when
+collapsed. We remember the last commit you saw only in this browser, separately from your rack. The GitHub button
+beside the theme switch opens the repository.
+
 Replacing an older faceplate with a flat-backed tongue? The tapered tongue needs a different groove. Reprint both
 sides of each affected seam together. **Max overhang** limits both slopes to your setting or 55°, whichever is lower.
 
@@ -174,10 +179,13 @@ npm run e2e                                    # the app in a browser, down to e
 ```
 
 CI runs on every push, canceling an earlier run on the same branch. It publishes passing builds of `main` to GitHub
-Pages. The commit time (`YYYY.MM.DD.HHmm`, Amsterdam time) shows next to the logo. The e2e builds its own copy in
-`target/e2e`, so it runs beside `npm run dev`, and leaves screenshots and STLs in `test-results/`; with PrusaSlicer
-installed (or `PRUSASLICER` pointing at it) it slices the test parts on a large virtual bed. The tests sample
-extrusions against the previous layer at the vent and latch and check the groove on a split 2U faceplate.
+Pages. The commit time (`YYYY.MM.DD.HHmm`, Amsterdam time) shows next to the logo. **What’s new** groups commit
+subjects by month and drops prefixes like `feat:` and `fix:`. Write the subject for the person using the app.
+
+The e2e builds its own copy in `target/e2e`, so it runs beside `npm run dev`, and leaves screenshots and STLs in
+`test-results/`. With PrusaSlicer installed (or `PRUSASLICER` pointing at it) it slices the test parts on a large
+virtual bed. The tests sample extrusions against the previous layer at the vent and latch and check the groove on a
+split 2U faceplate.
 `SNUGRACK_MODELS=fixtures/a.glb,...` adds your own models, kept in `fixtures/`, which is never committed.
 
 **Feedback notes.** `npm run dev` adds a Feedback button for developing with an agent: pin a note to spots on parts

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { Download, FolderOpen, LoaderCircle, Moon, Pencil, RefreshCw, Save, Sun, SunMoon, X } from '@lucide/svelte';
+  import { Download, ExternalLink, FolderOpen, Moon, Pencil, RefreshCw, Save, Sun, SunMoon, X } from '@lucide/svelte';
   import Inspector from './Inspector.svelte';
   import RackPanel from './RackPanel.svelte';
-  import { partName, studio } from './studio.svelte.ts';
+  import { partName, studio, unreadChanges } from './studio.svelte.ts';
   import Viewport from './viewport/Viewport.svelte';
 
   studio.start();
@@ -22,7 +22,10 @@
   const risks = $derived(studio.warnings.filter((w) => w.omitted || w.issue.kind === 'cableHole'));
   const missing = $derived(risks.some((w) => w.omitted));
   const machined = $derived(meshes.filter((m) => m.bed === 'mill').length);
-  const error = $derived(studio.saveError || studio.notice || (!studio.status.busy && studio.status.error));
+  const { commits, source }: typeof import('../version.ts').changelog = import.meta.env.CHANGELOG;
+  let unread = $state.raw(unreadChanges(commits));
+  let reading = $state(false);
+  const months = $derived(reading ? [...Map.groupBy(commits, (c) => c.month)] : []);
 </script>
 
 <svelte:window onbeforeunload={studio.saveError ? (e) => e.preventDefault() : undefined} />
@@ -31,27 +34,34 @@
 
 <!-- Tablets share the lower row. A phone gives it all to the active pane. -->
 <div class="grid h-dvh grid-cols-2 grid-rows-[auto_minmax(0,1fr)_minmax(0,40%)] max-sm:grid-rows-[auto_minmax(0,1fr)_auto_minmax(0,40%)] xl:grid-cols-[16rem_minmax(0,1fr)_19rem] xl:grid-rows-[auto_minmax(0,1fr)]">
-  <header class={['col-span-full grid min-h-13 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line bg-surface px-3 py-2',
-    !error && 'xl:grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)]']}>
+  <header class="col-span-full grid min-h-13 grid-cols-[minmax(max-content,1fr)_minmax(0,max-content)_minmax(max-content,1fr)] items-center border-b border-line bg-surface p-2 sm:gap-x-2 sm:px-3">
     <!-- Where there's no room for the name, the mark alone. -->
-    <a class="flex items-center gap-2 text-xs text-muted hover:text-ink" href="licenses.txt" target="_blank" title="Version: when this was made. Opens the licenses of what it's built with">
+    <button class="flex cursor-pointer items-center justify-self-start rounded-lg text-xs text-muted hover:text-ink sm:gap-2"
+      commandfor="changes" command="show-modal" aria-haspopup="dialog"
+      aria-label="What’s new in SnugRack{unread.size ? `, ${unread.size} new` : ''}"
+      title="Version {import.meta.env.VERSION} · What’s new">
       <picture>
         <source media="(width < 40rem)" srcset="favicon.svg" />
         <img src="logo.svg" alt="SnugRack" class="h-8" />
       </picture>
-      <span class="max-sm:sr-only">{import.meta.env.VERSION}</span>
-    </a>
+      <span class="max-md:sr-only">{import.meta.env.VERSION}</span>
+      {#if unread.size}
+        <span class="size-2 rounded-full bg-accent" aria-hidden="true">
+          <span class="block size-full rounded-full bg-accent motion-safe:animate-ping"></span>
+        </span>
+      {/if}
+    </button>
     <!-- The rack's name is the page's title, centered, and edits in place, as a document's name does in Google Docs
          or Figma: a field that reads as a title, with a pencil that says it edits. Its frame shows on hover and holds
          the focus ring, so the ring goes round the pencil rather than through it. Beside it, the rack as a file. -->
     {#if studio.doc}
-      <div class="flex min-w-0 items-center justify-self-center gap-1">
+      <div class="flex min-w-0 max-w-full items-center justify-self-center sm:gap-1">
         <label
-          class="flex h-8 min-w-0 cursor-text items-center gap-1.5 rounded-lg border border-transparent px-2 text-muted focus-within:border-line focus-within:bg-raised focus-within:text-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent hover:border-line hover:bg-raised hover:text-ink"
+          class="flex h-8 min-w-0 cursor-text items-center gap-1.5 rounded-lg border border-transparent px-1 text-muted md:px-2 focus-within:border-line focus-within:bg-raised focus-within:text-ink has-focus-visible:outline-2 has-focus-visible:outline-offset-1 has-focus-visible:outline-accent hover:border-line hover:bg-raised hover:text-ink"
           title="Rename this rack"
         >
-          <input class="min-w-0 bg-transparent text-lg font-semibold text-ink outline-none [field-sizing:content]" aria-label="Rack name" bind:value={studio.doc.name} />
-          <Pencil size={14} class="shrink-0" />
+          <input class="min-w-0 bg-transparent text-base font-semibold text-ink outline-none [field-sizing:content] not-focus:text-ellipsis md:text-lg" aria-label="Rack name" bind:value={studio.doc.name} />
+          <Pencil size={14} class="shrink-0 max-md:hidden" />
         </label>
         <button
           class="btn btn-quiet"
@@ -76,49 +86,28 @@
       </div>
     {/if}
 
-    <!-- A download error and its retry need a line of their own, as does any status on a narrow screen. -->
-    <div class={['col-start-3 contents items-center justify-end gap-2', !error && 'xl:flex']}>
-      <span class="col-span-full row-start-2 inline-flex flex-wrap items-center justify-center gap-x-1.5 text-muted" role="status" data-designs={studio.designs}>
-        {#if studio.saveError}
-          <span class="text-danger" role="alert" title={studio.saveError}>Not saved in this browser</span>
-          {#if !studio.temporary}<button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>{/if}
-        {:else if studio.doc}
-          {#key studio.saves}
-            <span class="animate-settle max-xl:hidden" title="Your rack and its models stay in this browser, saved as you go. Nothing is uploaded.">Saved in this browser</span>
-          {/key}
+    <div class="col-start-3 flex items-center justify-end sm:gap-2">
+      <div class="flex max-sm:*:px-1.5 sm:gap-1">
+        <button class="btn btn-quiet" aria-label="Design again" title="Design again"
+          disabled={studio.status.busy || studio.status.ms === undefined} onclick={() => studio.generate()}><RefreshCw size={16} /></button>
+        {#if source}
+          <a class="btn btn-quiet" href={source} target="_blank" title="View source on GitHub" aria-label="View source on GitHub">
+            <span class="size-4 bg-current mask-[url(./github.svg)] mask-contain mask-no-repeat"></span>
+          </a>
         {/if}
-        {#if studio.notice}
-          <span class="wrap-anywhere text-danger">{studio.notice.text}</span>
-          {#if studio.notice.retry}<button class="btn btn-quiet" onclick={studio.notice.retry}>Try again</button>{/if}
-          <button class="btn btn-quiet" aria-label="Dismiss" title="Dismiss" onclick={() => (studio.notice = null)}><X size={16} /></button>
-        {/if}
-        {#if studio.downloading}<span class="flex items-center gap-1.5"><LoaderCircle size={14} class="animate-spin" /> Downloading {studio.downloading === 1 ? 'a model' : `${studio.downloading} models`}…</span>{/if}
-        {#if studio.exporting}<span class="inline-flex items-center gap-1"><LoaderCircle size={14} class="animate-spin" /> Exporting…</span>{/if}
-        {#if studio.status.busy}
-          <LoaderCircle size={14} class="animate-spin" /> Designing…
-        {:else if studio.status.error}
-          <span class="wrap-anywhere text-danger">{studio.status.error}</span>
-          <button class="btn btn-quiet" onclick={() => studio.doc ? studio.generate() : studio.start()}>Try again</button>
-          {#if !studio.doc && studio.defaults}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
-        {:else if studio.status.ms !== undefined}
-          {#key studio.designs}<span class="animate-settle">Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
-          {#if studio.finishing}<span class="flex items-center gap-1.5" title="Parts appear as soon as they’re built. Corners are rounded in the background."><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}
-          <button class="btn btn-quiet" aria-label="Design again" title="Design again" onclick={() => studio.generate()}><RefreshCw size={16} /></button>
-        {/if}
-      </span>
-
+        <button
+          class="btn btn-quiet"
+          aria-label={studio.dark ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={studio.scheme
+            ? `${studio.dark ? 'Switch to light mode' : 'Switch to dark mode'}; Shift-click to follow the system again`
+            : `Following the system: switch to ${studio.dark ? 'light' : 'dark'} mode`}
+          onclick={(e) => studio.setScheme(e.shiftKey ? null : studio.dark ? 'light' : 'dark')}
+        >
+          {#if !studio.scheme}<SunMoon size={16} />{:else if studio.dark}<Moon size={16} />{:else}<Sun size={16} />{/if}
+        </button>
+      </div>
       <button
-        class="btn btn-quiet col-start-3"
-        aria-label={studio.dark ? 'Switch to light mode' : 'Switch to dark mode'}
-        title={studio.scheme
-          ? `${studio.dark ? 'Switch to light mode' : 'Switch to dark mode'}; Shift-click to follow the system again`
-          : `Following the system: switch to ${studio.dark ? 'light' : 'dark'} mode`}
-        onclick={(e) => studio.setScheme(e.shiftKey ? null : studio.dark ? 'light' : 'dark')}
-      >
-        {#if !studio.scheme}<SunMoon size={16} />{:else if studio.dark}<Moon size={16} />{:else}<Sun size={16} />{/if}
-      </button>
-      <button
-        class="btn border-accent bg-accent text-white"
+        class="btn border-accent bg-accent text-white max-sm:px-2"
         popovertarget="export"
         disabled={!meshes.length || studio.waiting || studio.status.busy || !!studio.status.error || !studio.current || studio.exporting}
         title="Download printable parts as STL, machined ears as STEP, or all parts together with their STEP files."
@@ -159,3 +148,44 @@
   <Viewport />
   <div class={['contents', !properties && 'max-sm:hidden']}><Inspector /></div>
 </div>
+
+<dialog id="changes" aria-labelledby="changes-title" closedby="any" class="h-4/5 w-lg flex-col overflow-hidden open:flex"
+  onbeforetoggle={(e) => reading = e.newState === 'open'}
+  onclose={() => { if (unread.size) unread = unreadChanges(commits, true); }}>
+  <div class="flex items-center justify-between gap-2 pb-3">
+    <div>
+      <h2 id="changes-title" class="text-lg font-semibold">What’s new</h2>
+      {#if unread.size}<p class="text-sm text-accent">{unread.size} new since you last checked</p>{/if}
+    </div>
+    <button class="btn btn-quiet" commandfor="changes" command="close" aria-label="Close" title="Close"><X size={16} /></button>
+  </div>
+  <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-line [scrollbar-gutter:stable]">
+    {#each months as [month, changes], i}
+      {@const count = changes.filter((change) => unread.has(change)).length}
+      <details open={i < 2}>
+        <summary class="sticky top-0 cursor-pointer bg-surface py-2 font-semibold">
+          {month} {#if count}<span class="ml-1 text-xs font-medium text-accent">{count} new</span>{/if}
+        </summary>
+        <ul class="mb-2 list-disc space-y-2 pl-5 pr-2">
+          {#each changes as change}
+            {@const isNew = unread.has(change)}
+            <li class={['wrap-anywhere first-letter:uppercase', isNew ? 'font-medium text-accent' : 'marker:text-muted']}>
+              {#if source}
+                <a class="hover:text-accent hover:underline" href="{source}/commit/{change.id}" target="_blank">{change.subject}</a>
+              {:else}
+                {change.subject}
+              {/if}
+              {#if isNew}<span class="ml-1 rounded bg-accent/10 px-1.5 py-0.5 text-xs">New</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    {:else}
+      <p class="py-3 text-muted">This build has no commit history.</p>
+    {/each}
+  </div>
+  <footer class="flex items-center justify-between gap-2 pt-3 text-xs text-muted">
+    SnugRack {import.meta.env.VERSION}
+    <a class="inline-flex items-center gap-1 hover:text-ink" href="licenses.txt" target="_blank">Licenses <ExternalLink size={14} /></a>
+  </footer>
+</dialog>

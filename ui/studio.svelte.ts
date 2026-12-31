@@ -73,6 +73,19 @@ type Scheme = 'light' | 'dark';
 /** The Build settings that show under Rack: Faceplate pieces and Printer bed, which the Build section's reset leaves. */
 const UNDER_RACK = ['split', 'bed'] as const;
 
+// Two builds can share a version minute. Remember the commit, starting here if the old one left the history.
+export function unreadChanges(commits: { id: string }[], markRead = false) {
+  const key = 'snugrack.changes';
+  let count = 0;
+  try {
+    const seen = localStorage.getItem(key);
+    const index = commits.findIndex((c) => c.id === seen);
+    if (!markRead && index >= 0) count = index;
+    else if (commits.length) localStorage.setItem(key, commits[0].id);
+  } catch { /* Without storage we can still show the history. */ }
+  return new Set(commits.slice(0, count));
+}
+
 class Studio {
   doc = $state<Doc | null>(null);
   design = $state.raw<Design | null>(null);

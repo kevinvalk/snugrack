@@ -107,27 +107,28 @@
 
   // Not while the rack is still opening.
   const empty = $derived(studio.doc?.project.rows.every((r) => !r.devices.length) ?? false);
+  const designError = $derived(!studio.status.busy && studio.status.error);
+  const error = $derived(studio.saveError || studio.notice || designError);
   // Floating bars over the 3D view.
   const overlay = 'flex flex-wrap items-center gap-1 rounded-lg border border-line bg-surface/90 p-1 backdrop-blur';
+  const progress = 'inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3 py-1.5 text-xs text-muted';
   const toggle = (layer: Layer) => (view.hidden = view.hidden.includes(layer) ? view.hidden.filter((l) => l !== layer) : [...view.hidden, layer]);
 </script>
 
 <!-- Escape puts the tool away. -->
 <svelte:window onkeydown={(e) => e.key === 'Escape' && (tool = null)} />
 
-<main class="relative overflow-hidden bg-radial-[circle_at_50%_40%] from-accent/6 to-transparent to-60% max-xl:col-span-2 max-xl:row-start-2" aria-busy={studio.status.busy}>
-  <!-- While a design takes long enough to notice, the view dims under a note of it, which the header's status says out loud. -->
-  <div class={['absolute inset-0 transition-opacity', tool && 'cursor-crosshair', studio.status.busy && 'opacity-60 delay-300']} role="img" aria-label="3D view of the rack" {@attach attach}></div>
-  {#if studio.status.busy && !empty}
-    <div class="pointer-events-none absolute inset-0 grid place-content-center transition-opacity delay-300 starting:opacity-0" aria-hidden="true">
-      <span class={[overlay, 'gap-2 px-3 py-2 text-muted']}><LoaderCircle size={16} class="animate-spin" /> Designing…</span>
-    </div>
-  {/if}
+<main class="relative overflow-hidden bg-radial-[circle_at_50%_40%] from-accent/6 to-transparent to-60% max-xl:col-span-2 max-xl:row-start-2">
+  <div class={['absolute inset-0 transition-opacity', tool && 'cursor-crosshair', studio.status.busy && 'opacity-60 delay-300']}
+    role="img" aria-label="3D view of the rack" aria-busy={studio.status.busy} {@attach attach}></div>
 
-  {#if empty}
-    <div class="pointer-events-none absolute inset-0 grid place-content-center text-center">
-      <h2 class="text-base font-semibold">Your rack is empty</h2>
-      <p class="mt-1 text-muted">Add a device to a panel, or one on its own rack ears to the rack: import its 3D model (GLB or STL),<br />or describe it as a box. Everything runs in your browser.</p>
+  {#if empty && !tool && !error}
+    <div class="pointer-events-none absolute inset-3 grid place-items-center text-center max-sm:pt-12">
+      <div class="max-w-sm rounded-lg border border-line bg-surface/90 px-4 py-2 backdrop-blur">
+        <h2 class="font-semibold">Your rack is empty</h2>
+        <p class="text-muted sm:hidden">Add a device in Layout.</p>
+        <p class="mt-1 text-muted max-sm:hidden">Add a device to a panel or mount it on its own ears. Import a GLB or STL file, or enter the dimensions of a box. Everything runs in your browser.</p>
+      </div>
     </div>
   {/if}
 
@@ -165,7 +166,7 @@
           {view.hidden.includes('device') ? 'Show the devices to pick a side of one.' : 'Click the side of a device that goes against its faceplate.'}
         </div>
       {:else if tool === 'measure'}
-        <div class={[overlay, 'px-3 py-2 text-muted']} role="status">
+        <div class={[overlay, 'px-3 py-2 text-muted']} role="status" aria-label="Measurement">
           {#if measured.picked === 0}
             Click a point, an edge or a face. Hold Shift for any spot on a surface.
           {:else if measured.picked === 1}
@@ -180,9 +181,48 @@
     </div>
   </div>
 
-  <div class="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col gap-2 *:pointer-events-auto">
+  <div class="pointer-events-none absolute inset-x-3 bottom-3 flex max-h-3/5 flex-col gap-2">
+    <!-- A progress message can cover a point the user is picking. Let clicks through to the rack. -->
+    <div class="flex flex-wrap items-center justify-center gap-1.5" role="status" data-designs={studio.designs}>
+      {#if error}
+        <div class={[overlay, 'pointer-events-auto max-h-32 max-w-2xl overflow-y-auto px-2 text-danger *:flex *:w-full *:items-center *:gap-1']}>
+          {#if studio.saveError}
+            <div>
+              <span class="grow" role="alert" title={studio.saveError}>Not saved in this browser</span>
+              {#if !studio.temporary}<button class="btn btn-quiet" onclick={() => studio.save()}>Retry save</button>{/if}
+            </div>
+          {/if}
+          {#if studio.notice}
+            <div>
+              <span class="grow wrap-anywhere">{studio.notice.text}</span>
+              {#if studio.notice.retry}<button class="btn btn-quiet" onclick={studio.notice.retry}>Try again</button>{/if}
+              <button class="btn btn-quiet" aria-label="Dismiss" title="Dismiss" onclick={() => (studio.notice = null)}><X size={16} /></button>
+            </div>
+          {/if}
+          {#if designError}
+            <div>
+              <span class="grow wrap-anywhere">{designError}</span>
+              <button class="btn btn-quiet" onclick={() => studio.doc ? studio.generate() : studio.start()}>Try again</button>
+              {#if !studio.doc && studio.defaults}<button class="btn btn-quiet" onclick={() => studio.open(null)}>New rack</button>{/if}
+            </div>
+          {/if}
+        </div>
+      {:else if studio.doc}
+        {#key studio.saves}
+          <span class={[progress, 'animate-settle max-xl:hidden']} title="Your rack and its models stay in this browser, saved as you go. Nothing is uploaded.">Saved in this browser</span>
+        {/key}
+      {/if}
+      {#if studio.downloading}<span class={progress}><LoaderCircle size={14} class="animate-spin" /> Downloading {studio.downloading === 1 ? 'a model' : `${studio.downloading} models`}…</span>{/if}
+      {#if studio.exporting}<span class={progress}><LoaderCircle size={14} class="animate-spin" /> Exporting…</span>{/if}
+      {#if studio.status.busy}
+        <span class={[progress, 'transition-opacity delay-300 starting:opacity-0']}><LoaderCircle size={14} class="animate-spin" /> Designing…</span>
+      {:else if studio.status.ms !== undefined}
+        {#key studio.designs}<span class={[progress, 'animate-settle']}>Designed in {(studio.status.ms / 1000).toFixed(1)} s</span>{/key}
+        {#if studio.finishing}<span class={progress}><LoaderCircle size={14} class="animate-spin" /> Finishing {studio.finishing}</span>{/if}
+      {/if}
+    </div>
     {#if warnings.length}
-      <ul class={[overlay, 'max-h-40 max-w-2xl flex-col flex-nowrap items-stretch self-start overflow-y-auto']} aria-label="Problems">
+      <ul class={[overlay, 'pointer-events-auto max-h-40 max-w-2xl flex-col flex-nowrap items-stretch self-start overflow-y-auto']} aria-label="Problems">
         {#each warnings as w (w.key)}
           {@const at = w.row === null ? null : { row: w.row, device: w.device, hole: w.issue.kind === 'cableHole' ? w.issue.hole : undefined }}
           <!-- Text to read and copy; selecting what it's about is a button of its own. -->
@@ -198,7 +238,7 @@
         {/each}
       </ul>
     {/if}
-    <div class={[overlay, 'flex-wrap justify-center gap-3 self-center pr-3']}>
+    <div class={[overlay, 'pointer-events-auto justify-center gap-3 self-center pr-3']}>
       <select class="input" bind:value={view.cut} aria-label="Section">
         <option value="">No section</option>
         {#each Object.entries(CUTS) as [axis, label] (axis)}<option value={axis}>{label}</option>{/each}

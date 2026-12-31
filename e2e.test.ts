@@ -18,6 +18,7 @@ import { unzipSync, zipSync } from 'fflate';
 import { OcctKernel } from 'occt-wasm';
 import { chromium, type Page, type Route } from 'playwright';
 import { preview } from 'vite';
+import { changelog } from './version.ts';
 
 const server = await preview({ build: { outDir: 'target/e2e/dist' }, preview: { port: 4174, strictPort: true }, logLevel: 'silent' });
 const browser = await chromium.launch();
@@ -35,6 +36,63 @@ after(async () => {
 
 // PrusaSlicer runs synchronously and would block the other test.
 suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
+  test('the version opens the changes and remembers what we read', { timeout: 120_000 }, async () => {
+    const page = await open();
+    const version = page.getByRole('button', { name: /What’s new in SnugRack/ });
+    const dialog = page.getByRole('dialog', { name: 'What’s new' });
+    const { commits, source } = changelog;
+    if (source) assert.equal(await page.getByRole('link', { name: 'View source on GitHub' }).getAttribute('href'), source);
+    await version.click();
+    assert.equal(await dialog.getByRole('link', { name: 'Licenses' }).getAttribute('href'), 'licenses.txt');
+    const months = [...new Set(commits.map((c) => c.month))];
+    assert.deepEqual(await dialog.locator('summary').allInnerTexts(), months);
+    assert.deepEqual(await dialog.locator('details[open] summary').allInnerTexts(), months.slice(0, 2));
+    if (source) assert.equal(await dialog.locator('li a').count(), commits.length);
+    const bounds = await dialog.boundingBox();
+    for (const month of months.slice(0, 2)) await dialog.locator('summary').filter({ hasText: month }).click();
+    assert.deepEqual(await dialog.boundingBox(), bounds);
+    if (commits.length > 1) {
+      assert.equal(await page.evaluate(() => localStorage.getItem('snugrack.changes')), commits[0].id);
+      await page.evaluate((id) => localStorage.setItem('snugrack.changes', id), commits[1].id);
+      await page.reload();
+      await version.click();
+      await dialog.getByText('1 new since you last checked').waitFor();
+      assert.equal(await dialog.getByText('New', { exact: true }).count(), 1);
+      await page.screenshot({ path: 'test-results/changes.png' });
+      const month = dialog.locator('summary').first();
+      await month.click();
+      assert.ok(await month.getByText('1 new').isVisible());
+      await page.keyboard.press('Escape');
+      await page.waitForFunction((id) => localStorage.getItem('snugrack.changes') === id, commits[0].id);
+      await page.setViewportSize({ width: 320, height: 680 });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await version.click();
+      assert.equal(await dialog.getByText(/since you last checked/).count(), 0);
+      assert.equal(await dialog.getByText('New', { exact: true }).count(), 0);
+      await page.screenshot({ path: 'test-results/changes-phone.png' });
+    }
+    await page.close();
+  });
+
+  test('the header stays one row while the design status comes and goes', { timeout: 120_000 }, async () => {
+    const page = await open();
+    const header = page.locator('header');
+    for (const width of [320, 1280, 1200]) {
+      await page.setViewportSize({ width, height: 720 });
+      const design = await header.getByRole('button', { name: 'Design again' }).boundingBox();
+      const download = await header.getByRole('button', { name: 'Export parts' }).boundingBox();
+      assert.ok(design && download);
+      assert.equal(design.y, download.y);
+      assert.ok((await header.boundingBox())!.height < 2 * design.height);
+    }
+    const viewport = page.getByRole('main');
+    const bounds = await viewport.boundingBox();
+    await designed(page, () => header.getByRole('button', { name: 'Design again' }).click());
+    await viewport.getByText(/^Designed in/).evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
+    assert.deepEqual(await viewport.boundingBox(), bounds);
+    await page.close();
+  });
+
   test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => {
     const errors: string[] = [];
     const page = await open((page) => {
@@ -601,7 +659,7 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.deepEqual(await items(visit), rack);
     assert.equal(await visit.getByLabel('Rack name').inputValue(), 'Lab rack');
     await status.getByText('Couldn’t download UCG-Fiber').waitFor({ timeout: 5_000 });
-    await visit.locator('header').screenshot({ path: 'test-results/example-failed.png' });
+    await visit.getByRole('main').screenshot({ path: 'test-results/example-failed.png' });
     await designed(visit, () => status.getByRole('button', { name: 'Try again' }).click());
     assert.deepEqual(await problems(visit), []);
     assert.equal(tries, 3);
@@ -713,7 +771,7 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     const view = page.getByRole('img', { name: '3D view of the rack' });
     const { width, height } = (await view.boundingBox())!;
     for (const x of [0.45, 0.55]) await view.click({ position: { x: width * x, y: height / 2 }, modifiers: ['Shift'] });
-    const ruler = page.getByRole('main').getByRole('status');
+    const ruler = page.getByRole('status', { name: 'Measurement' });
     const reading = await ruler.innerText();
     assert.match(reading, /\d mm/);
     await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
