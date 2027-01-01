@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { after, suite, test } from 'node:test';
+import { after, afterEach, suite, test } from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
 import { OcctKernel } from 'occt-wasm';
 import { chromium, type Page, type Route } from 'playwright';
@@ -34,8 +34,12 @@ after(async () => {
   if (slicerData) await rm(slicerData, { recursive: true });
 });
 
-// PrusaSlicer runs synchronously and would block the other test.
-suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
+// Each page sizes its CAD worker pool for the whole machine. Two at once time out on CI.
+suite('SnugRack', () => {
+  afterEach(async () => {
+    for (const context of browser.contexts()) await context.close();
+  });
+
   test('the version opens the changes and remembers what we read', { timeout: 120_000 }, async () => {
     const page = await open();
     const version = page.getByRole('button', { name: /What’s new in SnugRack/ });
@@ -71,7 +75,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
       assert.equal(await dialog.getByText('New', { exact: true }).count(), 0);
       await page.screenshot({ path: 'test-results/changes-phone.png' });
     }
-    await page.close();
   });
 
   test('the header stays one row while the design status comes and goes', { timeout: 120_000 }, async () => {
@@ -90,7 +93,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await designed(page, () => header.getByRole('button', { name: 'Design again' }).click());
     await viewport.getByText(/^Designed in/).evaluate((el) => el.getAnimations().forEach((a) => a.finish()));
     assert.deepEqual(await viewport.boundingBox(), bounds);
-    await page.close();
   });
 
   test('a two-panel rack exports closed parts', { timeout: 180_000 }, async () => {
@@ -411,7 +413,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.deepEqual(await order(), ['Panel 1 1U', 'Panel 2 1U', 'Panel 3 1U']);
     assert.ok(await nav.evaluate((el) => el.contains(document.activeElement)));
     assert.deepEqual(errors, []);
-    await page.close();
   });
 
   test('a device from the library', { timeout: 120_000 }, async () => {
@@ -431,7 +432,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.equal(tries, 2);
     // It faces the way the library says, as the UCG-Fiber's model does: the stand-in's 100 mm side is its front now.
     await page.getByText(/^Size/).getByText('100.0 × 30.0 × 150.0').waitFor({ timeout: 5_000 });
-    await page.close();
   });
 
   async function saveRack(page: Page, name?: string) {
@@ -463,7 +463,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await page.reload();
     await designed(page);
     assert.deepEqual(Object.keys(unzipSync(await saveRack(page))), ['rack.json']);
-    await page.close();
   });
 
   test('a first visit previews the bundled rack while its models download', { timeout: 120_000 }, async () => {
@@ -489,7 +488,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
     await page.getByRole('button', { name: 'Export parts' }).click();
     await page.getByRole('button', { name: /^Available parts/ }).waitFor();
-    await page.close();
   });
 
   test('a rack saved as a file opens again, in place of another, and as the example', { timeout: 180_000 }, async () => {
@@ -688,7 +686,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.equal(await blocked.evaluate(() => localStorage.getItem('snugrack.doc')), 'keep me');
     const { 'rack.json': _, ...kept } = unzipSync(await saveRack(blocked));
     assert.deepEqual(kept, files);
-    await blocked.close();
   });
 
   test('a power supply behind a blank faceplate', { timeout: 180_000 }, async () => {
@@ -761,7 +758,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await side();
     assert.deepEqual(await sizes(), ['150', '30', '60']);
     assert.deepEqual(await problems(page), []);
-    await page.close();
   });
 
   test('adding a panel preserves a measurement on an unchanged device', { timeout: 120_000 }, async () => {
@@ -777,7 +773,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await designed(page, () => page.getByRole('button', { name: 'Add panel' }).click());
     await addBox(page, 1);
     assert.equal(await ruler.innerText(), reading);
-    await page.close();
   });
 
   test('a cable hole warns at the owning device, including every copy and the exported cut', { timeout: 120_000 }, async () => {
@@ -834,7 +829,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.equal(await x.inputValue(), '90');
     await x.press('Escape');
     assert.equal(await x.inputValue(), '220');
-    await page.close();
   });
 
   test('an unfinished dimension never changes the saved box and the ZIP names excluded devices', { timeout: 120_000 }, async () => {
@@ -865,7 +859,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.match(Buffer.from(files['settings.txt']).toString(), /Tower.*Left out:.*height/);
     assert.ok(Object.keys(files).some((name) => name.endsWith('.stl')));
     assert.ok(!Object.keys(files).some((name) => name.includes('tower')));
-    await page.close();
   });
 
   test('finished parts have their edges rounded, or sharp as built', { timeout: 120_000 }, async () => {
@@ -920,7 +913,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     // The two long corners at the ties have room for a small round. Missing them adds 48.8 mm.
     assert.ok(round.sharp < 340, `${round.sharp} mm sharp`);
     assert.ok(round.sharp < sharp.sharp / 2, `${round.sharp.toFixed(0)} mm sharp rounded, ${sharp.sharp.toFixed(0)} mm without`);
-    await page.close();
   });
 
   test('an export is of the rack as it was, finished, whatever changes while it waits', { timeout: 120_000 }, async () => {
@@ -953,7 +945,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.match(Buffer.from(settings).toString(), /"round": true/);
     for (const name of Object.keys(files)) assert.ok(name.replace(/stl$/, 'step') in files, `${name} has no STEP file`);
     assert.equal(await page.getByText(/couldn’t be finished/).count(), 0);
-    await page.close();
   });
 
   test('a device with its own settings', { timeout: 120_000 }, async () => {
@@ -1025,7 +1016,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     assert.equal(await page.getByRole('complementary').getByRole('button', { name: /Panel 2 · Cage · Box/ }).count(), 0);
     await first.click();
     assert.equal(await code(), original);
-    await page.close();
   });
 
   test('machined rack ears export as STEP with the case as datum', { timeout: 120_000 }, async () => {
@@ -1268,7 +1258,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await designed(page, () => change('Pad length', '35'));
     assert.deepEqual(await problems(page), []);
     assert.match(await panel.innerText(), /3 mm thick/);
-    await page.close();
   });
 
   test('the non-PoE Pro Max 16 shares its ears with the PoE model, the 24 has a flat four-hole pattern', async () => {
@@ -1306,7 +1295,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await designed(page, () => panel.getByLabel('Optimize for FDM').check());
     assert.deepEqual(await problems(page), []);
     assert.equal(inspect(await download(page, /Right ear.*24/)).leaks, 0);
-    await page.close();
   });
 
   test('custom rails keep the measured edges fixed and change coverage independently', async () => {
@@ -1349,7 +1337,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await page.screenshot({ path: 'test-results/rail-width.png' });
     await designed(page, () => mode.selectOption({ label: '10″' }));
     assert.equal(await coverage.inputValue(), 'false');
-    await page.close();
   });
 
   test('rack rails span the panels and whole devices without adding parts', async () => {
@@ -1384,7 +1371,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await page.reload();
     await designed(page);
     assert.equal(await panel.getByLabel('Rail holes').inputValue(), 'round');
-    await page.close();
   });
 
   test('real models', { skip: !process.env.SNUGRACK_MODELS, timeout: 600_000 }, async () => {
@@ -1412,7 +1398,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await page.getByRole('button', { name: 'Cages' }).click();
     await page.getByRole('button', { name: 'Iso' }).click();
     await page.screenshot({ path: 'test-results/real-models-box.png' });
-    await page.close();
   });
 
   test('a split 2U faceplate closes its groove without bridging along the seam', { skip: !slicerData, timeout: 120_000 }, async () => {
@@ -1487,7 +1472,6 @@ suite('SnugRack', { concurrency: slicerData ? 1 : 2 }, () => {
     await page.screenshot({ path: 'test-results/bed-too-small.png' });
     const said = await problems(page);
     assert.ok(said.length > 0 && said.every((text) => /doesn’t fit the printer bed.* Set a bigger printer bed\.$/.test(text.trim())), String(said));
-    await page.close();
   });
 });
 
@@ -1624,9 +1608,11 @@ async function designed(page: Page, action?: () => Promise<unknown>) {
 let sliced = 0;
 function toolpaths(stl: string) {
   const gcode = join(slicerData!, `${++sliced}-${basename(stl)}.gcode`);
-  execFileSync(SLICER, ['--datadir', slicerData!, '--export-gcode', '--bed-shape', '0x0,600x0,600x600,0x600',
-    '--max-print-height', '600', '--center', '300,300', '--nozzle-diameter', '0.4', '--first-layer-height', '0.2',
-    '--layer-height', '0.2', '--perimeters', '3', '--perimeter-generator', 'arachne', '--seam-position', 'aligned',
+  // PrusaSlicer 2.9.8 can hang on macOS waiting for its full thread pool to start.
+  execFileSync(SLICER, ['--datadir', slicerData!, '--threads', '4', '--export-gcode',
+    '--bed-shape', '0x0,600x0,600x600,0x600', '--max-print-height', '600', '--center', '300,300',
+    '--nozzle-diameter', '0.4', '--first-layer-height', '0.2', '--layer-height', '0.2',
+    '--perimeters', '3', '--perimeter-generator', 'arachne', '--seam-position', 'aligned',
     '--no-support-material', '--use-relative-e-distances', '--output', gcode, stl],
     { timeout: 60_000, stdio: 'pipe' });
   const text = readFileSync(gcode, 'utf8');

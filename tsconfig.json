@@ -9,5 +9,6 @@
     "lib": ["ES2024", "DOM", "WebWorker"],
     "types": ["node", "vite/client"]
   },
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper", "include": ["ui/**/*", "feedback/**/*"] }],
   "include": ["ui/**/*", "feedback/**/*", "e2e.test.ts", "vite.config.ts"]
 }
